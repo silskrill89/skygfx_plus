@@ -750,6 +750,13 @@ TexDefsNamedSentinel(RwTexture *proto, const char *name)
 {
 	if(!proto || !name || !name[0])
 		return proto;	// unnamed lookup — nothing a later retry could use
+	// Never clone a sentinel under a sentinel's own name: a consumer that
+	// hands us the shared prototype (or a remap of one) would otherwise
+	// create a "skygfx_missgrey" clone, which draw-time resolve then retries
+	// forever (log: resolve 'skygfx_missgrey' -> still-miss). There is no
+	// real texture by that name, so return the prototype unchanged.
+	if(strcmp(name, "skygfx_missgrey") == 0 || strcmp(name, "skygfx_missclear") == 0)
+		return proto;
 	std::map<std::string, RwTexture*>::iterator it = s_namedSentinels.find(name);
 	if(it != s_namedSentinels.end())
 		return it->second;
@@ -930,6 +937,10 @@ TexDefsResolveAtDraw(RwTexture *tex)
 	if(!tex->name[0])
 		return tex;	// unnamed shared sentinel — nothing to retry by
 	const char *name = tex->name;
+	// A sentinel-name material (shared prototype leaked into the bind path)
+	// can never resolve: skip the map insert + 1 s retry entirely.
+	if(strncmp(name, "skygfx_miss", 11) == 0)
+		return tex;
 
 	TexDefsResolveState &st = s_resolveState[name];	// inserts once per name
 
