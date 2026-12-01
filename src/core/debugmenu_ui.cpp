@@ -4205,47 +4205,51 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 			ImGui::Text("Config: %d / %d", currentConfig, numConfigs);
 
 			// --- Named configs: save current settings as configs/<name>.ini ---
+			// Config selector: dropdown = saved configs + new-config entry
 			ImGui::PushItemWidth(170);
-			ImGui::InputText("Config name##cfg", s_cfgNameBuf, sizeof(s_cfgNameBuf));
-			ImGui::PopItemWidth();
-			ImGui::SameLine();
-			if(ImGui::Button("Save as New Config")){
-				if(!IsValidCfgName(s_cfgNameBuf)){
-					if(dbglog_throttle("cfg_saveas"))
-						dbglog("[Menu] Save as New Config: rejected invalid name '%s'", s_cfgNameBuf);
-				}else{
-					char dir[MAX_PATH], path[MAX_PATH];
-					snprintf(dir, MAX_PATH, "%sconfigs", asipath);
-					CreateDirectoryA(dir, NULL);	// fine if it already exists
-					snprintf(path, MAX_PATH, "%sconfigs\\%s.ini", asipath, s_cfgNameBuf);
-					saveConfigTo(path);	// logs path + ok/fail itself (throttled)
-					MenuWriteMissingIniKeys(path);
-					RefreshCfgList();
-				}
-			}
-
-			// --- Selector: pick a previously saved config and load it ---
-			int cfgIdx = -1;
-			for(int i = 0; i < (int)s_cfgList.size(); i++)
-				if(s_cfgList[i] == s_cfgSel){ cfgIdx = i; break; }
-			if(ImGui::BeginCombo("Saved configs##cfg", s_cfgSel.empty() ? "(select...)" : s_cfgSel.c_str())){
-				RefreshCfgList();	// rescan on open — picks up files added while the game runs
-				cfgIdx = -1;
-				for(int i = 0; i < (int)s_cfgList.size(); i++){
-					if(s_cfgList[i] == s_cfgSel)
-						cfgIdx = i;
-					if(ImGui::Selectable(s_cfgList[i].c_str(), i == cfgIdx))
-						s_cfgSel = s_cfgList[i];
+			if(ImGui::BeginCombo("Config##cfg", s_cfgSel.empty() ? "(select...)" : s_cfgSel.c_str())){
+				RefreshCfgList();
+				if(ImGui::Selectable("<new config...>", false))
+					s_cfgNameBuf[0] = 0;
+				for(int ci = 0; ci < (int)s_cfgList.size(); ci++){
+					if(ImGui::Selectable(s_cfgList[ci].c_str(), s_cfgList[ci] == s_cfgSel))
+						s_cfgSel = s_cfgList[ci];
 				}
 				if(s_cfgList.empty())
-					ImGui::TextDisabled("(no saved configs - use \"Save as New Config\")");
+					ImGui::TextDisabled("(no saved configs)");
 				ImGui::EndCombo();
 			}
+			ImGui::PopItemWidth();
+			if(s_cfgNameBuf[0]){
+				ImGui::SameLine();
+				ImGui::PushItemWidth(120);
+				ImGui::InputText("##cfgname", s_cfgNameBuf, sizeof(s_cfgNameBuf));
+				ImGui::PopItemWidth();
+			}
 			ImGui::SameLine();
-			if(ImGui::Button("Load Config") && !s_cfgSel.empty()){
-				char path[MAX_PATH];
-				snprintf(path, MAX_PATH, "%sconfigs\\%s.ini", asipath, s_cfgSel.c_str());
-				loadConfigFile(path);	// logs path + ok/fail itself (throttled)
+			if(ImGui::Button("Save")){
+				char cfgPath[MAX_PATH];
+				if(s_cfgNameBuf[0]){
+					char cfgDir[MAX_PATH];
+					snprintf(cfgDir, MAX_PATH, "%sconfigs", asipath);
+					CreateDirectoryA(cfgDir, NULL);
+					snprintf(cfgPath, MAX_PATH, "%sconfigs\%s.ini", asipath, s_cfgNameBuf);
+					saveConfigTo(cfgPath);
+					MenuWriteMissingIniKeys(cfgPath);
+					RefreshCfgList();
+					s_cfgSel = s_cfgNameBuf;
+					s_cfgNameBuf[0] = 0;
+				}else if(!s_cfgSel.empty()){
+					snprintf(cfgPath, MAX_PATH, "%sconfigs\%s.ini", asipath, s_cfgSel.c_str());
+					saveConfigTo(cfgPath);
+					MenuWriteMissingIniKeys(cfgPath);
+				}
+			}
+			ImGui::SameLine();
+			if(ImGui::Button("Load") && !s_cfgSel.empty()){
+				char cfgPath[MAX_PATH];
+				snprintf(cfgPath, MAX_PATH, "%sconfigs\%s.ini", asipath, s_cfgSel.c_str());
+				loadConfigFile(cfgPath);
 			}
 		}
 		ImGui::End();
