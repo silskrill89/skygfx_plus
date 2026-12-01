@@ -1668,6 +1668,8 @@ RenderScene_before(void*)
 	// Frame START: canonical world baseline first, then expire any corona/
 	// cone shield window the previous frame left open (baselineFirst — see
 	// frameBoundaryCloseAndBaseline).
+	extern void DepthHook_ClearDepth(void);
+	DepthHook_ClearDepth();	// Fix 1: clear INTZ at frame start (stale-depth root cause)
 	frameBoundaryCloseAndBaseline("SceneStart", "probe_baseline_scenestart", "scenestart", true);
 	// DEPTH-STATE REPAIR (2026-11-15): force ZENABLE=TRUE / ZFUNC=LESSEQUAL
 	// on all three layers (rw cache / RwD3D9 driver cache / raw device) before

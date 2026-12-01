@@ -41,6 +41,7 @@ static bool g_intzSupported = false;   // true after successful CheckDeviceForma
 static bool g_intzChecked = false;     // true after CheckDeviceFormat attempted
 static bool g_depthSuspended = false;  // true between Suspend/Restore
 static DWORD g_savedZenable = TRUE;    // ZENABLE state saved in Suspend, restored in Restore
+static DWORD g_savedZwrite = TRUE;    // ZWRITE state saved in Suspend, restored in Restore
 
 // First-frame stability: defer INTZ substitution until cam dims stabilize
 static int s_lastDsW = 0;
@@ -661,6 +662,34 @@ void DepthHook_AssertDepthDims(const char *site)
 			(int)izd.Width, (int)izd.Height);
 }
 
+// ============================================================
+// Clear INTZ depth at frame start (Fix 1: stale-INTZ root cause).
+// The game clears gameDS every frame, but with INTZ substitution the
+// depth writes go to INTZ — which was NEVER cleared. Combined with
+// ZWRITE=0 leaks (water/sprite/glyph draws), INTZ accumulates stale
+// depth that postfx consumers (SSAO/DOF/water) read as current.
+// Call from frameBoundaryCloseAndBaseline at SceneStart, before geometry.
+// ============================================================
+void DepthHook_ClearDepth(void)
+{
+	if(!g_hookInstalled || !g_intzSurf) return;
+	IDirect3DDevice9 *dev = d3d9device;
+	if(!dev) return;
+	// Clear only the Z buffer on INTZ. Use the raw orig_SetDS to bind INTZ
+	// (bypasses hook_SetDS which would re-substitute), clear, then restore.
+	// Suspend/Restore are NOT needed here — this runs at frame start before
+	// any postfx pass, so INTZ is not being sampled as a shader resource.
+	IDirect3DSurface9 *prevDS = NULL;
+	dev->GetDepthStencilSurface(&prevDS);
+	if(prevDS != g_intzSurf)
+		orig_SetDS(dev, g_intzSurf);
+	D3DRECT clearRect = { 0, 0, (LONG)g_dsWidth, (LONG)g_dsHeight };
+	dev->Clear(1, &clearRect, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+	if(prevDS && prevDS != g_intzSurf)
+		orig_SetDS(dev, prevDS);
+	if(prevDS) prevDS->Release();
+}
+
 void DepthHook_Suspend(void) {
 	if(!g_hookInstalled || !g_intzSurf) return;
 	if(g_depthSuspended) {
@@ -676,8 +705,9 @@ void DepthHook_Suspend(void) {
 	// fog, underwater, motion blur), name any live-camRas/INTZ size mismatch.
 	DepthHook_AssertDepthDims("suspend");
 
-	// Save the authoritative device ZENABLE (layer 3).
+	// Save the authoritative device ZENABLE + ZWRITE (layer 3).
 	dev->GetRenderState(D3DRS_ZENABLE, &g_savedZenable);
+	dev->GetRenderState(D3DRS_ZWRITEENABLE, &g_savedZwrite);
 
 	// Unbind depth-stencil and disable Z so INTZ can be sampled
 	// We pass NULL DS directly (not through our hook, which would substitute)
@@ -715,6 +745,10 @@ void DepthHook_Restore(void) {
 	// Re-enable Z to the saved value on ALL THREE layers (rw cache / RwD3D9
 	// driver cache / raw device) so none is left disagreeing with the device.
 	Transparency_SetZEnabled(g_savedZenable ? true : false);
+	// Restore ZWRITE too — without this, a ZWRITE=0 leak from water/sprite
+	// draws stays at 0 through the whole next frame (INTZ never gets fresh
+	// depth, postfx reads stale values, geometry renders black).
+	Transparency_SetZWrite(g_savedZwrite ? true : false);
 
 	// Re-substitute INTZ directly: leave the window on the SAME surface
 	// hook_SetDS would install for the next screen SetDepthStencilSurface, so

@@ -26,6 +26,7 @@ void DepthHook_Install(IDirect3DDevice9 *device);
 // Suspend: unbind current DS + disable Z so depth texture can be sampled.
 // Restore: re-bind the original cached DS (goes through hook → INTZ).
 // These MUST be balanced and MUST NOT nest.
+void DepthHook_ClearDepth(void);
 void DepthHook_Suspend(void);
 void DepthHook_Restore(void);
 
