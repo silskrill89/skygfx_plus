@@ -243,7 +243,7 @@ static const ModeValue kValuesPS2[] = {
 	// (postfx.cpp:2005) — pin it OFF so the per-frame copy never runs under
 	// the PS2 look even when the base had it enabled (m2200 + 1070 budget).
 	MV_I(velocityBufferEnable, 0),
-	MV_I(depthHookEnable, 1),
+	MV_I(depthHookEnable, 0),
 	MV_I(profilerEnable, 0),
 };
 
@@ -368,7 +368,7 @@ static const ModeValue kValuesXBOX[] = {
 	// Velocity reconstruct has no consumer with motionBlur/SSAO-temporal off
 	// (postfx.cpp:2005) — pin OFF (m2200 + 1070 budget; same as kValuesPS2).
 	MV_I(velocityBufferEnable, 0),
-	MV_I(depthHookEnable, 1),
+	MV_I(depthHookEnable, 0),
 	MV_I(profilerEnable, 0),
 };
 
@@ -730,7 +730,8 @@ static const ModeValue kValuesModern[] = {
 	// SSAO + SMAA + the SSAO tier rows are deliberately NOT owned (2026-11-17
 	// engage regression): those two passes are the ones the MODE_XBOX hard
 	// force below blacklists because they cause black-screen redraws over
-	// the frame, and depthHookEnable=1 (owned below) had just put SSAO on
+	// the frame, and depthHookEnable=1 (owned 1 at the time; the row is now
+	// pinned 0 — the INTZ depth path is disabled entirely) had just put SSAO on
 	// the overhaul/INTZ depth path for the first time. Owning ssaoEnable=1 +
 	// smaaEnable=1 + the full temporal/blur tier here forced exactly those
 	// passes onto an INI whose ssaoEnable=smaaEnable=0 — post-engage log:
@@ -887,7 +888,7 @@ static const ModeValue kValuesModern[] = {
 	// consumer (postfx.cpp:2059 prevDepthWanted pairs velocity with it; the
 	// Mobile profile pins it OFF only because motionBlur is off there).
 	MV_I(velocityBufferEnable, 1),
-	MV_I(depthHookEnable, 1),
+	MV_I(depthHookEnable, 0),
 	MV_I(grassInstancing, 0),
 	MV_I(treeWind, 0),
 	MV_I(treeFx, 0),
@@ -1015,7 +1016,7 @@ static const ModeValue kValuesMobile[] = {
 	// Velocity reconstruct has no consumer with motionBlur/SSAO-temporal off
 	// (postfx.cpp:2005) — pin OFF (m2200 + 1070 budget; same as PS2/Xbox).
 	MV_I(velocityBufferEnable, 0),
-	MV_I(depthHookEnable, 1),
+	MV_I(depthHookEnable, 0),
 	MV_I(profilerEnable, 0),
 };
 

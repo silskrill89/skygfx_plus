@@ -192,8 +192,8 @@ static void EnsureImGuiInit(IDirect3DDevice9 *device)
 	// CreateDeviceObjects() does no texture work). Log the backend state so
 	// the later "[ovl] font atlas WxH tex=..." line can be correlated with
 	// this init, and make a missing atlas impossible to miss.
-	dbglog("[ovl] imgui init: device=%p fonts=%p rendererHasTextures=%d window=%p",
-	       (void*)device, (void*)io.Fonts,
+	dbglog("[ovl] imgui init: device=%p fonts=%p fonts.Size=%d rendererHasTextures=%d window=%p",
+	       (void*)device, (void*)io.Fonts, (int)io.Fonts->Fonts.Size,
 	       (io.BackendFlags & ImGuiBackendFlags_RendererHasTextures) ? 1 : 0,
 	       (void*)dcp.hFocusWindow);
 	if(io.Fonts == NULL)
@@ -211,7 +211,12 @@ static bool ImGuiDrawSurfaceValid(IDirect3DDevice9 *device)
 {
 	if(!device || !unifiedImGuiInited) return false;
 	HRESULT hr = device->TestCooperativeLevel();
-	if(hr == D3DERR_DEVICELOST || hr == D3DERR_INVALIDCALL) return false;
+	if(hr == D3DERR_DEVICELOST || hr == D3DERR_INVALIDCALL){
+		if(dbglog_once("imgui_skip_dev"))
+			dbglog("[ovl] menu skip: device lost/invalid (TestCooperativeLevel hr=0x%08X)",
+			       (unsigned)hr);
+		return false;
+	}
 	ImGuiIO &io = ImGui::GetIO();
 	ImFontAtlas *atlas = io.Fonts;
 	// Do NOT require atlas->TexData (or gate on ImTextureStatus_Destroyed /
@@ -220,10 +225,16 @@ static bool ImGuiDrawSurfaceValid(IDirect3DDevice9 *device)
 	// after init. Gating on it deadlocks the menu — Ctrl+4 toggles (the log
 	// shows "Debug menu toggled: 1") but the frame is skipped forever and no
 	// window ever appears. The device-lost test above is the real teardown
-	// signal; a destroyed atlas is caught by !atlas / Fonts.Size == 0, and the
-	// font-atlas tex is rebuilt explicitly in UI_ImGuiCreateDeviceObjects() on
-	// Reset.
-	if(!atlas || atlas->Fonts.Size == 0) return false;
+	// signal; a destroyed atlas is caught by !atlas / Fonts.Size == 0 (a font
+	// must be added explicitly — EnsureImGuiInit calls AddFontDefault, ImGui
+	// 1.92 does not add one itself), and the font-atlas tex is rebuilt
+	// explicitly in UI_ImGuiCreateDeviceObjects() on Reset.
+	if(!atlas || atlas->Fonts.Size == 0){
+		if(dbglog_once("imgui_skip_atlas"))
+			dbglog("[ovl] menu skip: atlas=%p fonts=%d (empty atlas — AddFontDefault did not run?)",
+			       (void*)atlas, atlas ? (int)atlas->Fonts.Size : -1);
+		return false;
+	}
 	return true;
 }
 
@@ -1762,7 +1773,7 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "pbrAmbientFloor", 0.0f }, { "ambientMult", 1.0f }, { "ambientFloor", 0.10f },
 	{ "normalMapEnable", 0 }, { "normalMapIntensity", 1.0f }, { "normalMapPlayerOnly", 1 },
 	{ "normalBufferEnable", 1 }, { "normalBufferOffset", 0.5f }, { "normalBufferScale", 1.0f },
-	{ "velocityBufferEnable", 1 }, { "depthHookEnable", 1 }, { "ragdollEnable", 1 },
+	{ "velocityBufferEnable", 1 }, { "depthHookEnable", 0 }, { "ragdollEnable", 1 },
 	{ "pipeChainEnable", 0 }, { "pipeChainIntensity", 0.3f }, { "pipeChainReflEnable", 0 },
 	{ "texAlphaClassify", 1 }, { "stateBaselineEnable", 1 }, { "defaultCbShaderHygiene", 1 },
 	{ "waterParallaxEnable", 1 }, { "waterParallaxScale", 1.0f }, { "waterNormalStrength", 1.0f },
@@ -3992,9 +4003,12 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 	EnsureImGuiInit(device);
 	if(!ImGuiDrawSurfaceValid(device)){
 		if(dbglog_throttle("imgui_surface_skip"))
-			dbglog("[ovl] menu frame skipped: device/atlas not drawable (teardown window)");
+			dbglog("[ovl] menu frame skipped: device/atlas not drawable (reason logged once above)");
 		return;
 	}
+	if(dbglog_once("menu_frame_ok"))
+		dbglog("[ovl] menu frame drawable — ImGui frame will render (fonts=%d)",
+		       (int)ImGui::GetIO().Fonts->Fonts.Size);
 
 	ImGui_ImplWin32_NewFrame();
 	ImGui_ImplDX9_NewFrame();

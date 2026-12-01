@@ -6,7 +6,7 @@
 // while simultaneously bound as the depth-stencil, eliminating all
 // StretchRect depth copies that DXVK blocks.
 //
-// INI kill-switch: [SkyGFX] depthHookEnable=0 (default 1) — gates ONLY the
+// INI kill-switch: [SkyGFX] depthHookEnable=0 (default 0) — gates ONLY the
 // depth-surface hooking (SetDepthStencilSurface + INTZ substitution). The
 // Reset hook is ALWAYS installed: it owns the pre-Reset D3DPOOL_DEFAULT
 // release sequence and the post-Reset recreate sequence, without which the
