@@ -149,6 +149,12 @@ static void EnsureImGuiInit(IDirect3DDevice9 *device)
 	if(!device) return;
 	ImGui::CreateContext();
 	ImGuiIO &io = ImGui::GetIO();
+	// ImGui 1.92 does NOT add a default font in CreateContext/BackendInit, and
+	// the atlas TexData is built lazily on the first NewFrame(). Without an
+	// explicit font the atlas has Fonts.Size == 0, so every frame is rejected
+	// (see ImGuiDrawSurfaceValid) and the menu never appears. Add the built-in
+	// bitmap font once, here, before any NewFrame.
+	io.Fonts->AddFontDefault();
 	// P3-8: park ImGui's own UI-state file (window size/pos, header open
 	// state) next to skygfx.ini instead of the process CWD. asipath is set
 	// by readIni before the first frame; if it is somehow empty, disable
