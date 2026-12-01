@@ -683,10 +683,12 @@ void DepthHook_ClearDepth(void)
 	dev->GetDepthStencilSurface(&prevDS);
 	if(prevDS != g_intzSurf)
 		orig_SetDS(dev, g_intzSurf);
-	// Force ZWRITE=TRUE on all 3 layers — the game may enter with ZWRITE=0
-	// (leaked from postfx/water/sprite tail), and INTZ never gets fresh depth
-	// if ZWRITE is off during geometry.
-	Transparency_SetZWrite(true);
+	// Clear only — D3D Clear ignores ZWRITEENABLE, so no render-state touch is
+	// needed here. The canonical ZWRITE contract is owned by zfix
+	// (pipeEnforceDepthContract, pipelinecommon.cpp) at every pipe entry; a
+	// global force here only fights the game's per-pass ZWRITE (postfx/water/
+	// sprite tails legitimately leave 0) and is what made the depth hook leak
+	// ZWRITE drift into the 2D/ImGui path.
 	D3DRECT clearRect = { 0, 0, (LONG)g_dsWidth, (LONG)g_dsHeight };
 	dev->Clear(1, &clearRect, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
 	if(prevDS && prevDS != g_intzSurf)
@@ -751,10 +753,13 @@ void DepthHook_Restore(void) {
 	// Re-enable Z to the saved value on ALL THREE layers (rw cache / RwD3D9
 	// driver cache / raw device) so none is left disagreeing with the device.
 	Transparency_SetZEnabled(g_savedZenable ? true : false);
-	// Restore ZWRITE too — without this, a ZWRITE=0 leak from water/sprite
-	// draws stays at 0 through the whole next frame (INTZ never gets fresh
-	// depth, postfx reads stale values, geometry renders black).
-	Transparency_SetZWrite(true);	// force canonical TRUE — captured value may be the bug state (0)
+	// Restore ZWRITE to the captured entry value — NOT a forced TRUE. The
+	// captured value at Suspend time is the postfx pass's legitimate ZWRITE
+	// (commonly 0); forcing TRUE here leaked a global ZWRITE override into the
+	// 2D/HUD/ImGui tail. The canonical world ZWRITE contract is enforced by
+	// zfix (pipeEnforceDepthContract) at the next pipe entry, which is the one
+	// owner of that transition.
+	Transparency_SetZWrite(g_savedZwrite ? true : false);
 
 	// Re-substitute INTZ directly: leave the window on the SAME surface
 	// hook_SetDS would install for the next screen SetDepthStencilSurface, so

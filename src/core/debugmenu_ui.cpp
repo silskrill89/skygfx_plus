@@ -208,14 +208,16 @@ static bool ImGuiDrawSurfaceValid(IDirect3DDevice9 *device)
 	if(hr == D3DERR_DEVICELOST || hr == D3DERR_INVALIDCALL) return false;
 	ImGuiIO &io = ImGui::GetIO();
 	ImFontAtlas *atlas = io.Fonts;
-	ImTextureData *tex = (atlas != NULL) ? atlas->TexData : NULL;
-	if(!atlas || atlas->Fonts.Size == 0 || !tex) return false;
-	// Do NOT gate on ImTextureStatus_Destroyed / WantCreate: those are the
-	// NORMAL first-frame states. The DX9 backend builds the atlas texture
-	// lazily inside RenderDrawData — skipping until Status==OK creates a
-	// chicken-and-egg deadlock (menu never initialises, Ctrl+4 appears dead).
-	// Device-lost above is the real teardown signal; the font-atlas tex was
-	// rebuilt explicitly in UI_ImGuiCreateDeviceObjects() on Reset.
+	// Do NOT require atlas->TexData (or gate on ImTextureStatus_Destroyed /
+	// WantCreate): in ImGui 1.92 the texture data is created lazily by the
+	// first NewFrame()/RenderDrawData(), so TexData is NULL on the first frame
+	// after init. Gating on it deadlocks the menu — Ctrl+4 toggles (the log
+	// shows "Debug menu toggled: 1") but the frame is skipped forever and no
+	// window ever appears. The device-lost test above is the real teardown
+	// signal; a destroyed atlas is caught by !atlas / Fonts.Size == 0, and the
+	// font-atlas tex is rebuilt explicitly in UI_ImGuiCreateDeviceObjects() on
+	// Reset.
+	if(!atlas || atlas->Fonts.Size == 0) return false;
 	return true;
 }
 
