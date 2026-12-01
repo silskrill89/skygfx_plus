@@ -683,11 +683,17 @@ void DepthHook_ClearDepth(void)
 	dev->GetDepthStencilSurface(&prevDS);
 	if(prevDS != g_intzSurf)
 		orig_SetDS(dev, g_intzSurf);
+	// Force ZWRITE=TRUE on all 3 layers — the game may enter with ZWRITE=0
+	// (leaked from postfx/water/sprite tail), and INTZ never gets fresh depth
+	// if ZWRITE is off during geometry.
+	Transparency_SetZWrite(true);
 	D3DRECT clearRect = { 0, 0, (LONG)g_dsWidth, (LONG)g_dsHeight };
 	dev->Clear(1, &clearRect, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
 	if(prevDS && prevDS != g_intzSurf)
 		orig_SetDS(dev, prevDS);
 	if(prevDS) prevDS->Release();
+	if(dbglog_once("depth_clear"))
+		dbglog("[DepthHook] clear INTZ depth %dx%d at frame start", (int)g_dsWidth, (int)g_dsHeight);
 }
 
 void DepthHook_Suspend(void) {
@@ -748,7 +754,7 @@ void DepthHook_Restore(void) {
 	// Restore ZWRITE too — without this, a ZWRITE=0 leak from water/sprite
 	// draws stays at 0 through the whole next frame (INTZ never gets fresh
 	// depth, postfx reads stale values, geometry renders black).
-	Transparency_SetZWrite(g_savedZwrite ? true : false);
+	Transparency_SetZWrite(true);	// force canonical TRUE — captured value may be the bug state (0)
 
 	// Re-substitute INTZ directly: leave the window on the SAME surface
 	// hook_SetDS would install for the next screen SetDepthStencilSurface, so
