@@ -145,14 +145,14 @@ int explicitBuildingPipe_tmp;
 static int g_qualityPreset = 3;
 
 // ---------------------------------------------------------------------------
-// SAFETY-LEVER CONTRACT — single source of truth (2026-11-27).
+// SAFETY-LEVER CONTRACT ï¿½ single source of truth (2026-11-27).
 // A safety lever is a state-integrity default, NOT a user-opt-in look knob.
 // Parse floors the FLOORED ones to 1; every owning mode profile pins all
 // five to 1; a live menu toggle is session-scoped and is never folded into
 // the per-slot mode base (modeManager adoptLiveEdits), and it returns to 1
 // on the next INI reload. Membership: texAlphaClassify, stateBaselineEnable,
 // defaultCbShaderHygiene, pedOpaqueContract (floored), spriteStateShield
-// (default-1, not floored — toggleable). depthHookEnable/spriteFlushShield/
+// (default-1, not floored ï¿½ toggleable). depthHookEnable/spriteFlushShield/
 // effectsAlphaBlock are DEFAULT-1, NOT FLOORED (doc markers only).
 // ---------------------------------------------------------------------------
 namespace {
@@ -701,7 +701,12 @@ readIniFile(const char *modulePath, Config *c)
 	c->velocityBufferEnable = readint(cfg.get("SkyGfx", "velocityBufferEnable", ""), 1);
 
 	// Depth Hook (INTZ direct-binding, DXVK compatibility)
-	c->depthHookEnable = readint(cfg.get("SkyGfx", "depthHookEnable", ""), 1);
+	// Default OFF: INTZ is a depth-only format (no 8-bit stencil), and GTA SA
+	// relies on the stencil buffer for occlusion/transparent sorting. Binding
+	// INTZ as the render-target DS during geometry corrupts draw order
+	// (see-through meshes, peds clipped). Re-enable only with the depth-copy
+	// rework that keeps gameDS (with stencil) as the render target.
+	c->depthHookEnable = readint(cfg.get("SkyGfx", "depthHookEnable", ""), 0);
 
 	// Faux Normal Buffer (stereo disparity)
 	c->normalBufferEnable = readint(cfg.get("SkyGfx", "normalBufferEnable", ""), 1);
@@ -1211,7 +1216,7 @@ readIniFile(const char *modulePath, Config *c)
 		EMIT("SkyGfx", "ivBloomIntensity", "0.05"); \
 		EMIT("SkyGfx", "ivExposure", "2.5"); \
 		EMIT("SkyGfx", "ragdollEnable", "1"); \
-		EMIT("SkyGfx", "depthHookEnable", "1"); \
+		EMIT("SkyGfx", "depthHookEnable", "0"); \
 		EMIT("SkyGfx", "forwardPlusEnable", "1"); \
 		EMIT("SkyGfx", "forwardPlusFallback", "1"); \
 		EMIT("SkyGfx", "forwardPlusDebug", "0"); \
