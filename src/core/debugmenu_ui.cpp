@@ -2875,37 +2875,6 @@ DrawRowsForTab(const char *tab, const char *filter, bool compact = false)
 // clicking a row runs ModeManager_SetMode(id); clicking the ACTIVE row
 // toggles the mode OFF (SetMode's same-id toggle restores the pre-mode
 // Config snapshot). The lit radio reflects ModeManager_GetMode() live.
-static void
-DrawModesSection(void)
-{
-	static const struct { ModeId id; const char *label; const char *hint; } kModes[] = {
-		{ MODE_NONE,   "None",   "No mode active - the live config is yours.\nClick the active mode's row to switch it off (restores the pre-mode config)." },
-		{ MODE_PS2,    "PS2",    "PS2 profile: PS2 pipes + filter, PS2 modulate,\ndetail maps off, env map 256 (modeManager kValuesPS2)." },
-		{ MODE_XBOX,   "Xbox",   "Xbox profile: Xbox pipes + PC filter,\ndetail maps on, PC timecyc (kValuesXBOX)." },
-		{ MODE_PC_VINTAGE, "Legacy PC", "Legacy PC profile: Xbox building pipe + original PC car pipe\n+ PC filter (kValuesPCVintage)." },
-		{ MODE_MOBILE, "Mobile", "Mobile profile: Xbox building pipe + Mobile car pipe\n+ Mobile filter (kValuesMobile)." },
-		{ MODE_GTAIV,  "GTAIV",  "GTA IV profile (mirrors IVMode_ApplyDefaults):\nIV pipes + filter, radiosity off (doRadiosity=0), SSAO/SMAA/\nbloom/DoF/sun-shafts/grain ON with IV probe params, ivMode on.\nINI-tuned IV grade sliders are kept." },
-		{ MODE_GTAV,   "GTAV",   "GTA V profile: V water (style=V, Ultra, pipe on, timecycle colour).\nNo V building/vehicle pipe exists yet - water only (kValuesGTAV)." },
-		{ MODE_MODERN, "Modern", "Modern profile: PBR pipes + Modern filter + full postfx set at\nthe 1070 tier (SSAO/SMAA/bloom/DoF/god rays/height fog/radiosity/\ngrain/CA/vignette on, fxaa off, water parallax+V water on,\nprofiler off while latched - kValuesModern)." },
-		{ MODE_CUSTOM, "Custom", "Custom: no profile fields - latches the mode over your\ncurrent settings so Restore INI has a baseline (kValuesCustom = none)." },
-	};
-
-	DrawGlassHeader("Modes", ImVec2(0.0f, 24.0f));
-	ImGui::Text("Modes (one active at a time):");
-	ModeId cur = ModeManager_GetMode();
-	for(int i = 0; i < (int)(sizeof(kModes)/sizeof(kModes[0])); i++){
-		if(ImGui::RadioButton(kModes[i].label, cur == kModes[i].id)){
-			ModeKeepMenuOpen keepMenu;	// UI flag must survive the Config swap
-			ModeManager_SetMode(kModes[i].id);
-			PfNote("mode -> %s", kModes[i].label);	// profiler timeline marker
-			resetValues();	// config -> CPostEffects copies, same as every other row
-		}
-		if(ImGui::IsItemHovered())
-			ImGui::SetTooltip("%s", kModes[i].hint);
-	}
-	DrawAccentSeparator();
-}
-
 // Preset buttons — the five pipeline presets the plan asks for. PS2/Xbox/PC
 // and IV go through ApplyPreset (the same path the Style combo uses);
 // "Modern" has no GamePreset entry yet, so it sets the pipes directly
@@ -2979,12 +2948,8 @@ enum EffectSwitch {
 // is exactly one click (or two arrow presses) from any other.
 // ============================================================
 enum MenuCategory {
-	MC_SETUP = 0,		// Switchboard, Presets
-	MC_EFFECTS,			// the opt-in post/scene effects
-	MC_WORLD,			// vehicle / vegetation / peds / shields
-	MC_DIAG,			// Profiler, Diagnostics
-	MC_SYSTEM,			// Utility
-	MC_REFERENCE,		// INI Keys, All Settings
+	MC_GENERAL = 0,		// Overview (pipeline, masters, presets)
+	MC_GRAPHICS,		// every visual section + Advanced (one pane)
 	MC__COUNT
 };
 
@@ -3002,106 +2967,94 @@ static void DrawMainPane(void);
 static void DrawProfilerPane(void);
 static void DrawReferencePane(void);
 static void DrawAllSettingsTab(void);	// defined below (own header inside)
+	static void DrawAdvancedPane(void);	// defined below (collapsible groups)
 static bool EffectSwitchOn(int sw);		// defined below (master-switch readout)
 
 static const MenuSection s_menuSections[] = {
 	// --- Setup ------------------------------------------------------------
-	{ "Main", "Switchboard", MC_SETUP,
+	{ "Overview", "Overview", MC_GENERAL,
 	  "Master switch for every effect, pipes, rendering features and state repairs.",
 	  -1, DrawMainPane },
 	// --- Effects ------------------------------------------------------------
-	{ "SMAA", "SMAA", MC_EFFECTS,
+	{ "SMAA", "SMAA", MC_GRAPHICS,
 	  "Subpixel morphological anti-aliasing. No other settings - this switch is the whole feature.",
 	  EF_SMAA, NULL },
-	{ "SSAO", "SSAO", MC_EFFECTS,
+	{ "SSAO", "SSAO", MC_GRAPHICS,
 	  "Screen-space ambient occlusion (quarter-res temporal overhaul).",
 	  EF_SSAO, NULL },
-	{ "DOF", "Depth of field", MC_EFFECTS,
+	{ "DOF", "Depth of field", MC_GRAPHICS,
 	  "Focus distance / range, bokeh radius and max blur.",
 	  EF_DOF, NULL },
-	{ "Bloom", "Bloom", MC_EFFECTS,
+	{ "Bloom", "Bloom", MC_GRAPHICS,
 	  "Threshold, quality (mip chain depth) and intensity.",
 	  EF_BLOOM, NULL },
-	{ "Motion blur", "Motion blur", MC_EFFECTS,
+	{ "Motion blur", "Motion blur", MC_GRAPHICS,
 	  "Strength, radial, speed factor and the velocity buffer that feeds it.",
 	  EF_MOTION_BLUR, NULL },
-	{ "God rays", "God rays", MC_EFFECTS,
+	{ "God rays", "God rays", MC_GRAPHICS,
 	  "Screen-space light shafts: exposure, decay, density, weight, samples.",
 	  EF_GOD_RAYS, NULL },
-	{ "Sun shafts", "Sun shafts", MC_EFFECTS,
+	{ "Sun shafts", "Sun shafts", MC_GRAPHICS,
 	  "Volumetric sun shafts: density and decay.",
 	  EF_SUN_SHAFTS, NULL },
-	{ "Height fog", "Height fog", MC_EFFECTS,
+	{ "Height fog", "Height fog", MC_GRAPHICS,
 	  "Exponential height fog: density, falloff, colour, timecycle scale.",
 	  EF_HEIGHT_FOG, NULL },
-	{ "Tonemap", "Tonemap", MC_EFFECTS,
+	{ "Tonemap", "Tonemap", MC_GRAPHICS,
 	  "Operator LUT, adaptive exposure window and curve shaping. Always active.",
 	  -1, NULL },
-	{ "Film grain", "Film grain", MC_EFFECTS,
+	{ "Film grain", "Film grain", MC_GRAPHICS,
 	  "New FX grain pass (intensity) and the legacy grain kernel type.",
 	  EF_GRAIN, NULL },
-	{ "Colour filter", "Colour filter", MC_EFFECTS,
+	{ "Colour filter", "Colour filter", MC_GRAPHICS,
 	  "YCbCr grade, crop offsets and the pass gate. PBR pipes force the Modern filter.",
 	  EF_COLOUR_FILTER, NULL },
-	{ "IV grade", "IV grade", MC_EFFECTS,
+	{ "IV grade", "IV grade", MC_GRAPHICS,
 	  "GTA IV colour grade: desaturation, gamma, curves, vignette, bloom, exposure.",
 	  EF_IV_GRADE, NULL },
-	{ "SSS", "Screen-space SSS", MC_EFFECTS,
+	{ "SSS", "Screen-space SSS", MC_GRAPHICS,
 	  "Subsurface scattering plus the skin/hair/vegetation material enhancement.",
 	  EF_SSS, NULL },
-	{ "Radiosity", "Radiosity", MC_EFFECTS,
+	{ "Radiosity", "Radiosity", MC_GRAPHICS,
 	  "Type, filter/render passes and intensity.",
 	  EF_RADIOSITY, NULL },
-	{ "Pipe chain", "Pipe chain / SSR", MC_EFFECTS,
+	{ "Pipe chain", "Pipe chain / SSR", MC_GRAPHICS,
 	  "BRDF-classified screen-space reflections packed by the geometry pipes.",
 	  EF_PIPE_CHAIN, NULL },
-	{ "VCS trails", "VCS trails", MC_EFFECTS,
+	{ "VCS trails", "VCS trails", MC_GRAPHICS,
 	  "Trail limit, intensity and resolution.",
 	  EF_VCS_TRAILS, NULL },
-	{ "Water", "Water", MC_EFFECTS,
+	{ "Water", "Water", MC_GRAPHICS,
 	  "Style, quality, appearance and the feature switches of the custom water pipe. Always drawn.",
 	  -1, NULL },
-	{ "Clouds", "Clouds", MC_EFFECTS,
+	{ "Clouds", "Clouds", MC_GRAPHICS,
 	  "Cloud render-state integrity: noise field, filtering, alpha fringe, fog, stage-0 and depth guards. Six independent sub-fixes, each default ON.",
 	  -1, NULL },
 	// --- World ------------------------------------------------------------
-	{ "Buildings", "Buildings", MC_WORLD,
+	{ "Buildings", "Buildings", MC_GRAPHICS,
 	  "Building pipe selector (PS2/Xbox/GTAIV/PBR) and the PBR building reflection terms.",
 	  -1, NULL },
-	{ "Vehicle", "Vehicle", MC_WORLD,
+	{ "Vehicle", "Vehicle", MC_GRAPHICS,
 	  "Vehicle pipe selector, chrome BRDF, env map / reflections, PBR vehicle terms, legacy car-pipe shading.",
 	  -1, NULL },
-	{ "Vegetation", "Vegetation", MC_WORLD,
+	{ "Vegetation", "Vegetation", MC_GRAPHICS,
 	  "Grass and tree features: instancing, wind, alpha profile, per-plant variance.",
 	  -1, NULL },
-	{ "Peds", "Peds", MC_WORLD,
+	{ "Lighting & Sky", "Lighting & Sky", MC_GRAPHICS,
+	  "Ambient, sun, lens, weather and timecycle controls.",
+	  -1, NULL },
+	{ "Peds", "Peds", MC_GRAPHICS,
 	  "Ped shadows, render-state contracts and the ragdoll gate.",
 	  -1, NULL },
-	{ "Shields", "Shields", MC_WORLD,
-	  "Render-state bisect levers: sprite/corona/flush shields, alpha blocks, raster repairs.",
-	  -1, NULL },
 	// --- Diagnostics --------------------------------------------------------
-	{ "Profiler", "Profiler", MC_DIAG,
-	  "Live pass/frame timings, draw counters and shader binds (PF_SCOPE).",
-	  -1, DrawProfilerPane },
-	{ "Diagnostics", "Diagnostics", MC_DIAG,
-	  "Debug readouts and verbosity: PostFX dump, Forward+ debug view, F9 overlay.",
-	  -1, NULL },
 	// --- System ------------------------------------------------------------
-	{ "Utility", "Utility", MC_SYSTEM,
-	  "Noise texture quality, hotkeys and the startup-only keys.",
-	  -1, NULL },
-	// --- Reference ----------------------------------------------------------
-	{ "INI Keys", "INI Keys", MC_REFERENCE,
-	  "Full inventory: every key, every row, greys included.",
-	  -1, DrawReferencePane },
-	{ "All Settings", "All Settings", MC_REFERENCE,
-	  "Coverage inventory grouped by subsystem, plus live diagnostics.",
-	  -1, DrawAllSettingsTab },
+	{ "Advanced", "Advanced", MC_GRAPHICS,
+	  "Shields, textures, diagnostics, profiler, hotkeys, startup keys and full inventories.",
+	  -1, DrawAdvancedPane },
 };
 
 static const char *const kCategoryNames[MC__COUNT] = {
-	"SETUP", "EFFECTS", "WORLD", "DIAGNOSTICS", "SYSTEM", "REFERENCE"
+	"GENERAL", "GRAPHICS"
 };
 
 static const int kSectionCount = (int)(sizeof(s_menuSections)/sizeof(s_menuSections[0]));
@@ -3185,6 +3138,23 @@ DrawSectionPane(const MenuSection &s)
 	ImGui::BeginChild(bodyId.c_str(), ImVec2(0.0f, 0.0f));
 	DrawRowsForTab(s.id, s_settingFilter);
 	ImGui::EndChild();
+}
+
+static void
+DrawAdvancedPane(void)
+{
+	std::vector<SettingRow> &rows = GetSettingRows();
+	DrawGlassCollapsingHeader("Shields & State integrity", true);
+	DrawRowsFrom(rows, "Shields", s_settingFilter);
+	DrawGlassCollapsingHeader("Textures & Noise", true);
+	DrawRowsFrom(rows, "Utility", s_settingFilter);
+	DrawGlassCollapsingHeader("Diagnostics", true);
+	DrawRowsFrom(rows, "Diagnostics", s_settingFilter);
+	DrawRowsFrom(rows, "Profiler", s_settingFilter);
+	DrawGlassCollapsingHeader("INI Keys", true);
+	DrawReferencePane();
+	DrawGlassCollapsingHeader("All Settings", true);
+	DrawAllSettingsTab();
 }
 
 // LEFT column: category-grouped section list. Selectables are nav-focusable
@@ -4232,13 +4202,7 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 				ImGui::EndPopup();
 			}
 			ImGui::SameLine();
-			if(ImGui::Button("Copy settings as INI"))
-				CopySettingsAsIni();
-			ImGui::SameLine();
-			if(ImGui::GetTime() - s_copyStatusTime < 6.0 && s_copyStatus[0])
-				ImGui::TextDisabled("%s", s_copyStatus);
-			else
-				ImGui::Text("Config: %d / %d", currentConfig, numConfigs);
+			ImGui::Text("Config: %d / %d", currentConfig, numConfigs);
 
 			// --- Named configs: save current settings as configs/<name>.ini ---
 			ImGui::PushItemWidth(170);
