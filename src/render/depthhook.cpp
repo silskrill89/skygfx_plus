@@ -570,6 +570,13 @@ void DepthHook_Install(IDirect3DDevice9 *dev) {
 	if(!depthHookOn)
 		dbglog("DepthHook: depth-surface hooking disabled by config (depthHookEnable=0) - Reset hook still installed");
 
+	// Install the WndProc guard here (device creation = window exists, still
+	// before frame #1) so the vanilla WM_ACTIVATEAPP media-control race
+	// (gta_sa.exe+0x3480DB) is guarded from the first message. The ImGui-time
+	// install was too late — the crash precedes the first ImGui frame.
+	extern void UI_InstallWndProcGuard(IDirect3DDevice9 *device);
+	UI_InstallWndProcGuard(dev);
+
 	dbglog("DepthHook: installing vtable hooks on device %p", dev);
 
 	// Find the vtable

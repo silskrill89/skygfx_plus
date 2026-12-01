@@ -108,7 +108,7 @@ static WNDPROC s_originalWndProc = nullptr;
 
 static LRESULT CALLBACK ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-	if(ImGui::GetCurrentContext()){
+	if(unifiedImGuiInited && ImGui::GetCurrentContext()){
 		// Always let ImGui track mouse/keyboard state
 		if(ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)){
 			// Only consume input when menu is open (config can be unbound
@@ -127,6 +127,20 @@ static LRESULT CALLBACK ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
 	if(msg == WM_ACTIVATEAPP && (gGameState == 2 || gGameState == 4) && !g_pvMediaControl)
 		return 0;
 	return CallWindowProc(s_originalWndProc, hWnd, msg, wParam, lParam);
+}
+
+// Install the WndProc subclass EARLY (called from DepthHook_Install at device
+// creation), not at first-ImGui-init time. The vanilla WM_ACTIVATEAPP
+// media-control race (gta_sa.exe+0x3480DB) crashes on frame #1, before any
+// ImGui frame exists, so the late install left it unguarded. Safe pre-ImGui:
+// ImGuiWndProc only forwards to the ImGui handler when unifiedImGuiInited.
+void UI_InstallWndProcGuard(IDirect3DDevice9 *device)
+{
+	if(s_originalWndProc || !device) return;
+	D3DDEVICE_CREATION_PARAMETERS dcp;
+	if(FAILED(device->GetCreationParameters(&dcp)) || !dcp.hFocusWindow) return;
+	s_originalWndProc = (WNDPROC)SetWindowLongPtr(dcp.hFocusWindow, GWL_WNDPROC, (LONG_PTR)ImGuiWndProc);
+	dbglog("[ovl] wndproc guard installed early (window=%p)", (void*)dcp.hFocusWindow);
 }
 
 static void EnsureImGuiInit(IDirect3DDevice9 *device)
@@ -162,8 +176,9 @@ static void EnsureImGuiInit(IDirect3DDevice9 *device)
 	device->GetCreationParameters(&dcp);
 	if(dcp.hFocusWindow){
 		ImGui_ImplWin32_Init(dcp.hFocusWindow);
-		// Subclass to forward input to ImGui
-		s_originalWndProc = (WNDPROC)SetWindowLongPtr(dcp.hFocusWindow, GWL_WNDPROC, (LONG_PTR)ImGuiWndProc);
+		// Subclass to forward input to ImGui (idempotent — usually already
+		// installed early by UI_InstallWndProcGuard).
+		UI_InstallWndProcGuard(device);
 	}
 	// One-shot lifecycle receipt. The font atlas itself is built lazily by
 	// the first ImGui::NewFrame(), and its D3D9 texture is created inside
