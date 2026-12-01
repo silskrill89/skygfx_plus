@@ -753,13 +753,13 @@ void DepthHook_Restore(void) {
 	// Re-enable Z to the saved value on ALL THREE layers (rw cache / RwD3D9
 	// driver cache / raw device) so none is left disagreeing with the device.
 	Transparency_SetZEnabled(g_savedZenable ? true : false);
-	// Restore ZWRITE to the captured entry value — NOT a forced TRUE. The
-	// captured value at Suspend time is the postfx pass's legitimate ZWRITE
-	// (commonly 0); forcing TRUE here leaked a global ZWRITE override into the
-	// 2D/HUD/ImGui tail. The canonical world ZWRITE contract is enforced by
-	// zfix (pipeEnforceDepthContract) at the next pipe entry, which is the one
-	// owner of that transition.
-	Transparency_SetZWrite(g_savedZwrite ? true : false);
+	// Restore ZWRITE to canonical TRUE — the captured value at Suspend time is
+	// commonly the leaked 0 from the 2D/HUD tail (the bug state). Restoring it
+	// verbatim leaves ZWRITE=0 going into the next frame's opaque geometry, so
+	// peds/CJ never write depth (see-through meshes, wrong draw order, peds
+	// clipped by stale depth). zfix (pipeEnforceDepthContract) only repairs at
+	// pipe entries, which the main ped/character pass does not all cross.
+	Transparency_SetZWrite(true);
 
 	// Re-substitute INTZ directly: leave the window on the SAME surface
 	// hook_SetDS would install for the next screen SetDepthStencilSurface, so
