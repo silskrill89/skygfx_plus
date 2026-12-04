@@ -446,6 +446,12 @@ struct Config {
 	float envSpecularityMult;
 	float envPower;
 	float envFresnel;
+	// Vehicle glass (2026-12-04): per-vehicle randomized tint + see-through.
+	// vehicleGlassTintChance = fraction of traffic that gets a tinted
+	// windscreen (0..1, 0 = never tint); vehicleGlassOpacity = base glass
+	// alpha used when the material alpha is opaque (0..1).
+	float vehicleGlassTintChance;
+	float vehicleGlassOpacity;
 
 	// Normal mapping
 	RwBool normalMapEnable;

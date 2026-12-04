@@ -436,6 +436,8 @@ readIniFile(const char *modulePath, Config *c)
 	// 7 lines below; comment: "Menu sliders ... 0.0-0.4 (user request)") is
 	// deliberate, so align the absent-key default with it.
 	c->envFresnel = readfloat(cfg.get("SkyGfx", "envFresnel", ""), 0.4f);
+	c->vehicleGlassTintChance = readfloat(cfg.get("SkyGfx", "vehicleGlassTintChance", ""), 0.35f);
+	c->vehicleGlassOpacity = readfloat(cfg.get("SkyGfx", "vehicleGlassOpacity", ""), 0.45f);
 	// PBR vehicle layer bitmask (bit0=base,1=env,2=spec,3=rim,4=ibl,5=sky,6=clearcoat,7=normbuf)
 	c->vehPBRLayers = readint(cfg.get("SkyGfx", "vehPBRLayers", ""), 255);
 	c->vehEnvIntensity = readfloat(cfg.get("SkyGfx", "vehEnvIntensity", ""), 0.4f);
@@ -1657,6 +1659,8 @@ saveConfigTo(const char *path)
 	cfg.set("SkyGfx", "envSpecularityMult", std::to_string(c->envSpecularityMult));
 	cfg.set("SkyGfx", "envPower", std::to_string(c->envPower));
 	cfg.set("SkyGfx", "envFresnel", std::to_string(c->envFresnel));
+	cfg.set("SkyGfx", "vehicleGlassTintChance", std::to_string(c->vehicleGlassTintChance));
+	cfg.set("SkyGfx", "vehicleGlassOpacity", std::to_string(c->vehicleGlassOpacity));
 	cfg.set("SkyGfx", "vehEnvIntensity", std::to_string(c->vehEnvIntensity));
 	cfg.set("SkyGfx", "vehChromeEnvThreshold", std::to_string(c->vehChromeEnvThreshold));
 	cfg.set("SkyGfx", "vehAutoChrome", std::to_string(c->vehAutoChrome));

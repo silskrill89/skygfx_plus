@@ -3692,9 +3692,41 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_Env(RwResEntry *repEntry, void *obj
 			float gtR, gtG, gtB, gtStr;
 			VehShaders_GetGlassTint(modelIndex, &gtR, &gtG, &gtB, &gtStr);
 
-			pipeUploadPBR(gtR, gtG, gtB, opacity, 0.0f, 0.0f, 0.0f);
-			float lightP[4] = { 0.0f, 0.0f, gtStr, 0.0f };
+			// PER-VEHICLE TINT (2026-12-04): a stable hash of the vehicle
+			// object decides whether THIS car is tinted, so only a fraction
+			// of traffic gets tinted windscreens and each tinted car varies.
+			// Before: every glass mesh got the dark class tint with
+			// opacity=material alpha -> black, opaque windows on ALL cars.
+			unsigned gseed = (unsigned)(uintptr_t)object;
+			gseed ^= gseed >> 13; gseed *= 0x9E3779B1u; gseed ^= gseed >> 16;
+			float g01 = (float)(gseed & 0x00FFFFFFu) / 16777215.0f;
+			float gChance = (config && config->vehicleGlassTintChance > 0.0f)
+				? config->vehicleGlassTintChance : 0.35f;
+			bool gTinted = (g01 < gChance);
+			float gStr = gTinted ? gtStr * (0.5f + g01) : 0.0f;
+			float gr = gtR, gg = gtG, gb = gtB;
+			if(gTinted){
+				float hue = (g01 - 0.5f) * 0.10f;
+				gr += hue; gg += hue * 0.6f; gb -= hue * 0.4f;
+				if(gr < 0.02f) gr = 0.02f;
+				if(gg < 0.02f) gg = 0.02f;
+				if(gb < 0.02f) gb = 0.02f;
+			}else{
+				gr = gg = gb = 0.55f;
+			}
+			// SEE-THROUGH: an opaque material alpha must not make the glass
+			// opaque; fall back to the configured base opacity.
+			float gOp = (material->color.alpha < 200)
+				? ((float)material->color.alpha / 255.0f)
+				: ((config && config->vehicleGlassOpacity > 0.0f)
+					? config->vehicleGlassOpacity : 0.45f);
+
+			pipeUploadPBR(gr, gg, gb, gOp, 0.0f, 0.0f, 0.0f);
+			float lightP[4] = { 0.0f, 0.0f, gStr, 0.0f };
 			RwD3D9SetPixelShaderConstant(23, lightP, 1);
+			if(gTinted && dbglog_throttle("vehglass_tint"))
+				dbglog("[VehGlass] tinted tex='%s' r=%.2f g=%.2f b=%.2f str=%.2f op=%.2f",
+					texName ? texName : "", gr, gg, gb, gStr, gOp);
 			// Diagnostic: flag light-looking textures that were classified GLASS
 			// (they'd get the window tint — the coupling we're hunting)
 			{
