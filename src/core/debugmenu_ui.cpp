@@ -4360,6 +4360,37 @@ DebugOverlayInit(void)
 	dbglog("[ovl] correlation overlay init: enabled=%d (F9 toggles; INI debugOverlay)", s_ovEnabled);
 }
 
+// Build fingerprint watermark (2026-12-04): ties every screenshot to the exact
+// binary (compile date/time) plus the frame id/code. __DATE__ is "Mmm dd yyyy",
+// __TIME__ "hh:mm:ss" -- compacted to "B MM-DD hh:mm".
+static const char *
+DebugBuildStamp(void)
+{
+	static char s[24];
+	if(!s[0]){
+		static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+		const char *d = __DATE__;
+		int m = 0;
+		for(int i = 0; i < 12; i++)
+			if(d[0] == months[i*3] && d[1] == months[i*3+1] && d[2] == months[i*3+2]){
+				m = i + 1; break;
+			}
+		int day = (d[4] == ' ') ? (d[5] - '0') : (d[4] - '0') * 10 + (d[5] - '0');
+		int hh = (__TIME__[0] - '0') * 10 + (__TIME__[1] - '0');
+		int mm = (__TIME__[3] - '0') * 10 + (__TIME__[4] - '0');
+		snprintf(s, sizeof(s), "B %02d-%02d %02d:%02d", m, day, hh, mm);
+	}
+	return s;
+}
+
+static void
+DebugOverlayFormatText(char *out, size_t cap)
+{
+	if(!out || cap == 0) return;
+	snprintf(out, cap, "%s | F %u | C 0x%04X",
+		DebugBuildStamp(), DebugFrameId(), DebugFrameCode());
+}
+
 // Append the "F <id> | C 0x<code>" readout to the CURRENT ImGui frame's
 // foreground draw list (top-left, 1px outline - same style as the standalone
 // overlay below). Called from DrawUnifiedDebugMenu right before its Render
@@ -4372,10 +4403,8 @@ DebugOverlayAppendTextIfEnabled(void)
 	DebugOverlayInit();
 	if(!s_ovEnabled) return;
 
-	const unsigned fid  = DebugFrameId();
-	const unsigned code = DebugFrameCode();
-	char txt[64];
-	snprintf(txt, sizeof(txt), "F %u | C 0x%04X", fid, code);
+	char txt[96];
+	DebugOverlayFormatText(txt, sizeof(txt));
 
 	// Small monospace, top-left. The default ImGui font (ProggyClean) is a
 	// monospace bitmap face; 14 px keeps the readout tiny but photo-legible.
@@ -4428,10 +4457,8 @@ DebugOverlayDraw(IDirect3DDevice9 *device)
 	EnsureImGuiInit(device);
 	if(!ImGuiDrawSurfaceValid(device)) return;
 
-	const unsigned fid  = DebugFrameId();
-	const unsigned code = DebugFrameCode();
-	char txt[64];
-	snprintf(txt, sizeof(txt), "F %u | C 0x%04X", fid, code);
+	char txt[96];
+	DebugOverlayFormatText(txt, sizeof(txt));
 
 	// Standalone ImGui frame - foreground draw-list text only. This frame
 	// must leave cursor behaviour untouched: GTA SA hides the OS cursor

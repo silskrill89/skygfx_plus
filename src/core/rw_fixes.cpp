@@ -13,6 +13,7 @@
 // Called once from main.cpp DllMain at the original install position.
 #include "skygfx.h"
 #include "transparency.h"
+#include "postfx_gates.h"
 #include <injector\hooking.hpp>
 #include <excpt.h>
 #include <string.h>
@@ -811,86 +812,19 @@ struct SpriteBlendContract
 static SpriteBlendContract spriteBlendContract(void);
 static bool isFrontOrCameraRaster(RwRaster *ras);	// FIX B screenblit gate
 
-// ---- Authored-state reconcile (2026-12-04 rewrite) -----------------------
-// REPLACES the blanket ONE/ONE force that used to hit EVERY non-cloud batch
-// at the shared 0x70CF20 flush. That sledgehammer was safe only while the
-// shared TempBuffer carried corona/pointlight/cloud batches exclusively; any
-// particle/smoke/dust batch that reaches this flush with a light RGB texture
-// got additive ONE/ONE and rasterised as a solid white/colour block (the
-// "dust = laggy blocks of singular colours", "clouds = black/white cubes"
-// reports). The doctrine fix is the one the rest of this file already
-// documents: THE CACHES (L1 rw cache) ARE THE SINGLE SOURCE -- never replay a
-// device/cache split. Coronas/point-lights/clouds author ONE/ONE into L1, so
-// the reconcile still yields additive for them; particles/smoke/dust author
-// their own pair (SRCALPHA/INVSRCALPHA etc.) and keep it. A blend==0 entry is
-// never an authored alpha choice (FIX B): canonical normal-alpha is written.
-static void
-spriteFlushReconcileAuthored(const char *why)
-{
-	if(!s_spriteForceValid || !d3d9device)
-		return;
-	SpriteFlushState &s = s_spriteFlushState;
-	DWORD en = s.rwBlendEn ? (DWORD)TRUE : (DWORD)FALSE;
-	RwUInt32 rwSrc = s.rwSrcBlend, rwDst = s.rwDstBlend;
-	DWORD src = s.drvSrcBlend, dst = s.drvDstBlend, op = s.drvBlendOp;
-	if(!en){
-		// blend OFF at flush entry: alpha was never turned on for a sprite
-		// batch -> the FIX B fail-closed canonical normal-alpha block.
-		en = TRUE;
-		rwSrc = (RwUInt32)rwBLENDSRCALPHA;
-		rwDst = (RwUInt32)rwBLENDINVSRCALPHA;
-		src = (DWORD)D3DBLEND_SRCALPHA;
-		dst = (DWORD)D3DBLEND_INVSRCALPHA;
-		op = (DWORD)D3DBLENDOP_ADD;
-	}
-	// ALPHABLENDENABLE: park inverse through L1+L2, then the target, then raw
-	// L3 -- a guaranteed transition so no value-compare skip can no-op it.
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(en ? FALSE : TRUE));
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)en);
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en ? FALSE : TRUE);
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en);
-	d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, en);
-	// SRCBLEND
-	{
-		RwUInt32 parkRw = (rwSrc == (RwUInt32)rwBLENDSRCALPHA)
-			? (RwUInt32)rwBLENDINVSRCALPHA : (RwUInt32)rwBLENDSRCALPHA;
-		DWORD park = (src == (DWORD)D3DBLEND_ZERO)
-			? (DWORD)D3DBLEND_ONE : (DWORD)D3DBLEND_ZERO;
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)parkRw);
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwSrc);
-		RwD3D9SetRenderState(D3DRS_SRCBLEND, park);
-		RwD3D9SetRenderState(D3DRS_SRCBLEND, src);
-		d3d9device->SetRenderState(D3DRS_SRCBLEND, src);
-	}
-	// DESTBLEND
-	{
-		RwUInt32 parkRw = (rwDst == (RwUInt32)rwBLENDONE)
-			? (RwUInt32)rwBLENDZERO : (RwUInt32)rwBLENDONE;
-		DWORD park = (dst == (DWORD)D3DBLEND_ZERO)
-			? (DWORD)D3DBLEND_ONE : (DWORD)D3DBLEND_ZERO;
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)parkRw);
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwDst);
-		RwD3D9SetRenderState(D3DRS_DESTBLEND, park);
-		RwD3D9SetRenderState(D3DRS_DESTBLEND, dst);
-		d3d9device->SetRenderState(D3DRS_DESTBLEND, dst);
-	}
-	// BLENDOP: no rw twin -> L2 + raw L3 only.
-	RwD3D9SetRenderState(D3DRS_BLENDOP,
-		(op == (DWORD)D3DBLENDOP_ADD) ? (DWORD)D3DBLENDOP_SUBTRACT
-		                              : (DWORD)D3DBLENDOP_ADD);
-	RwD3D9SetRenderState(D3DRS_BLENDOP, op);
-	d3d9device->SetRenderState(D3DRS_BLENDOP, op);
-	if(dbglog_once("sprite_authored_reconcile"))
-		dbglog("[SpriteBlend] authored reconcile (%s): en=%u rwSrc=%u rwDst=%u "
-		       "devSrc=%u devDst=%u op=%u pushed L1+L2+L3",
-		       why ? why : "?", (unsigned)en, (unsigned)rwSrc, (unsigned)rwDst,
-		       (unsigned)src, (unsigned)dst, (unsigned)op);
-}
 
 
 static void __cdecl
 SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices, int nindices)
 {
+	// MENU RULE: the game's own frontend/pause menu draws its sprites through
+	// this shared flush. The blend/depth/alpha shields below are for WORLD
+	// glow producers and corrupt menu sprites (the 'weird exit-menu glitch').
+	// On menu frames draw vanilla: zero state ops, no force, no close.
+	if(PostFX_EffectsSuppressed()){
+		SpriteFlushIndexedDraw_orig(primType, verts, nverts, indices, nindices);
+		return;
+	}
 	// ---- Producer-ownership gate input (read at hook entry) ------------
 	// The shared TempBuffer population counter is still live HERE: the flush
 	// drains it at 0x70CF76, BETWEEN the two hooked call sites (0x70CF62 /
@@ -1035,25 +969,26 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 				// (the 2026-11-28 report). Clouds must use the authored normal-
 				// alpha pair (SRCALPHA/INVSRCALPHA) so their alpha is respected.
 				if(g_inCloudsRender){
-					// PREMULTIPLIED pair (2026-12-04): CloudsPS returns
-					// float4(pmRGB, pmA) where pmRGB is ALREADY multiplied by the
-					// alpha. Pairing that with SRCALPHA applies alpha a SECOND time
-					// -> the flat BLACK cloud band in the screenshots. The correct
-					// premultiplied 'over' pair is ONE/INVSRCALPHA (ONE/ONE would
-					// white out the sky).
+					// ADDITIVE pair (2026-12-04 screenshot evidence): the cloud
+					// texture is black-RGB with an OPAQUE background -- authored
+					// for vanilla ONE/ONE additive like every other sprite-flush
+					// glow. SRCALPHA/INVSRCALPHA -> opaque black band;
+					// ONE/INVSRCALPHA -> black quads with a coloured fringe.
+					// ONE/ONE adds only the puff RGB; black contributes 0.
 					coronaDrawRawShield("SpriteFlush_70CF20", true,
-						(DWORD)D3DBLEND_ONE, (DWORD)D3DBLEND_INVSRCALPHA);
-					spriteForcePath = "SpriteFlush_70CF20/clouds-normalalpha";
+						(DWORD)D3DBLEND_ONE, (DWORD)D3DBLEND_ONE);
+					spriteForcePath = "SpriteFlush_70CF20/clouds-additive";
 					if(dbglog_once("cloud_flush_normalalpha"))
-						dbglog("[CloudShield] flush batch=clouds premultiplied (ONE/INVSRCALPHA) — puff white surround must blend, not add");
+						dbglog("[CloudShield] flush batch=clouds additive (ONE/ONE) — puff white surround must blend, not add");
 				}else{
-					// Authored-state reconcile replaces the old blanket ONE/ONE
-					// (spriteFlushReconcileAuthored): coronas/point-lights/cloud
-					// glows author ONE/ONE in L1 -> still additive; particle/
-					// smoke/dust batches keep THEIR authored pair (alpha), so
-					// dust no longer rasterises as solid additive blocks.
-					spriteFlushReconcileAuthored("SpriteFlush_70CF20");
-					spriteForcePath = "SpriteFlush_70CF20/authored";
+					// Stable ADDITIVE contract (2026-12-04 screenshot evidence):
+					// every shared-flush texture (corona, point-light, cloud puff,
+					// smoke, dust) is black-RGB/opaque-alpha additive-authored,
+					// so ONE/ONE adds only their RGB and the black surrounds
+					// vanish. The per-batch authored replay made smoke render as
+					// dark blobs and the ground shadow flicker white<->black.
+					coronaDrawRawShield("SpriteFlush_70CF20", true);
+					spriteForcePath = "SpriteFlush_70CF20/additive";
 				}
 				spriteForced = true;
 				// One-shot receipt per producer: the first forced flush of each

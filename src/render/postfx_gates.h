@@ -28,7 +28,13 @@
 
 static inline bool PostFX_EffectsSuppressed(void)
 {
-	return CMenuManager__m_bMenuActive || CPostEffects::m_bDisableAllPostEffect;
+	// MENU ONLY. Deliberately NOT CPostEffects::m_bDisableAllPostEffect:
+	// the game flips that transiently while rendering the sun/flare path
+	// and other effects. Vanilla could honour it, but our PBR pipeline
+	// emits linear HDR that MUST be tonemapped every frame -- letting a
+	// transient flag skip the chain produced the 'looking at the sun turns
+	// tonemapping off, scene goes overbright' defect (2026-12-04).
+	return CMenuManager__m_bMenuActive;
 }
 
 static inline bool PostFX_ScenePaused(void)
