@@ -2,6 +2,7 @@
 #include "debug_handl.h"
 #include "ModuleList.hpp"
 #include "postfx.h"
+#include "postfx_gates.h"
 extern void _rwD3D9RenderStateFlushCache(void);
 #include "chars.h"
 #include "depthhook.h"
@@ -135,12 +136,14 @@ static RwRaster *ssaoRaster = nil;
 // These helpers gate on REAL menu/pause + the game's disable flag only.
 // Passes that run on cutscene frames emit a one-shot
 // "[PF] cutscene postfx: ENABLED (was skipped)" breadcrumb for log
-// verification. Deliberately duplicated as static inline in
-// postfx_colourfilter.cpp — postfx.h is outside this fix's edit set.
+// verification. The gate itself lives ONCE in postfx_gates.h
+// (PostFX_EffectsSuppressed) — this wrapper only keeps the historical
+// name; do not re-implement the condition here.
 // ============================================================
 static inline bool PostfxMenuPauseOnly(void)
 {
-	return CMenuManager__m_bMenuActive || CPostEffects::m_bDisableAllPostEffect;
+	// Delegates to the ONE gate (postfx_gates.h) — see the menu rule there.
+	return PostFX_EffectsSuppressed();
 }
 
 // One-shot per pass: first cutscene frame where the pass now runs (it was
@@ -2908,7 +2911,11 @@ CPostEffects::DrawFinalEffects(void)
 	// Runs before ImGui so the debug menu stays on top (test requires menu open).
 	// Sync front buffer first so HUD (already drawn into camera raster) survives
 	// SMAA's full-frame repaint from pRasterFrontBuffer.
-	if(config->smaaEnable && SMAA_Edge){
+	// MENU RULE (postfx_gates.h): the game draws the pause/frontend menu
+	// into the camera raster BEFORE this hook, so an ungated SMAA smeared
+	// the menu text (the "funny menu glitch"). No visual pass may run on
+	// a menu frame; the menu must present exactly as the game drew it.
+	if(config->smaaEnable && SMAA_Edge && !PostFX_EffectsSuppressed()){
 		if(dbglog_throttle("smaa_entry"))
 			dbglog("[SMAA] DrawFinalEffects: entering SMAA (Edge=%p Temporal=%p)", SMAA_Edge, SMAA_Temporal);
 		UpdateFrontBuffer();
@@ -2939,10 +2946,11 @@ CPostEffects::DrawFinalEffects(void)
 	}
 
 	// Forward+ cluster/tile debug overlay (INI forwardPlusDebug; no-op at 0)
-	ForwardPlus_DrawClusterDebug();
+	if(!PostFX_EffectsSuppressed())
+		ForwardPlus_DrawClusterDebug();
 
 	// YCbCr filter (only when enabled)
-	if(m_bYCbCrFilter){
+	if(m_bYCbCrFilter && !PostFX_EffectsSuppressed()){
 		PF_SCOPE("YCbCrFilter");
 		if(dbglog_throttle("pf_ycbcr"))
 			dbglog("[PF] YCbCrFilter: ON ps=%p in=pRasterFrontBuffer out=cameraRaster", gradingPS);

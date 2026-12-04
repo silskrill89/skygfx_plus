@@ -2,6 +2,7 @@
 #include "skygfx.h"
 #include "debug_handl.h"
 #include "postfx.h"
+#include "postfx_gates.h"
 #include "ModuleList.hpp"
 #include "profiler.h"
 
@@ -84,7 +85,8 @@ void PostfxResetTonemapHandshake(void)
 // ============================================================
 static inline bool PostfxMenuPauseOnly(void)
 {
-	return CMenuManager__m_bMenuActive || CPostEffects::m_bDisableAllPostEffect;
+	// Delegates to the ONE gate (postfx_gates.h) — see the menu rule there.
+	return PostFX_EffectsSuppressed();
 }
 
 // One-shot per pass: first cutscene frame where the pass now runs (it was

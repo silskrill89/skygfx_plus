@@ -4,6 +4,7 @@
 #include "skygfx.h"
 #include "debug_handl.h"
 #include "postfx.h"
+#include "postfx_gates.h"
 #include "profiler.h"
 RwIm2DVertex *colorfilterVerts = (RwIm2DVertex*)0xC400D8;
 RwImVertexIndex *colorfilterIndices = (RwImVertexIndex*)0x8D5174;
@@ -122,7 +123,7 @@ bool IsGameInMenuOrPaused() {
 	// Shared pass gate: menus/pause/cutscene disable every postpass in this
 	// lane (and m_bDisableAllPostEffect). Logged from the pass entries that
 	// consult it so a masked frame can be reconstructed from the log.
-	bool skip = CMenuManager__m_bMenuActive || CCutsceneMgr__ms_running || CPostEffects::m_bDisableAllPostEffect;
+	bool skip = PostFX_ScenePaused();   // ONE gate (postfx_gates.h)
 	if(skip && dbglog_throttle("pf_menu_gate"))
 		dbglog("[PF] IsGameInMenuOrPaused: menu=%d cutscene=%d disableAll=%d -> postfx SKIPPED",
 			(int)CMenuManager__m_bMenuActive, (int)CCutsceneMgr__ms_running,
