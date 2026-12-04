@@ -3481,6 +3481,15 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_Env(RwResEntry *repEntry, void *obj
 		if(isGlassMesh && !(texName && texName[0] &&
 		   VehShaders_GetSurfaceType(texName) == SURFACE_CAR_GLASS))
 			isGlassMesh = false;
+		// LIGHT/LENS PRECEDENCE (2026-12-04): an emissive head/tail-light
+		// texture whose name also matches the glass promotion must take the
+		// additive light branch, never the tinted glass branch (the glass
+		// path forces INVSRCALPHA blending and a window tint -> dark/opaque
+		// lenses). Detect first, then strip the glass classification.
+		if(isGlassMesh && texName && texName[0] &&
+		   (VehShaders_IsHeadlightTexture(texName) ||
+		    VehShaders_IsTaillightTexture(texName)))
+			isGlassMesh = false;
 
 		int blendOn;
 		float shaderAlpha;
