@@ -811,6 +811,129 @@ struct SpriteBlendContract
 static SpriteBlendContract spriteBlendContract(void);
 static bool isFrontOrCameraRaster(RwRaster *ras);	// FIX B screenblit gate
 
+// ---- Authored-state reconcile (2026-12-04 rewrite) -----------------------
+// REPLACES the blanket ONE/ONE force that used to hit EVERY non-cloud batch
+// at the shared 0x70CF20 flush. That sledgehammer was safe only while the
+// shared TempBuffer carried corona/pointlight/cloud batches exclusively; any
+// particle/smoke/dust batch that reaches this flush with a light RGB texture
+// got additive ONE/ONE and rasterised as a solid white/colour block (the
+// "dust = laggy blocks of singular colours", "clouds = black/white cubes"
+// reports). The doctrine fix is the one the rest of this file already
+// documents: THE CACHES (L1 rw cache) ARE THE SINGLE SOURCE -- never replay a
+// device/cache split. Coronas/point-lights/clouds author ONE/ONE into L1, so
+// the reconcile still yields additive for them; particles/smoke/dust author
+// their own pair (SRCALPHA/INVSRCALPHA etc.) and keep it. A blend==0 entry is
+// never an authored alpha choice (FIX B): canonical normal-alpha is written.
+static void
+spriteFlushReconcileAuthored(const char *why)
+{
+	if(!s_spriteForceValid || !d3d9device)
+		return;
+	SpriteFlushState &s = s_spriteFlushState;
+	DWORD en = s.rwBlendEn ? (DWORD)TRUE : (DWORD)FALSE;
+	RwUInt32 rwSrc = s.rwSrcBlend, rwDst = s.rwDstBlend;
+	DWORD src = s.drvSrcBlend, dst = s.drvDstBlend, op = s.drvBlendOp;
+	if(!en){
+		// blend OFF at flush entry: alpha was never turned on for a sprite
+		// batch -> the FIX B fail-closed canonical normal-alpha block.
+		en = TRUE;
+		rwSrc = (RwUInt32)rwBLENDSRCALPHA;
+		rwDst = (RwUInt32)rwBLENDINVSRCALPHA;
+		src = (DWORD)D3DBLEND_SRCALPHA;
+		dst = (DWORD)D3DBLEND_INVSRCALPHA;
+		op = (DWORD)D3DBLENDOP_ADD;
+	}
+	// ALPHABLENDENABLE: park inverse through L1+L2, then the target, then raw
+	// L3 -- a guaranteed transition so no value-compare skip can no-op it.
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(en ? FALSE : TRUE));
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)en);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en ? FALSE : TRUE);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en);
+	d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, en);
+	// SRCBLEND
+	{
+		RwUInt32 parkRw = (rwSrc == (RwUInt32)rwBLENDSRCALPHA)
+			? (RwUInt32)rwBLENDINVSRCALPHA : (RwUInt32)rwBLENDSRCALPHA;
+		DWORD park = (src == (DWORD)D3DBLEND_ZERO)
+			? (DWORD)D3DBLEND_ONE : (DWORD)D3DBLEND_ZERO;
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)parkRw);
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwSrc);
+		RwD3D9SetRenderState(D3DRS_SRCBLEND, park);
+		RwD3D9SetRenderState(D3DRS_SRCBLEND, src);
+		d3d9device->SetRenderState(D3DRS_SRCBLEND, src);
+	}
+	// DESTBLEND
+	{
+		RwUInt32 parkRw = (rwDst == (RwUInt32)rwBLENDONE)
+			? (RwUInt32)rwBLENDZERO : (RwUInt32)rwBLENDONE;
+		DWORD park = (dst == (DWORD)D3DBLEND_ZERO)
+			? (DWORD)D3DBLEND_ONE : (DWORD)D3DBLEND_ZERO;
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)parkRw);
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwDst);
+		RwD3D9SetRenderState(D3DRS_DESTBLEND, park);
+		RwD3D9SetRenderState(D3DRS_DESTBLEND, dst);
+		d3d9device->SetRenderState(D3DRS_DESTBLEND, dst);
+	}
+	// BLENDOP: no rw twin -> L2 + raw L3 only.
+	RwD3D9SetRenderState(D3DRS_BLENDOP,
+		(op == (DWORD)D3DBLENDOP_ADD) ? (DWORD)D3DBLENDOP_SUBTRACT
+		                              : (DWORD)D3DBLENDOP_ADD);
+	RwD3D9SetRenderState(D3DRS_BLENDOP, op);
+	d3d9device->SetRenderState(D3DRS_BLENDOP, op);
+	if(dbglog_once("sprite_authored_reconcile"))
+		dbglog("[SpriteBlend] authored reconcile (%s): en=%u rwSrc=%u rwDst=%u "
+		       "devSrc=%u devDst=%u op=%u pushed L1+L2+L3",
+		       why ? why : "?", (unsigned)en, (unsigned)rwSrc, (unsigned)rwDst,
+		       (unsigned)src, (unsigned)dst, (unsigned)op);
+}
+
+// Raster -> its D3D9 texture (borrowed pointer, no AddRef) via the RW3.6
+// raster extension offset, same idiom as softparticles.cpp fxRasterToTex.
+static IDirect3DTexture9 *
+flushRasterToTex(RwRaster *ras)
+{
+	if(!ras)
+		return NULL;
+	DWORD extOff = *(DWORD*)0xB4E9E0;
+	if(extOff == 0 || extOff >= 0x100000)
+		return NULL;
+	IDirect3DTexture9 *t = *(IDirect3DTexture9**)((BYTE*)ras + extOff);
+	if(!t || (uintptr_t)t < 0x10000u || ((uintptr_t)t & 3u))
+		return NULL;
+	return t;
+}
+
+// Force the DEVICE stage-0 texture to match the AUTHORED rw-cache raster.
+// The cloud sprite batch samples stage 0; if a foreign raw write left a world
+// texture on the device while L1 holds the cloud atlas, the cache-gated bind
+// no-ops and the batch samples the city (black/white blocky "clouds"). Cheap:
+// one GetTexture identity compare, one SetTexture only when they differ.
+static void
+flushForceStage0FromCache(const char *why)
+{
+	if(!d3d9device)
+		return;
+	void *rawRas = NULL;
+	RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &rawRas);
+	if((void*)rawRas == (void*)0xFFFFFFFF)
+		rawRas = NULL;
+	IDirect3DTexture9 *authored = flushRasterToTex((RwRaster*)rawRas);
+	if(!authored)
+		return;
+	IDirect3DBaseTexture9 *cur = NULL;
+	d3d9device->GetTexture(0, &cur);
+	bool differ = (cur != (IDirect3DBaseTexture9*)authored);
+	if(cur)
+		cur->Release();
+	if(!differ)
+		return;
+	d3d9device->SetTexture(0, authored);
+	if(dbglog_once("stage0_reconcile_first") || dbglog_throttle("stage0_reconcile"))
+		dbglog("[Stage0] device reconcile (%s): authored ras=%p tex=%p "
+		       "(device held a different texture -- cache-gated bind had no-op'd)",
+		       why ? why : "?", rawRas, (void*)authored);
+}
+
 static void __cdecl
 SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices, int nindices)
 {
@@ -961,11 +1084,21 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 					coronaDrawRawShield("SpriteFlush_70CF20", true,
 						(DWORD)D3DBLEND_SRCALPHA, (DWORD)D3DBLEND_INVSRCALPHA);
 					spriteForcePath = "SpriteFlush_70CF20/clouds-normalalpha";
+					// Stage-0 reconcile: the author's cloud atlas lives in L1; a
+					// foreign raw write can leave a world texture on the device and
+					// the cache-gated bind then no-ops -> cloud sprites sample the
+					// city (black/white blocky "clouds"). Force L1 -> L3.
+					flushForceStage0FromCache("cloud_batch");
 					if(dbglog_once("cloud_flush_normalalpha"))
 						dbglog("[CloudShield] flush batch=clouds normal-alpha (SRCALPHA/INVSRCALPHA) — puff white surround must blend, not add");
 				}else{
-					coronaDrawRawShield("SpriteFlush_70CF20", true);
-					spriteForcePath = "SpriteFlush_70CF20/corona";
+					// Authored-state reconcile replaces the old blanket ONE/ONE
+					// (spriteFlushReconcileAuthored): coronas/point-lights/cloud
+					// glows author ONE/ONE in L1 -> still additive; particle/
+					// smoke/dust batches keep THEIR authored pair (alpha), so
+					// dust no longer rasterises as solid additive blocks.
+					spriteFlushReconcileAuthored("SpriteFlush_70CF20");
+					spriteForcePath = "SpriteFlush_70CF20/authored";
 				}
 				spriteForced = true;
 				// One-shot receipt per producer: the first forced flush of each
@@ -973,8 +1106,8 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 				if(dbglog_once(g_inCloudsRender ? "cloud_shield_clouds"
 				                                : "cloud_shield_sprites"))
 					dbglog(g_inCloudsRender
-						? "[CloudShield] flush batch=clouds forced ONE/ONE"
-						: "[CloudShield] flush batch=sprites forced ONE/ONE");
+						? "[CloudShield] flush batch=clouds normal-alpha + stage0 reconcile"
+						: "[CloudShield] flush batch=sprites authored-state reconcile");
 			}
 		}else if(spriteBatch > 0 && d3d9device){
 			// [PtLightGlow] UNSHIELDED-FLUSH diagnostic (03:01-run black
