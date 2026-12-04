@@ -18,6 +18,9 @@
 #include <excpt.h>
 #include <string.h>
 
+// RenderWare driver pending-state flush (same local decl as pipelinecommon.cpp:20).
+void _rwD3D9RenderStateFlushCache(void);
+
 // ============================================================================
 // SUBSYSTEM: CORONA / SPRITE-STATE WINDOW   (extraction: weather/corona.cpp)
 // ============================================================================
@@ -980,6 +983,27 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 					spriteForcePath = "SpriteFlush_70CF20/clouds-additive";
 					if(dbglog_once("cloud_flush_normalalpha"))
 						dbglog("[CloudShield] flush batch=clouds additive (ONE/ONE) — puff white surround must blend, not add");
+					// STAGE-0 RECONCILE (crash-safe, no raster-ext deref): a
+					// cache-gated texture bind can no-op when a raw write left a
+					// foreign/plain texture on the device, so every cloud sprite
+					// samples the same texel -> FLAT RECTANGLES. Park-and-set the
+					// authored raster through L1 (guaranteed transition) and flush
+					// so the device receives it before the draw.
+					{
+						void *curRas = NULL;
+						RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &curRas);
+						if((void*)curRas != (void*)0xFFFFFFFF && curRas){
+							RwRaster *parkRas = (gpWhiteTexture && gpWhiteTexture->raster &&
+							                     gpWhiteTexture->raster != (RwRaster*)curRas)
+								? gpWhiteTexture->raster : NULL;
+							RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)parkRas);
+							RwRenderStateSet(rwRENDERSTATETEXTURERASTER, curRas);
+							_rwD3D9RenderStateFlushCache();
+							if(dbglog_once("cloud_s0_park"))
+								dbglog("[CloudShield] stage-0 park-and-set cloud raster %p (device bind forced)", curRas);
+						}
+					}
+
 				}else{
 					// Stable ADDITIVE contract (2026-12-04 screenshot evidence):
 					// every shared-flush texture (corona, point-light, cloud puff,

@@ -4366,19 +4366,22 @@ DebugOverlayInit(void)
 static const char *
 DebugBuildStamp(void)
 {
+	// REAL build time: the ASI file's last-write time (the TU compile date
+	// was stale whenever this file was not the one recompiled in a build).
+	extern HMODULE dllModule;
 	static char s[24];
 	if(!s[0]){
-		static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-		const char *d = __DATE__;
-		int m = 0;
-		for(int i = 0; i < 12; i++)
-			if(d[0] == months[i*3] && d[1] == months[i*3+1] && d[2] == months[i*3+2]){
-				m = i + 1; break;
-			}
-		int day = (d[4] == ' ') ? (d[5] - '0') : (d[4] - '0') * 10 + (d[5] - '0');
-		int hh = (__TIME__[0] - '0') * 10 + (__TIME__[1] - '0');
-		int mm = (__TIME__[3] - '0') * 10 + (__TIME__[4] - '0');
-		snprintf(s, sizeof(s), "B %02d-%02d %02d:%02d", m, day, hh, mm);
+		char path[MAX_PATH] = {};
+		DWORD n = dllModule ? GetModuleFileNameA(dllModule, path, MAX_PATH) : 0;
+		WIN32_FILE_ATTRIBUTE_DATA fad = {};
+		if(n && GetFileAttributesExA(path, GetFileExInfoStandard, &fad)){
+			SYSTEMTIME st;
+			FileTimeToSystemTime(&fad.ftLastWriteTime, &st);
+			snprintf(s, sizeof(s), "B %02d-%02d %02d:%02d",
+				st.wMonth, st.wDay, st.wHour, st.wMinute);
+		}else{
+			snprintf(s, sizeof(s), "B unknown");
+		}
 	}
 	return s;
 }
