@@ -189,7 +189,11 @@ float CloudMask(float2 uv, float coverageFloor)
     // Soft threshold. coverageFloor lifts coverage toward the horizon in the
     // sky variant (pass 0 for the flat layer).
     float cov = saturate(coverage + coverageFloor);
-    return smoothstep(cov, cov + edgeSoft, dens) * densityK;
+    // TRUE [0,1] mask: densityK is applied ONCE by the caller
+    // (fieldCov = lerp(1, mask, densityK)). Multiplying here too made
+    // cov bottom out at ~0.79 for sparse weather -> every cloud sprite
+    // rasterised as a uniform translucent RECTANGLE (no fluff).
+    return smoothstep(cov, cov + edgeSoft, dens);
 }
 
 // Shading used by the sky entry: derivative pseudo-normal + fixed key light.

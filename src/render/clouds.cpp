@@ -76,7 +76,10 @@ CClouds__Render_hygiene(void)
 			float coverage = CWeather__CloudCoverage;
 			float p49[4] = { 1.0f, 2.31f, coverage, 0.35f * (1.0f - coverage) };
 			float p50[4] = { 0.0f, 0.0f, timeSeconds, (float)frameIndex };
-			float p51[4] = { 3.0f, 1.0f, 0.25f, coverage };
+			// p51.w = density key: FULL noise drive. Coverage is p49.z (the
+			// mask threshold); using coverage here as well crushed the mask
+			// toward 1 and produced flat translucent quads.
+			float p51[4] = { 3.0f, 1.0f, 0.25f, 1.0f };
 			float p52[4] = { 0.0f, 0.15f, 0.0f, (float)SkyNoise::UniversalSize() };
 			SkyNoise::BindAndUpload(9, d3d9device, timeSeconds, frameIndex,
 				p49, p50, p51, p52);
