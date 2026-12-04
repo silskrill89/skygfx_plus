@@ -706,7 +706,7 @@ readIniFile(const char *modulePath, Config *c)
 	// INTZ as the render-target DS during geometry corrupts draw order
 	// (see-through meshes, peds clipped). Re-enable only with the depth-copy
 	// rework that keeps gameDS (with stencil) as the render target.
-	c->depthHookEnable = readint(cfg.get("SkyGfx", "depthHookEnable", ""), 0);
+	c->depthHookEnable = readint(cfg.get("SkyGfx", "depthHookEnable", ""), 1);
 
 	// Faux Normal Buffer (stereo disparity)
 	c->normalBufferEnable = readint(cfg.get("SkyGfx", "normalBufferEnable", ""), 1);
@@ -1216,7 +1216,7 @@ readIniFile(const char *modulePath, Config *c)
 		EMIT("SkyGfx", "ivBloomIntensity", "0.05"); \
 		EMIT("SkyGfx", "ivExposure", "2.5"); \
 		EMIT("SkyGfx", "ragdollEnable", "1"); \
-		EMIT("SkyGfx", "depthHookEnable", "0"); \
+		EMIT("SkyGfx", "depthHookEnable", "1"); \
 		EMIT("SkyGfx", "forwardPlusEnable", "1"); \
 		EMIT("SkyGfx", "forwardPlusFallback", "1"); \
 		EMIT("SkyGfx", "forwardPlusDebug", "0"); \

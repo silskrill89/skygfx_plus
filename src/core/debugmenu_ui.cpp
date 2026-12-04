@@ -1773,7 +1773,7 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "pbrAmbientFloor", 0.0f }, { "ambientMult", 1.0f }, { "ambientFloor", 0.10f },
 	{ "normalMapEnable", 0 }, { "normalMapIntensity", 1.0f }, { "normalMapPlayerOnly", 1 },
 	{ "normalBufferEnable", 1 }, { "normalBufferOffset", 0.5f }, { "normalBufferScale", 1.0f },
-	{ "velocityBufferEnable", 1 }, { "depthHookEnable", 0 }, { "ragdollEnable", 1 },
+	{ "velocityBufferEnable", 1 }, { "depthHookEnable", 1 }, { "ragdollEnable", 1 },
 	{ "pipeChainEnable", 0 }, { "pipeChainIntensity", 0.3f }, { "pipeChainReflEnable", 0 },
 	{ "texAlphaClassify", 1 }, { "stateBaselineEnable", 1 }, { "defaultCbShaderHygiene", 1 },
 	{ "waterParallaxEnable", 1 }, { "waterParallaxScale", 1.0f }, { "waterNormalStrength", 1.0f },
