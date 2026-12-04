@@ -887,52 +887,6 @@ spriteFlushReconcileAuthored(const char *why)
 		       (unsigned)src, (unsigned)dst, (unsigned)op);
 }
 
-// Raster -> its D3D9 texture (borrowed pointer, no AddRef) via the RW3.6
-// raster extension offset, same idiom as softparticles.cpp fxRasterToTex.
-static IDirect3DTexture9 *
-flushRasterToTex(RwRaster *ras)
-{
-	if(!ras)
-		return NULL;
-	DWORD extOff = *(DWORD*)0xB4E9E0;
-	if(extOff == 0 || extOff >= 0x100000)
-		return NULL;
-	IDirect3DTexture9 *t = *(IDirect3DTexture9**)((BYTE*)ras + extOff);
-	if(!t || (uintptr_t)t < 0x10000u || ((uintptr_t)t & 3u))
-		return NULL;
-	return t;
-}
-
-// Force the DEVICE stage-0 texture to match the AUTHORED rw-cache raster.
-// The cloud sprite batch samples stage 0; if a foreign raw write left a world
-// texture on the device while L1 holds the cloud atlas, the cache-gated bind
-// no-ops and the batch samples the city (black/white blocky "clouds"). Cheap:
-// one GetTexture identity compare, one SetTexture only when they differ.
-static void
-flushForceStage0FromCache(const char *why)
-{
-	if(!d3d9device)
-		return;
-	void *rawRas = NULL;
-	RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &rawRas);
-	if((void*)rawRas == (void*)0xFFFFFFFF)
-		rawRas = NULL;
-	IDirect3DTexture9 *authored = flushRasterToTex((RwRaster*)rawRas);
-	if(!authored)
-		return;
-	IDirect3DBaseTexture9 *cur = NULL;
-	d3d9device->GetTexture(0, &cur);
-	bool differ = (cur != (IDirect3DBaseTexture9*)authored);
-	if(cur)
-		cur->Release();
-	if(!differ)
-		return;
-	d3d9device->SetTexture(0, authored);
-	if(dbglog_once("stage0_reconcile_first") || dbglog_throttle("stage0_reconcile"))
-		dbglog("[Stage0] device reconcile (%s): authored ras=%p tex=%p "
-		       "(device held a different texture -- cache-gated bind had no-op'd)",
-		       why ? why : "?", rawRas, (void*)authored);
-}
 
 static void __cdecl
 SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices, int nindices)
@@ -1084,11 +1038,6 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 					coronaDrawRawShield("SpriteFlush_70CF20", true,
 						(DWORD)D3DBLEND_SRCALPHA, (DWORD)D3DBLEND_INVSRCALPHA);
 					spriteForcePath = "SpriteFlush_70CF20/clouds-normalalpha";
-					// Stage-0 reconcile: the author's cloud atlas lives in L1; a
-					// foreign raw write can leave a world texture on the device and
-					// the cache-gated bind then no-ops -> cloud sprites sample the
-					// city (black/white blocky "clouds"). Force L1 -> L3.
-					flushForceStage0FromCache("cloud_batch");
 					if(dbglog_once("cloud_flush_normalalpha"))
 						dbglog("[CloudShield] flush batch=clouds normal-alpha (SRCALPHA/INVSRCALPHA) — puff white surround must blend, not add");
 				}else{
