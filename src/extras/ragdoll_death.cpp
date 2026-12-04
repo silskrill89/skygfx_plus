@@ -417,6 +417,9 @@ void Ragdoll_Shutdown(void) {
 bool Ragdoll_Activate(void *pPed) {
 	if (!g_ragdollDeathEnable || !g_bulletWorld) return false;
 	if (!pPed) return false;
+	// PLAYER SEPARATION (user rule 2026-12-04): never ragdoll the player --
+	// skygfx must not drive CJ's skeleton, dead or alive.
+	if (CWorld__Players__pPed && pPed == CWorld__Players__pPed) return false;
 
 	// Find free pool slot
 	RagdollDeathInstance *inst = nullptr;

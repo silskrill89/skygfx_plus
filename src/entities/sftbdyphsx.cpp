@@ -584,6 +584,17 @@ void RagdollManager_c::ProcessAllPeds(float deltaTime) {
 
 		CPed *ped = (CPed*)((uint8*)pool->m_pSlots + i * PED_POOL_STRIDE);
 
+		// PLAYER SEPARATION (user rule 2026-12-04): skygfx must NEVER touch
+		// CJ's skeleton. This manager attaches a ragdoll to every ped in
+		// range and ProcessMotion/SetBlend write into the anim hierarchy --
+		// that is the 'CJ weird pose' defect. Skip the player slot entirely
+		// and release any ragdoll left over from before this guard.
+		if(CWorld__Players__pPed && (void*)ped == CWorld__Players__pPed){
+			Ragdoll_c *playerRag = FindForPed(ped);
+			if(playerRag) RemoveRagdoll(playerRag);
+			continue;
+		}
+
 		// CPed+0x18 = RwObject* (RpClump* for skinned peds)
 		void *rwObject = *(void**)((uint32)ped + 0x18);
 		if (!rwObject) continue;

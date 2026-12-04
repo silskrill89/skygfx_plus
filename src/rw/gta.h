@@ -181,6 +181,9 @@ extern CVector& CWeather__WindDir;
 extern float &CWeather__UnderWaterness;
 extern bool &CCutsceneMgr__ms_running;
 extern bool &CMenuManager__m_bMenuActive;
+// CWorld::Players[0].pPed (SA 1.0 US 0xB7CD98, CPlayerInfo::pPed is the
+// first member). void* so no CPed dependency; READ-ONLY comparison use.
+extern void *&CWorld__Players__pPed;
 extern int &CMenuManager__m_PrefsBrightness;
 extern int* CGame__currArea;
 extern int* CEntryExitManager__ms_exitEnterState;

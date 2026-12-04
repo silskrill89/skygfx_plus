@@ -1035,11 +1035,17 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 				// (the 2026-11-28 report). Clouds must use the authored normal-
 				// alpha pair (SRCALPHA/INVSRCALPHA) so their alpha is respected.
 				if(g_inCloudsRender){
+					// PREMULTIPLIED pair (2026-12-04): CloudsPS returns
+					// float4(pmRGB, pmA) where pmRGB is ALREADY multiplied by the
+					// alpha. Pairing that with SRCALPHA applies alpha a SECOND time
+					// -> the flat BLACK cloud band in the screenshots. The correct
+					// premultiplied 'over' pair is ONE/INVSRCALPHA (ONE/ONE would
+					// white out the sky).
 					coronaDrawRawShield("SpriteFlush_70CF20", true,
-						(DWORD)D3DBLEND_SRCALPHA, (DWORD)D3DBLEND_INVSRCALPHA);
+						(DWORD)D3DBLEND_ONE, (DWORD)D3DBLEND_INVSRCALPHA);
 					spriteForcePath = "SpriteFlush_70CF20/clouds-normalalpha";
 					if(dbglog_once("cloud_flush_normalalpha"))
-						dbglog("[CloudShield] flush batch=clouds normal-alpha (SRCALPHA/INVSRCALPHA) — puff white surround must blend, not add");
+						dbglog("[CloudShield] flush batch=clouds premultiplied (ONE/INVSRCALPHA) — puff white surround must blend, not add");
 				}else{
 					// Authored-state reconcile replaces the old blanket ONE/ONE
 					// (spriteFlushReconcileAuthored): coronas/point-lights/cloud

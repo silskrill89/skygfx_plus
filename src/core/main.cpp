@@ -2984,6 +2984,30 @@ InjectDelayedPatches()
 		dbglog("[INIT] ambientClamp: kThresh=0.85 skyRelease=0.45 blend=lerp(amb,amb*k,saturate((0.85-k)/0.85)) (fix-9 night ceiling, ClampAmbientToSky)");
 	}
 
+	// ---- Third-party plugin guard: VertexPhysics.asi -------------------
+	// Incompatible: it dereferences invalid heap pointers during render
+	// (crashes at VertexPhysics.asi+0x1C9303, write to 0x24 / read to 0x14).
+	// Disable it on sight by renaming it out of the ASI load set. If the
+	// loader already mapped it the rename fails and we only log.
+	{
+		char vpExe[MAX_PATH] = {};
+		DWORD vpLen = GetModuleFileNameA(NULL, vpExe, MAX_PATH);
+		int vpCut = (vpLen > 0) ? (int)vpLen - 1 : -1;
+		while(vpCut >= 0 && vpExe[vpCut] != '\\') vpCut--;
+		if(vpCut > 0){
+			vpExe[vpCut] = 0;
+			char vpPath[MAX_PATH], vpOff[MAX_PATH];
+			_snprintf(vpPath, sizeof(vpPath), "%s\\VertexPhysics.asi", vpExe);
+			_snprintf(vpOff, sizeof(vpOff), "%s\\VertexPhysics.asi.disabled-by-skygfx", vpExe);
+			if(GetFileAttributesA(vpPath) != INVALID_FILE_ATTRIBUTES){
+				if(MoveFileA(vpPath, vpOff))
+					dbglog("[guard] VertexPhysics.asi is incompatible (invalid-pointer crash) -> renamed to VertexPhysics.asi.disabled-by-skygfx");
+				else
+					dbglog("[guard] VertexPhysics.asi is incompatible (invalid-pointer crash) and could not be moved (already loaded?) - remove it from the game folder");
+			}
+		}
+	}
+
 	// ---- BUILD FINGERPRINT (one-shot) ----
 	// A test run used an accidental mid-wave build, which made every visual
 	// result ambiguous. Identify the exact module ONCE per process: path,

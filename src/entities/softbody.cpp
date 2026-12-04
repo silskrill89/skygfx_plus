@@ -1079,6 +1079,8 @@ static SoftRagdoll_c *SoftbodyFindForPed(void *ped) {
 
 static SoftRagdoll_c *SoftbodyAddRagdoll(void *ped, int poolIdx) {
 	if (SoftbodyFindForPed(ped)) return nullptr;
+	// PLAYER SEPARATION (user rule 2026-12-04): never softbody the player.
+	if (CWorld__Players__pPed && ped == CWorld__Players__pPed) return nullptr;
 	for (int i = 0; i < SOFTBODY_MAX_RAGDOLLS; i++)
 		if (!g_softbodyRagdolls[i].IsActive()) {
 			if (g_softbodyRagdolls[i].Init(ped, poolIdx))
