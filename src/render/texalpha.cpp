@@ -628,6 +628,21 @@ static int TacClassFromHist(const TacHist *h)
 		s_tacAAGate = 1;
 		return TAC_CUTOUT;
 	}
+	// (c3) SPARSE BINARY MASK (2026-12-04, powerline/decals): a thin
+	// crisp feature on a mostly-transparent card (wires, fences,
+	// antennae) has a zero share beyond the 85% ceiling above and used
+	// to fall through to OPAQUE -> its transparent RGB=0 texels drew as
+	// solid BLACK wires. No meaningful gradient + a real opaque core
+	// (>=1%) => alpha-test it (never blend).
+	if(h->nZero > 0 && h->nFull > 0
+	   && (h->nMid * 100) < (h->nTotal * TAC_CUTOUT_MID_PERCENT)
+	   && (h->nZero * 100) > (h->nTotal * TAC_CUTOUT_ZERO_MAX_PERCENT)
+	   && (h->nZero * 200) <= (h->nTotal * 199)      // zero <= 99.5%
+	   && (h->nFull * 100) >= h->nTotal              // full >= 1%
+	){
+		s_tacAAGate = 0;
+		return TAC_CUTOUT;
+	}
 	// (d) FADED — reached only when the extremes are a minority (<40%), so an
 	// AA fringe can no longer earn blending. Variation gate: no 0/255 texel
 	// at all means there is nothing to fade — fall through to OPAQUE.

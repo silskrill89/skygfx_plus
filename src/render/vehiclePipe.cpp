@@ -3730,6 +3730,14 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_Env(RwResEntry *repEntry, void *obj
 				: ((config && config->vehicleGlassOpacity > 0.0f)
 					? config->vehicleGlassOpacity : 0.45f);
 
+			// PALE GLASS BASE (2026-12-04): the per-class tints are very dark
+			// (cop 0.06..0.10). Feeding them straight in as the PBR base colour
+			// renders pitch-black windows. Lift toward a visible glass tone
+			// while keeping the per-vehicle variation; clear cars stay neutral.
+			gr = 0.38f + 0.40f * gr;
+			gg = 0.38f + 0.40f * gg;
+			gb = 0.38f + 0.40f * gb;
+			if(!gTinted){ gr = gg = gb = 0.62f; }
 			pipeUploadPBR(gr, gg, gb, gOp, 0.0f, 0.0f, 0.0f);
 			float lightP[4] = { 0.0f, 0.0f, gStr, 0.0f };
 			RwD3D9SetPixelShaderConstant(23, lightP, 1);
