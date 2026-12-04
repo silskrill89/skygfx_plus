@@ -2056,7 +2056,16 @@ CPostEffects::ColourFilter_switch(RwRGBA rgb1, RwRGBA rgb2)
 	// NOTE: call-site gate mirrors DrawVelocityBuffer's own first gate (it
 	// allocates/recreates the velocity RT only AFTER that check) — skipping
 	// the call here can never change output, it just avoids the entry work.
-	if(config->velocityBufferEnable && VelocityReconstruct){
+	// Consumer gate: the velocity texture is only ever sampled by the
+	// motion-blur resolve (postfx_motionblur.cpp) and the SSAO temporal
+	// resolve (postfx_ssao.cpp s3). With both consumers OFF the full-res
+	// velocity RT create + per-pixel depth reconstruction is dead GPU work
+	// every frame — the INI ships velocityBufferEnable=1, so without this
+	// gate the pass runs even when nothing consumes it.
+	bool velNeeded = config->velocityBufferEnable && VelocityReconstruct &&
+		(config->motionBlurEnable ||
+		 (config->ssaoEnable && SSAO_Temporal && config->ssaoTemporalEnable));
+	if(velNeeded){
 		PF_SCOPE("VelocityBuffer");
 		if(dbglog_throttle("pf_vel"))
 			dbglog("[PF] VelocityBuffer: velEnable=%d dvShader=%p velTex=%p depth=%p",
@@ -2110,7 +2119,7 @@ CPostEffects::ColourFilter_switch(RwRGBA rgb1, RwRGBA rgb2)
 	// reconstruction (s1 prev-depth, c9.x). With neither consumer live the
 	// full-res R32F create + full-screen depth copy is dead work: skip it and
 	// invalidate the latch so a later toggle can never read stale history.
-	bool prevDepthWanted = (config->velocityBufferEnable && VelocityReconstruct) ||
+	bool prevDepthWanted = (config->motionBlurEnable && config->velocityBufferEnable && VelocityReconstruct) ||
 		(config->ssaoEnable && SSAO_Temporal && config->ssaoTemporalEnable);
 	if(prevDepthWanted){
 		CopyDepthToPrev();
