@@ -814,6 +814,45 @@ struct SpriteBlendContract
 // site below needs this forward declaration.
 static SpriteBlendContract spriteBlendContract(void);
 static bool isFrontOrCameraRaster(RwRaster *ras);	// FIX B screenblit gate
+// Push the AUTHORED blend block (rw-cache values from spriteFlushShieldCapture)
+// to all 3 layers. Corona/cloud batches need ONE/ONE (black-RGB glow textures);
+// every other batch (cones, particles, shadows, decals) must keep its authored
+// pair or the alpha-gradient textures glow at their transparent edges instead
+// of their bright centre (the 'glow around cones' defect). Park-and-set through
+// L1+L2 then raw L3: guaranteed transitions, no cache-hit no-ops.
+static void spriteFlushPushAuthored(const char *why)
+{
+	if(!s_spriteForceValid || !d3d9device) return;
+	SpriteFlushState &s = s_spriteFlushState;
+	DWORD en = s.rwBlendEn ? TRUE : FALSE;
+	RwUInt32 rwSrc = s.rwSrcBlend, rwDst = s.rwDstBlend;
+	DWORD src = s.drvSrcBlend, dst = s.drvDstBlend, op = s.drvBlendOp;
+	if(!en){ en = TRUE; rwSrc = rwBLENDSRCALPHA; rwDst = rwBLENDINVSRCALPHA;
+		src = D3DBLEND_SRCALPHA; dst = D3DBLEND_INVSRCALPHA; op = D3DBLENDOP_ADD; }
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(en ? FALSE : TRUE));
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)en);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en ? FALSE : TRUE);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en);
+	d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, en);
+	{ RwUInt32 parkRw = (rwSrc == rwBLENDSRCALPHA) ? rwBLENDINVSRCALPHA : rwBLENDSRCALPHA;
+	  DWORD park = (src == D3DBLEND_ZERO) ? D3DBLEND_ONE : D3DBLEND_ZERO;
+	  RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)parkRw);
+	  RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwSrc);
+	  RwD3D9SetRenderState(D3DRS_SRCBLEND, park); RwD3D9SetRenderState(D3DRS_SRCBLEND, src);
+	  d3d9device->SetRenderState(D3DRS_SRCBLEND, src); }
+	{ RwUInt32 parkRw = (rwDst == rwBLENDONE) ? rwBLENDZERO : rwBLENDONE;
+	  DWORD park = (dst == D3DBLEND_ZERO) ? D3DBLEND_ONE : D3DBLEND_ZERO;
+	  RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)parkRw);
+	  RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwDst);
+	  RwD3D9SetRenderState(D3DRS_DESTBLEND, park); RwD3D9SetRenderState(D3DRS_DESTBLEND, dst);
+	  d3d9device->SetRenderState(D3DRS_DESTBLEND, dst); }
+	RwD3D9SetRenderState(D3DRS_BLENDOP, (op == D3DBLENDOP_ADD) ? D3DBLENDOP_SUBTRACT : D3DBLENDOP_ADD);
+	RwD3D9SetRenderState(D3DRS_BLENDOP, op);
+	d3d9device->SetRenderState(D3DRS_BLENDOP, op);
+	if(dbglog_once("sprite_authored_push"))
+		dbglog("[SpriteBlend] authored push (%s): en=%u rwSrc=%u rwDst=%u devSrc=%u devDst=%u op=%u",
+			why, (unsigned)en, (unsigned)rwSrc, (unsigned)rwDst, (unsigned)src, (unsigned)dst, (unsigned)op);
+}
 
 
 
@@ -1005,14 +1044,20 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 					}
 
 				}else{
-					// Stable ADDITIVE contract (2026-12-04 screenshot evidence):
-					// every shared-flush texture (corona, point-light, cloud puff,
-					// smoke, dust) is black-RGB/opaque-alpha additive-authored,
-					// so ONE/ONE adds only their RGB and the black surrounds
-					// vanish. The per-batch authored replay made smoke render as
-					// dark blobs and the ground shadow flicker white<->black.
-					coronaDrawRawShield("SpriteFlush_70CF20", true);
-					spriteForcePath = "SpriteFlush_70CF20/additive";
+					// AUTHORED blend (2026-12-05): cone/particle/shadow textures are
+					// alpha-gradient (bright centre, transparent edges); ONE/ONE
+					// makes the EDGES glow instead of the centre. The corona family
+					// (4 glow textures) keeps ONE/ONE; every other batch replays its
+					// authored rw-cache pair. Blend-off entries become canonical
+					// normal-alpha (FIX B).
+					SpriteBlendContract gate2 = spriteBlendContract();
+					if(gate2.family){
+						coronaDrawRawShield("SpriteFlush_70CF20", true);
+						spriteForcePath = "SpriteFlush_70CF20/additive";
+					}else{
+						spriteFlushPushAuthored("SpriteFlush_70CF20");
+						spriteForcePath = "SpriteFlush_70CF20/authored";
+					}
 				}
 				spriteForced = true;
 				// One-shot receipt per producer: the first forced flush of each
