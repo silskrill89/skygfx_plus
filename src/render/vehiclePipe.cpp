@@ -3233,6 +3233,15 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		RwD3D9SetPixelShaderConstant(25, viewRot, 3);
 		s_vehEnvElide.viewRotDone = true;	// view is fixed for the whole cb
 	}
+	{
+		float skyP[4] = {
+			CTimeCycle__m_CurrentColours.skyTopR / 255.0f,
+			CTimeCycle__m_CurrentColours.skyTopG / 255.0f,
+			CTimeCycle__m_CurrentColours.skyTopB / 255.0f,
+			0.6f
+		};
+		RwD3D9SetPixelShaderConstant(28, skyP, 1);
+	}
 	RwMatrixInvert(&lightmat, RwFrameGetLTM(atomicFrame));
 	if(flags & rpGEOMETRYLIGHT)
 		uploadLights(&lightmat);
@@ -3796,9 +3805,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			vehEnvBindTexture(NULL, 1);
 		RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSWRAP);
 		RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONALWAYS);
-		// Tracked L1 set/restore pair (FALSE for the draw, TRUE back): the
-		// tracker cannot collapse this across meshes - 0 skips is expected.
-		vehEnvSetZWrite(FALSE);
+		vehEnvSetZWrite(isLightMesh ? TRUE : FALSE);
 
 		// Three-layer doctrine (audit item 2): the Switch entry force
 		// (pipeEnterAlphaMode + pipeForceAlphaBlock) parks the DEVICE on the
@@ -3811,17 +3818,11 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// shape as vehiclePipe_fxAdditiveBlend.
 		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
 		RwD3D9SetRenderState(D3DRS_SRCBLEND, (RwUInt32)D3DBLEND_SRCALPHA);
-		if(isLightMesh){
-			RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
-			RwD3D9SetRenderState(D3DRS_DESTBLEND, (RwUInt32)D3DBLEND_ONE);
-		}else{
-			RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-			RwD3D9SetRenderState(D3DRS_DESTBLEND, (RwUInt32)D3DBLEND_INVSRCALPHA);
-		}
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
+		RwD3D9SetRenderState(D3DRS_DESTBLEND, (RwUInt32)D3DBLEND_INVSRCALPHA);
 		if(d3d9device){
 			d3d9device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-			d3d9device->SetRenderState(D3DRS_DESTBLEND,
-				isLightMesh ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+			d3d9device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
 		}
 
 		// Glass/light draws: write a defined c48 before the draw so no stale
@@ -3846,15 +3847,26 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// per-mesh decision already ran, but nothing guarantees the device
 		// still holds it — REPLACE renders the (near-)black glass base
 		// opaque = the 'black windows' bug.
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-		if(d3d9device){
-			d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-			d3d9device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		if(!isLightMesh){
+			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+			RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+			if(d3d9device){
+				d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+				d3d9device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+			}
+		}else{
+			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
+			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+			RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+			if(d3d9device){
+				d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+				d3d9device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+			}
 		}
 		RwD3D9SetVertexShader(vehiclePBRVS);
 		vehBindVS(vTrace[VTR_ENV], vehiclePBRVS);	// instrumentation only
+		vehEnvIblAndCloudShadow();
 		RwD3D9SetPixelShader(Glass_Vehicle);
 		vehBindPS(vTrace[VTR_ENV], Glass_Vehicle);	// instrumentation only
 		D3D9Render(resEntryHeader, instancedData);
@@ -4194,6 +4206,16 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			vehEnvBindTexture(reflectionTex, 1);
 		else
 			vehEnvBindTexture(NULL, 1);
+		if(dbglog_once("veh_env_s1") && d3d9device){
+			IDirect3DBaseTexture9 *dev1 = NULL;
+			if(SUCCEEDED(d3d9device->GetTexture(1, &dev1))){
+				IDirect3DTexture9 *want = TexDefsGetD3DTexture(reflectionTex);
+				dbglog("[VehEnv] s1 dev=%p want=%p reflectionTex=%p match=%d",
+				       (void*)dev1, (void*)want, (void*)reflectionTex,
+				       dev1 == (IDirect3DBaseTexture9*)want);
+				if(dev1) dev1->Release();
+			}
+		}
 
 		// Reflection mask on stage 2 (RwTexture)
 		vehEnvBindTexture(CarPipe::reflectionMask, 2);
@@ -4555,7 +4577,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_Env(RwResEntry *repEntry, void *obj
 
 		pipeSetTexture(material->texture, 0);
 
-		hasAlpha = instancedData->vertexAlpha == true || instancedData->material->color.alpha != 255;
+		hasAlpha = instancedData->vertexAlpha != 0 || instancedData->material->color.alpha != 255;
 		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)hasAlpha);
 
 		envData = *GETENVMAP(material);

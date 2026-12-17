@@ -1867,8 +1867,19 @@ void waterPipe_setRenderState(void)
             // flipped (IV/V water-refs.md "High/Ultra = screen-space reflect").
             if(config->waterStyle != 0){
                 EnsureReflTexture(rtW, rtH);
-                if(g_reflTexture)
-                    reflValid = CopySceneFlippedToTexture();
+                if(g_reflTexture){
+                    static unsigned s_reflTick = 0;
+                    static bool s_reflLastValid = false;
+                    static void *s_reflSeen = nullptr;
+                    if((void*)g_reflTexture != s_reflSeen){
+                        s_reflSeen = (void*)g_reflTexture;
+                        s_reflTick = 0;
+                        s_reflLastValid = false;
+                    }
+                    if((s_reflTick++ & 1u) == 0)
+                        s_reflLastValid = CopySceneFlippedToTexture();
+                    reflValid = s_reflLastValid;
+                }
             }
         }else{
             // WATER AUDIT #1: the scene copy failed (StretchRect HRESULT now

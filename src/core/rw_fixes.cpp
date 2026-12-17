@@ -918,6 +918,7 @@ RadarSpriteDraw_hook(void *a, void *b)
 		RadarSpriteDraw_orig(a, b);
 }
 
+static bool spriteFlushBatchIsGlowFamily(void);
 static void __cdecl
 SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices, int nindices)
 {
@@ -1106,24 +1107,41 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 					}
 
 				}else{
-					// ROOT-FIX SYNC (2026-12-10): no forcing. The cache holds
-					// the game's authored state; our raw L3 writes elsewhere
-					// strand device!=cache and the game's cache-hit-skipped sets
-					// leave blend=0 REPLACE = black squares. Sync device to
-					// cache so the authored blend is real at draw time.
-					DWORD devBlend = 1;
-					d3d9device->GetRenderState(D3DRS_ALPHABLENDENABLE, &devBlend);
-					if(!devBlend){
-						pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE,
-							stateProfileValue(SP_Faded, SC_BlendEnable));
-						pipeDeviceStateSet(D3DRS_SRCBLEND,
-							stateProfileValue(SP_Faded, SC_SrcBlend));
-						pipeDeviceStateSet(D3DRS_DESTBLEND,
-							stateProfileValue(SP_Faded, SC_DestBlend));
-						spriteForcePath = "SpriteFlush_70CF20/blend0-faded";
+					bool glowFamily = spriteFlushBatchIsGlowFamily();
+					{
+						void *curRas = NULL;
+						RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &curRas);
+						if((void*)curRas != (void*)0xFFFFFFFF && curRas){
+							RwRaster *parkRas = (gpWhiteTexture && gpWhiteTexture->raster &&
+							                     gpWhiteTexture->raster != (RwRaster*)curRas)
+								? gpWhiteTexture->raster : NULL;
+							RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)parkRas);
+							RwRenderStateSet(rwRENDERSTATETEXTURERASTER, curRas);
+							_rwD3D9RenderStateFlushCache();
+						}
+					}
+					if(glowFamily){
+						coronaDrawRawShield("SpriteFlush_70CF20", true,
+							(DWORD)D3DBLEND_SRCALPHA, (DWORD)D3DBLEND_ONE);
+						spriteForcePath = "SpriteFlush_70CF20/glow-additive";
+						spriteForced = true;
+						if(dbglog_once("glow_flush_additive"))
+							dbglog("[GlowShield] flush batch=glow additive (SRCALPHA/ONE) family=1");
 					}else{
-						spriteSyncDeviceToCache();
-						spriteForcePath = "SpriteFlush_70CF20/sync";
+						DWORD devBlend = 1;
+						d3d9device->GetRenderState(D3DRS_ALPHABLENDENABLE, &devBlend);
+						if(!devBlend){
+							pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE,
+								stateProfileValue(SP_Faded, SC_BlendEnable));
+							pipeDeviceStateSet(D3DRS_SRCBLEND,
+								stateProfileValue(SP_Faded, SC_SrcBlend));
+							pipeDeviceStateSet(D3DRS_DESTBLEND,
+								stateProfileValue(SP_Faded, SC_DestBlend));
+							spriteForcePath = "SpriteFlush_70CF20/blend0-faded";
+						}else{
+							spriteSyncDeviceToCache();
+							spriteForcePath = "SpriteFlush_70CF20/sync";
+						}
 					}
 				}
 				if(g_inCloudsRender)
@@ -1638,6 +1656,24 @@ flushBatchIdentity(void)
 		// caller Releases it after logging.
 	}
 	return id;
+}
+
+static bool
+spriteFlushBatchIsGlowFamily(void)
+{
+	void *rawRas = NULL;
+	RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &rawRas);
+	if((void*)rawRas == (void*)0xFFFFFFFF)
+		rawRas = NULL;
+	RwRaster *ras = (RwRaster*)rawRas;
+	for(int i = 0; i < CORONA_FAMILY_TEXTURE_COUNT; i++){
+		RwTexture *tex = coronaFamilyTexture(i);
+		if(!tex || (uintptr_t)tex < 0x10000u || ((uintptr_t)tex & 3u))
+			continue;
+		if(sameRasterFamily(ras, tex->raster))
+			return true;
+	}
+	return false;
 }
 
 // ---- Screen-copy discrimination (white-quad fix, 2026-11-17) -------------

@@ -842,8 +842,9 @@ BuildSettingRows(void)
 
 	G("Lighting", "Lighting");
 	rW("forwardPlusEnable", "Forward+ cluster lighting", &config->forwardPlusEnable);
+	rIn("forwardPlusDebug", "Forward+ debug view", &config->forwardPlusDebug, 0, 2,
+		"0 = off, 1 = tile overlay, 2 = tiles + legend.");
 	G("Main", "Rendering features");
-	// forwardPlusDebug retagged to the Diagnostics section (was here).
 	rWn("normalMapEnable", "Normal mapping", &config->normalMapEnable,
 		"Needs the RW normal-map plugin (gHasExternalNormalMapPlugin).");
 	rWn("normalBufferEnable", "Normal buffer", &config->normalBufferEnable,
@@ -1056,14 +1057,6 @@ BuildSettingRows(void)
 	// diagLevel + debugOverlay rows live there too).
 	G("Advanced", "Debug switches");
 	rW("postfxDumpDebug", "PostFX dump debug", &config->postfxDumpDebug);
-	// forwardPlusDebug: 0 = off, 1 = tile overlay, 2 = tiles + legend
-	// (forwardplus.cpp FpUpdateDebugView). The compact 0/1 checkbox stays on
-	// the Switchboard next to the light counters; this slider keeps mode 2
-	// reachable without hand-editing the INI. Retagged here from the
-	// Switchboard's rendering features.
-	rIn("forwardPlusDebug", "Forward+ debug view", &config->forwardPlusDebug, 0, 2,
-		"0 = off, 1 = tile overlay, 2 = tiles + legend.\n"
-		"The checkbox on the Switchboard writes 0/1; this slider can also select 2.");
 	// diagLevel: debug_handl.cpp's g_diagLevel verbosity latch (0=full,
 	// 1=throttled, 2=silent). The Config field is live but the global the
 	// logger reads is only synced at INI load, so the onEdit re-asserts it
@@ -2984,8 +2977,8 @@ struct MenuSection {
 static void DrawMainPane(void);
 static void DrawReferencePane(void);
 static void DrawAllSettingsTab(void);	// defined below (own header inside)
-	static void DrawAdvancedPane(void);
-static void DrawLightingPane(void);	// defined below (collapsible groups)
+static void DrawAdvancedPane(void);	// defined below (collapsible groups)
+static void DrawLightingPane(void);	// defined below
 static bool EffectSwitchOn(int sw);		// defined below (master-switch readout)
 
 static const MenuSection s_menuSections[] = {
@@ -3167,16 +3160,7 @@ DrawLightingPane(void)
 	DrawGlassHeader("Lighting  //  Forward+ clusters", ImVec2(0.0f, 28.0f));
 	DrawAccentSeparator();
 	ImGui::TextDisabled("Forward+ clustered lighting is independent of the pipe preset; deferred post-effects stay hybrid-compatible when enabled.");
-	bool fp = (config->forwardPlusEnable != 0);
-	if(ImGui::Checkbox("Forward+ cluster lighting", &fp)){
-		config->forwardPlusEnable = fp ? 1 : 0;
-		refreshIni();
-	}
-	bool dbg = (config->forwardPlusDebug != 0);
-	if(ImGui::Checkbox("Forward+ cluster debug", &dbg)){
-		config->forwardPlusDebug = dbg ? 1 : 0;
-		refreshIni();
-	}
+	DrawAccentSeparator();
 	if(config->forwardPlusEnable){
 		extern int g_fpGpuLightCount;
 		extern int g_fpNumLights;
@@ -3185,8 +3169,8 @@ DrawLightingPane(void)
 		char fpLine[320];
 		ForwardPlus_StatsText(fpLine, sizeof(fpLine));
 		ImGui::TextDisabled("%s", fpLine);
+		DrawAccentSeparator();
 	}
-	DrawAccentSeparator();
 	DrawRowsForTab("Lighting", s_settingFilter);
 }
 
@@ -3295,33 +3279,6 @@ DrawMainPane(void)
 {
 	DrawGlassHeader("Switchboard", ImVec2(0.0f, 28.0f));
 	ImGui::TextDisabled("Switch effects on and off here.\nOpen an EFFECTS section in the list to fine-tune one.");
-	// Live readout (was on the old Graphics tab): only interesting while
-	// Forward+ is on, and the pane is where its switch lives.
-	if(config->forwardPlusEnable){
-		extern int g_fpGpuLightCount;
-		extern int g_fpNumLights;
-		ImGui::TextDisabled("Forward+ lights: %d (collected %d)", g_fpGpuLightCount, g_fpNumLights);
-		// Cluster debug viewer. This checkbox writes 0/1; the
-		// "Forward+ debug view" row in the Rendering features group also
-		// exposes mode 2 (tiles + legend), so the key is not hidden here.
-		// forwardplus.cpp reads config->forwardPlusDebug directly
-		// (FpUpdateDebugView), so either write lands the same frame.
-		// ImGui needs a bool*; RwBool is RwInt32 (rwplcore.h), so the !=0 /
-		// ?1:0 staging is exact.
-		bool fpDebug = (config->forwardPlusDebug != 0);
-		ImGui::Checkbox("Forward+ cluster debug", &fpDebug);
-		if(fpDebug != (config->forwardPlusDebug != 0)){
-			config->forwardPlusDebug = fpDebug ? 1 : 0;
-			refreshIni();
-		}
-		extern int g_fpStats[6];
-		extern void ForwardPlus_StatsText(char *out, int outSize);
-		if(g_fpStats){
-			char fpLine[320];
-			ForwardPlus_StatsText(fpLine, sizeof(fpLine));
-			ImGui::TextDisabled("%s", fpLine);
-		}
-	}
 	DrawAccentSeparator();
 	DrawRowsForTab("Main", s_settingFilter);
 }

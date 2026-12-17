@@ -99,9 +99,7 @@ float4 iblAmbient : register(c20);
 // can never lift blacks the way an additive deviation did. sky==ambient -> 1.0 -> no
 // double-ambient. iblAmbient.x (config pbrIblAmbientWeight) is the tuning knob.
 // PENDING in-game A/B (reverted after black-screen regression) — keep as-is.
-float3 SkyHemisphereTint(float3 N){
-    float2 uv = float2(0.5, saturate(N.y * 0.5 + 0.5));
-    float3 skyCol = tex2D(iblTex, uv).rgb;
+float3 SkyHemisphereTintFromSky(float3 skyCol){
     if(dot(skyCol, skyCol) <= 1e-6) return float3(1.0, 1.0, 1.0); // guard: no-op
     // CHROMATIC ratio only: normalize sky and ambient to UNIT LUMINANCE before dividing
     // so a dark / near-zero timecycle ambient can never explode the magnitude (this was
@@ -115,6 +113,10 @@ float3 SkyHemisphereTint(float3 N){
     float3 ratio = (skyCol / skyL) / max(ambientColor.rgb / ambL, 1e-4);
     ratio = clamp(ratio, 0.6, 1.5);   // PENDING in-game A/B — leave clamp weights as-is.
     return lerp(float3(1.0, 1.0, 1.0), ratio, iblAmbient.x * 0.15);
+}
+float3 SkyHemisphereTint(float3 N){
+    float2 uv = float2(0.5, saturate(N.y * 0.5 + 0.5));
+    return SkyHemisphereTintFromSky(tex2D(iblTex, uv).rgb);
 }
 
 float whiteNoise(float2 p){
@@ -581,8 +583,8 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
 	// sky-hemisphere tint as main_building instead of the vehicle-only
 	// 22% skyFill lift. Cars and terrain now share the same sky shade;
 	// c20.x is 0 indoors, so interiors cannot inherit stale outdoor sky.
-	float3 ibl = SkyHemisphereTint(N);
 	float3 iblRaw = tex2D(iblTex, float2(0.5, saturate(N.y * 0.5 + 0.5))).rgb;
+	float3 ibl = SkyHemisphereTintFromSky(iblRaw);
 	float iblLum = dot(iblRaw, float3(0.2126, 0.7152, 0.0722));
 	float iblGate = (iblLum > 0.0) ? saturate(iblLum * 6.0) : 0.0;
 	ibl = lerp(float3(1.0, 1.0, 1.0), ibl, iblGate);
@@ -635,17 +637,23 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // sky (top half of the env render) and side faces reflect the world, instead
     // of the geometrically-arbitrary patches the sphere-map formula produced.
     float3 R_view = float3(dot(R_world, viewRight), dot(R_world, viewUp), dot(R_world, viewFwd));
-    float rz = max(R_view.z, 0.05);
+    float rz = max(abs(R_view.z), 0.05);
     float envTanX = (iblParams.z > 0.01) ? iblParams.z : 0.65;
     float envTanY = (iblParams.w > 0.01) ? iblParams.w : 0.45;
     float2 envReflUV = saturate(float2(
         0.5 + 0.5 * clamp(R_view.x / (rz * envTanX), -1.2, 1.2),
         0.5 - 0.5 * clamp(R_view.y / (rz * envTanY), -1.2, 1.2)));
     float3 envPersp = tex2D(envMapTex, envReflUV).rgb;
-    float2 envSphereUV = saturate(0.5 + 0.5 * float2(R_view.x, -R_view.y));
-    float3 envSphere = tex2D(envMapTex, envSphereUV).rgb;
-    float3 envRefl = (dot(envPersp, envPersp) > 1e-6) ? lerp(envSphere, envPersp, 0.5) : envSphere;
     float3 iblSample = tex2D(iblTex, envReflUV).rgb;
+    float3 skyElev = tex2D(iblTex, float2(0.5, saturate(R_world.y * 0.5 + 0.5))).rgb;
+    float3 skyRefl = lerp(skyParams.rgb, skyElev, 0.6);
+    // Back-facing rays are mirrored into the captured forward hemisphere (abs rz).
+    float3 envRefl = envPersp;
+    float envUpSky = saturate(R_world.y * 1.25);
+    float envBackSky = saturate(-R_view.z * 2.5) * 0.5;
+    float envSkyMix = saturate(envUpSky * 0.75 + envBackSky);
+    envRefl = lerp(envRefl, skyRefl, envSkyMix);
+    if(dot(envRefl, envRefl) <= 1e-6) envRefl = skyRefl;
     // Content of the reflection TEXTURE, decided BEFORE the mask so a
     // masked-to-black region reads as "the mask says no reflection here" and
     // not as "reflectionTex failed to render".
@@ -686,11 +694,11 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     float3 iblBlend = lerp(envSrc, envSrc + iblSample * 0.08 * LF(4), 0.4);
     // Sky contribution: upward-facing surfaces reflect sky color from the top of the sphere map
     float skyBlend = saturate(N.y) * skyParams.w;
-    iblBlend = lerp(iblBlend, skyParams.rgb, skyBlend * 0.3 * LF(5));
+    iblBlend = lerp(iblBlend, skyRefl, skyBlend * 0.35 * LF(5));
     // Universal sky tint folded into the REFLECTION/cloud layer (not the global
     // composite): it MODULATES what the surface mirrors — cloud/sky — so it can tint
     // without lifting blacks. (Multiplicative; shadows preserved.)
-    iblBlend *= SkyHemisphereTint(N);
+    iblBlend *= SkyHemisphereTintFromSky(iblRaw);
     // Clearcoat Fresnel: carcols shininess drives env gloss intensity
     // fxParams.w = envData->GetShininess() * 8 * envShininessMult — the same carcols
     // value the VS bakes into IN.envColor.a (which the glass shader reads).
@@ -717,7 +725,8 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // This sits between: ~0.2 added face-on on a 0.3 paint, ~0.6 at grazing.
     // Paint tinting: reflection tinted by paint color at normal incidence, white at grazing.
     // Metals reflect neutrally (white); paint reflections stay paint-tinted.
-    float3 reflTint = lerp(matCol.rgb, float3(1,1,1), max(clearcoatFresnel, metallicness));
+    float reflTintMix = saturate(clearcoatFresnel + metallicness);
+    float3 reflTint = lerp(matCol.rgb, float3(1,1,1), reflTintMix);
     // Part A1 (envPower): fxParams.y as the SUN-GLINT exponent — the reflection
     // brightens where the mirror direction lines up with the sun; higher power =
     // tighter/more pinpoint glint, lower = broader. Never touches paint gloss
@@ -750,8 +759,9 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // envCoverage x envUsable and LF(1)), whose 0..1 range maps onto the old
     // envMask's 0.15..0.50 range. envTerm keeps the newer envContent/envGlint
     // factors and envTexMod restores the target's texture-AO/dirt modulation.
-    float3 envTexMod = max(diff.rgb, float3(0.05, 0.05, 0.05));
-    float3 layer2 = envTerm * (saturate(kr) * 0.5) * envTexMod * envGloss;
+    float3 envTexMod = max(diff.rgb, float3(0.25, 0.25, 0.25));
+    float envWeight = saturate(0.25 + 0.25 * kr);
+    float3 layer2 = envTerm * envWeight * envTexMod * envGloss;
 
     // [missing term: standalone MOBILE sun glint]
     // main_mobileVehicle adds pow(dot(reflectV, sunDir), 10) * strength * 2
@@ -1178,8 +1188,8 @@ float4 main_building(PS_INPUT_BUILDING IN, float4 vpos : VPOS) : COLOR
     // magnitude itself would darken the body; fading toward 1.0 is the
     // multiplicative-safe form of "scale by sample luminance". NaN luminance
     // fails the > 0 compare -> gate 0 -> neutral (NaN = black rule).
-    float3 ibl = SkyHemisphereTint(N);
     float3 iblRaw = tex2D(iblTex, float2(0.5, saturate(N.y * 0.5 + 0.5))).rgb;
+    float3 ibl = SkyHemisphereTintFromSky(iblRaw);
     float iblLum = dot(iblRaw, float3(0.2126, 0.7152, 0.0722));
     float iblGate = (iblLum > 0.0) ? saturate(iblLum * 6.0) : 0.0;
     ibl = lerp(float3(1.0, 1.0, 1.0), ibl, iblGate);

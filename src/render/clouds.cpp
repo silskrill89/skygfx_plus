@@ -74,7 +74,12 @@ CClouds__Render_hygiene(void)
 			// (pipelinecommon.cpp:2269). Erosion (p49.w) scales down with
 			// coverage so heavy weather thins the noise field.
 			float coverage = CWeather__CloudCoverage;
-			float p49[4] = { 1.0f, 2.31f, coverage, 0.35f * (1.0f - coverage) };
+			if(coverage < 0.0f) coverage = 0.0f;
+			if(coverage > 1.0f) coverage = 1.0f;
+			// p49.z is CloudMask's soft-threshold centre: 1 - coverage, so
+			// clear skies (coverage 0) cull cloud sprites and overcast
+			// (coverage 1) fills them. Erosion still scales down with cover.
+			float p49[4] = { 1.0f, 2.31f, 1.0f - coverage, 0.35f * (1.0f - coverage) };
 			float p50[4] = { 0.0f, 0.0f, timeSeconds, (float)frameIndex };
 			// p51.w = density key: FULL noise drive. Coverage is p49.z (the
 			// mask threshold); using coverage here as well crushed the mask

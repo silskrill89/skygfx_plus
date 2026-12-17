@@ -132,3 +132,20 @@ float3 PivotCurve(float3 c)
 	return float3(PivotCurve1(c.r), PivotCurve1(c.g), PivotCurve1(c.b));
 }
 
+
+// Post-tonemap EPK reference grade: restore warm balance, contrast and
+// saturation that the HDR tonemapper washes out.
+// Params: x=saturation, y=warmth, z=contrast, w=strength (0 = identity).
+float3 EpkColorGrade(float3 c, float4 grade)
+{
+	if (grade.w <= 0.0)
+		return c;
+	float strength = saturate(grade.w);
+	float3 warm = float3(1.0 + grade.y * 0.55, 1.0 + grade.y * 0.05, 1.0 - grade.y * 0.60);
+	c *= lerp(float3(1.0, 1.0, 1.0), warm, strength);
+	float contrast = lerp(1.0, grade.z, strength);
+	c = (c - 0.45) * contrast + 0.45;
+	float luma = dot(saturate(c), float3(0.299, 0.587, 0.114));
+	c = lerp(float3(luma, luma, luma), c, lerp(1.0, grade.x, strength));
+	return saturate(c);
+}

@@ -159,10 +159,13 @@ inline bool dbglog_throttle(const char *tag) {
 
 // ---- First-run-only guard: logs exactly once per tag ----
 inline bool dbglog_first(const char *tag) {
-	static bool fired[64] = {};
-	int idx = 0;
-	for(const char *p = tag; *p; p++) idx = idx * 31 + (unsigned char)*p;
-	idx = (idx & 0x7FFFFFFF) % 64;
+	static bool fired[1024] = {};
+	uint32 h = 2166136261u;
+	for(const char *p = tag; *p; p++){
+		h ^= (uint32)(unsigned char)*p;
+		h *= 16777619u;
+	}
+	int idx = (int)(h & 1023u);
 	if(fired[idx]) return false;
 	fired[idx] = true;
 	return true;
@@ -171,13 +174,13 @@ inline bool dbglog_first(const char *tag) {
 // ---- True one-shot per tag: fires exactly once for the process lifetime ----
 // Not time-based, so critical first-hit probes can never be throttled away.
 inline bool dbglog_once(const char *tag) {
-	static bool fired[256] = {};
+	static bool fired[1024] = {};
 	uint32 h = 2166136261u;
 	for(const char *p = tag; *p; p++){
 		h ^= (uint32)(unsigned char)*p;
 		h *= 16777619u;
 	}
-	int idx = (int)(h & 255u);
+	int idx = (int)(h & 1023u);
 	if(fired[idx]) return false;
 	fired[idx] = true;
 	return true;
@@ -919,6 +922,9 @@ struct Config {
 	float tonemapCurveLows;		// [-0.35..0.35], default 0.0
 	float tonemapCurveHighs;	// [-0.35..0.35], default 0.0
 	float tonemapCurveMid;		// pivot [0..1], default 0.5
+	float tonemapSaturation;	// EPK post-tonemap saturation, default 1.20
+	float tonemapWarmth;		// EPK warm balance, default 0.05
+	float tonemapContrast;		// EPK post-tonemap contrast, default 1.08
 
 	// Universal dynamic-sky hemisphere ambient weight (0=off, 0.5 default, 1=full).
 	// Samples the per-frame DynamicSky capture by surface normal and adds the

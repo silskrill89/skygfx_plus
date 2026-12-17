@@ -23,6 +23,7 @@ Layers for both:
 
 sampler2D diffuseTex : register(s0);
 sampler2D envMapTex  : register(s1);
+sampler2D iblTex : register(s3);
 
 float4 surfProps   : register(c0);
 float4 fxParams    : register(c1);  // .xy = tanHalfFovX/Y (env perspective projection), .z = lightmult
@@ -32,6 +33,7 @@ float3 directDir   : register(c12); // world-space sun dir (uploaded by the Env 
 float3 viewRight    : register(c25); // view matrix row 0 (world→view rotation)
 float3 viewUp       : register(c26); // view matrix row 1
 float3 viewFwd      : register(c27); // view matrix row 2
+float4 skyParams    : register(c28); // xyz = timecycle skyTop colour
 
 struct PS_INPUT{
     float2 texcoord0 : TEXCOORD0;
@@ -66,24 +68,24 @@ float4 main(PS_INPUT IN) : COLOR
     // (uploaded per glass mesh by the Env cb).
     float3 R_world = reflect(-V, N);
     float3 R_view = float3(dot(R_world, viewRight), dot(R_world, viewUp), dot(R_world, viewFwd));
-    float rz = max(R_view.z, 0.05);
+    float rz = max(abs(R_view.z), 0.08);
     float tanX = (fxParams.x > 0.01) ? fxParams.x : 0.65;
     float tanY = (fxParams.y > 0.01) ? fxParams.y : 0.45;
     float2 envUV = saturate(float2(
         0.5 + 0.5 * clamp(R_view.x / (rz * tanX), -1.2, 1.2),
         0.5 - 0.5 * clamp(R_view.y / (rz * tanY), -1.2, 1.2)));
-    // Rows must be a sane orthonormal view rotation (same gate the body path
-    // uses). Fail closed on zero/garbage rows rather than warping reflections.
     float rowsLen = dot(viewRight, viewRight) + dot(viewUp, viewUp) + dot(viewFwd, viewFwd);
     envUV = (abs(rowsLen - 3.0) < 0.5) ? envUV : float2(0.5, 0.5);
-    float4 envPersp = tex2D(envMapTex, envUV);
-    float2 envSphereUV = saturate(0.5 + 0.5 * float2(R_view.x, -R_view.y));
-    float4 envSphere = tex2D(envMapTex, envSphereUV);
-    float4 env = (dot(envPersp.rgb, envPersp.rgb) > 1e-6) ? lerp(envSphere, envPersp, 0.5) : envSphere;
-    // Clamp guards against a mis-scaled VS shininess (envPower in the .w slot)
-    // blowing the gloss to white — the env sample would otherwise be ×20.
-    float envIntensity = clamp(IN.envColor.a, 0.5, 2.0);
-    float3 envCol = env.rgb * envIntensity;
+    float3 sceneRefl = tex2D(envMapTex, envUV).rgb;
+    float3 skyElev = tex2D(iblTex, float2(0.5, saturate(R_world.y * 0.5 + 0.5))).rgb;
+    float3 skyRefl = lerp(skyParams.rgb, skyElev, 0.65);
+    float upSky = saturate(R_world.y * 1.3);
+    float backSky = saturate(-R_view.z * 3.0);
+    float skyMix = saturate(0.20 + 0.45 * upSky + 0.35 * backSky);
+    float3 envRGB = lerp(sceneRefl, skyRefl, skyMix);
+    if(dot(envRGB, envRGB) <= 1e-6) envRGB = skyRefl;
+    float envIntensity = clamp(IN.envColor.a, 1.0, 2.0);
+    float3 envCol = envRGB * envIntensity;
 
     // Sun contribution
     float NdotL = saturate(dot(N, L));
@@ -113,7 +115,7 @@ float4 main(PS_INPUT IN) : COLOR
         // LAYER 1: Interior (the glowing lens/reflector texture)
         // FULLY OPAQUE — the light mesh has nothing behind it,
         // so alpha MUST be 1.0 to prevent see-through/culling bug
-        float3 interior = (max(diff.rgb, float3(0.12, 0.12, 0.12))) * lightBoost * lightTint;
+        float3 interior = diff.rgb * lightBoost * lightTint;
 
         // LAYER 2: Glossy cover glass ON TOP of the opaque lens.
         // Tinted by the lens colour — untinted white env/sun gloss washed the
@@ -145,14 +147,12 @@ float4 main(PS_INPUT IN) : COLOR
     // PALE GLASS BASE: lift dark glass toward the tint colour for tinted glass.
     // Without this the dark glassbake texture over a dark interior looks opaque
     // even at correct alpha. Untinted glass (tintStrength=0) keeps its texture.
-    if(tintStrength > 0.01){
-        glassBase = lerp(glassBase, tint * diffConservation * 0.8, 0.6);
-    }
+    glassBase = lerp(glassBase, tint * diffConservation * 0.8, 0.6);
 
     // LAYER 2: Env reflection — glossy glass surface on top of texture
     // Fresnel-driven: face-on ≈ 15% reflection, grazing ≈ 45% reflection.
     // This is the ONLY attenuation on the env sample (see envCol above).
-    float envStrength = lerp(0.30, 0.70, fresnel);
+    float envStrength = lerp(0.85, 1.40, fresnel);
     float3 reflLayer = envCol * envStrength;
 
     // Combine: glass texture + subtle reflection (car body shows through via alpha)
@@ -172,7 +172,7 @@ float4 main(PS_INPUT IN) : COLOR
     // This matches real car glass behavior — transparent from front, reflective from side.
     // The configured per-vehicle opacity scales the whole curve so an opaque
     // material alpha cannot force the glass closed (CJ must stay visible).
-    float alpha = clamp(lerp(0.42, 0.82, fresnel) * saturate(opacity + 0.35), 0.22, 0.90);
+    float alpha = clamp(lerp(0.42, 0.82, fresnel) * saturate(0.55 + opacity * 1.2), 0.30, 0.90);
 
     return float4(color, saturate(alpha));
 }

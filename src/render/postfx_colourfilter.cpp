@@ -263,14 +263,13 @@ CPostEffects::ColourFilter_Modern(RwRGBA rgba1, RwRGBA rgba2)
 	// Luminance of the raw tint — encodes overall brightness level (night=dark, day=bright)
 	float luma = 0.299f*raw_r + 0.587f*raw_g + 0.114f*raw_b;
 	float inv = (luma > 0.001f) ? 1.0f/luma : 1.0f;
-	// Extract color hue from raw, blend toward neutral with TINT_STRENGTH
-	// 0.0 = no tint (neutral 1,1,1), 1.0 = full vanilla timecycle color shift
-	float TINT_STRENGTH = 0.35f;
+	// Timecycle colour correction is applied AFTER tonemap in gamma space
+	// (matches vanilla PostFX order). Keep the pre-tonemap grading pass neutral.
+	float TINT_STRENGTH = 0.0f;
 	red.r   = 1.0f + (raw_r*inv - 1.0f) * TINT_STRENGTH;
 	green.g = 1.0f + (raw_g*inv - 1.0f) * TINT_STRENGTH;
 	blue.b  = 1.0f + (raw_b*inv - 1.0f) * TINT_STRENGTH;
-	// Subtle brightness from timecycle level (preserves day/night atmosphere)
-	float brightness = max(0.75f, min(1.25f, 0.85f + luma * 0.1f));
+	float brightness = 1.0f;
 	red.r   *= brightness;
 	green.g *= brightness;
 	blue.b  *= brightness;
@@ -724,6 +723,16 @@ CPostEffects::ColourFilter_Modern(RwRGBA rgba1, RwRGBA rgba2)
 		float curveP[4] = { curveLows, curveHighs, curveMid,
 			PostfxPipeChainReflRanFrame() && !s_tonemapIdentityGrade ? 1.0f : 0.0f };
 		RwD3D9SetPixelShaderConstant(8, curveP, 1);
+
+		// Timecycle colour correction after tonemap (vanilla PostFX formula
+		// out = in * (1 + rgb1*a1 + rgb2*a2)), applied in gamma space.
+		float tcGradeP[4] = { raw_r, raw_g, raw_b, s_tonemapIdentityGrade ? 0.0f : 1.0f };
+		RwD3D9SetPixelShaderConstant(10, tcGradeP, 1);
+	float epkSat = CfSanitize(config ? config->tonemapSaturation : 1.20f, 0.5f, 2.5f, 1.20f);
+	float epkWarm = CfSanitize(config ? config->tonemapWarmth : 0.05f, 0.0f, 0.80f, 0.05f);
+	float epkCon = CfSanitize(config ? config->tonemapContrast : 1.08f, 0.80f, 1.80f, 1.08f);
+	float epkP[4] = { epkSat, epkWarm, epkCon, s_tonemapIdentityGrade ? 0.0f : 1.0f };
+	RwD3D9SetPixelShaderConstant(11, epkP, 1);
 
 		// test-4 Symptom A neutral fallback: dead/unresolved luminance chain
 		// (frameLumaTex NULL) must NOT leave s1 stale-bound. Force the

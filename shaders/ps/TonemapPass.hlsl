@@ -39,6 +39,8 @@ uniform float4 tonemapParams : register(c5);
 uniform float4 gradeParams : register(c6);
 uniform float4 blackLiftParams : register(c7);
 uniform float4 curveParams : register(c8);
+uniform float4 timecycleColor : register(c10);
+uniform float4 epkGradeParams  : register(c11); // {saturation, warmth, contrast, strength}
 
 struct PS_INPUT
 {
@@ -137,6 +139,16 @@ float4 main(PS_INPUT IN) : COLOR
 	// User pivot curve — final OUTPUT stage (after black lift). Identity
 	// (bit-exact passthrough) when both intensities are 0 (the default).
 	c = PivotCurve(c);
+
+	// Timecycle colour correction after tonemap (vanilla gamma-space PostFX).
+	// Normalize the gain so the timecycle tint shifts hue without clipping
+	// bright pixels to white (the HDR scene is brighter than vanilla).
+	float3 tcGain = 1.0 + timecycleColor.rgb * timecycleColor.a;
+	float tcMax = max(1.0, max(tcGain.r, max(tcGain.g, tcGain.b)));
+	c = saturate(c * (tcGain / tcMax));
+
+	// EPK-restored post-tonemap grade: saturation, warmth, contrast.
+	c = EpkColorGrade(c, epkGradeParams);
 
 	return float4(c, 1.0f);
 }

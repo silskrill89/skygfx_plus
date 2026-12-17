@@ -339,6 +339,7 @@ readIniFile(const char *modulePath, Config *c)
 	// Explicit buildingPipe/vehiclePipe INI values override pipeline mapping
 	static StrAssoc buildingPipeMap[] = {
 		{"PS2",     BUILDING_PS2},
+		{"PC",      BUILDING_XBOX},
 		{"Xbox",    BUILDING_XBOX},
 		{"GTAIV",   BUILDING_GTAIV},
 		{"PBR",     BUILDING_PBR},
@@ -353,6 +354,7 @@ readIniFile(const char *modulePath, Config *c)
 		{"PS2",     CAR_PS2},
 		{"PC",      CAR_PC},
 		{"Xbox",    CAR_XBOX},
+		{"Spec",    CAR_SPEC},
 		{"Specular", CAR_SPEC},
 		{"Mobile",  CAR_MOBILE},
 		{"Neo",     CAR_NEO},
@@ -466,6 +468,9 @@ readIniFile(const char *modulePath, Config *c)
 	c->tonemapCurveLows = readfloat(cfg.get("SkyGfx", "tonemapCurveLows", ""), 0.0f);
 	c->tonemapCurveHighs = readfloat(cfg.get("SkyGfx", "tonemapCurveHighs", ""), 0.0f);
 	c->tonemapCurveMid = readfloat(cfg.get("SkyGfx", "tonemapCurveMid", ""), 0.5f);
+	c->tonemapSaturation = readfloat(cfg.get("SkyGfx", "tonemapSaturation", ""), 1.20f);
+	c->tonemapWarmth = readfloat(cfg.get("SkyGfx", "tonemapWarmth", ""), 0.05f);
+	c->tonemapContrast = readfloat(cfg.get("SkyGfx", "tonemapContrast", ""), 1.08f);
 	// Exposure ranges Min [-0.5..0.5] / Max [0.2..4.0] + Min<=Max + curve
 	// bounds — clamped here + refreshIni() + saveConfigTo() (env-clamp pattern).
 	clampTonemapExposureRanges(c);
@@ -1254,6 +1259,9 @@ readIniFile(const char *modulePath, Config *c)
 		EMIT("SkyGfx", "ambientMult", "1.0"); \
 		EMIT("SkyGfx", "pbrIblAmbientWeight", "0.5"); \
 		EMIT("SkyGfx", "tonemapBlackLift", "0.0"); \
+		EMIT("SkyGfx", "tonemapSaturation", "1.2"); \
+		EMIT("SkyGfx", "tonemapWarmth", "0.05"); \
+		EMIT("SkyGfx", "tonemapContrast", "1.08"); \
 		EMIT("SkyGfx", "vehPrelightFallback", "0.15"); \
 		EMIT("SkyGfx", "vehEnvFallback", "1"); \
 		EMIT("SkyGfx", "vehEnvStrengthMode", "1"); \
@@ -1677,6 +1685,9 @@ saveConfigTo(const char *path)
 	cfg.set("SkyGfx", "tonemapCurveLows", std::to_string(c->tonemapCurveLows));
 	cfg.set("SkyGfx", "tonemapCurveHighs", std::to_string(c->tonemapCurveHighs));
 	cfg.set("SkyGfx", "tonemapCurveMid", std::to_string(c->tonemapCurveMid));
+	cfg.set("SkyGfx", "tonemapSaturation", std::to_string(c->tonemapSaturation));
+	cfg.set("SkyGfx", "tonemapWarmth", std::to_string(c->tonemapWarmth));
+	cfg.set("SkyGfx", "tonemapContrast", std::to_string(c->tonemapContrast));
 	cfg.set("SkyGfx", "envMapSize", std::to_string(c->envMapSize));
 	cfg.set("SkyGfx", "envMapFarClipMult", std::to_string(c->envMapFarClipMult));
 	cfg.set("SkyGfx", "envMapUseLODs", std::to_string(c->envMapUseLODs));

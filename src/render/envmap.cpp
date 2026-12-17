@@ -1098,8 +1098,13 @@ RenderSphereReflectionsSwappedSpan(SphereReflectionGuard *g, RwCamera *cam)
 			bFudgeNow = true;	/* Don't know if this actually fudges, but it might help a bit */
 			gRenderingSpheremap = true;
 			CRenderer__ConstructRenderList();
+			// The list above was culled to sphereRadius; restore the real far
+			// plane and fog so the sky dome below is not clipped by the 60m capture.
+			if(g->farPlane > 0.0f) RwCameraSetFarClipPlane(cam, g->farPlane);
+			if(g->fog > 0.0f) RwCameraSetFogDistance(cam, g->fog);
 			RwCameraBeginUpdate(cam);
 			began = true;
+			CClouds__RenderSkyPolys();
 			if(config->vehiclePipe == CAR_MODERN)
 				CarPipe::RenderReflectionScene();
 			else
@@ -1227,6 +1232,14 @@ RenderSphereReflections(void)
 			// camera's rasters onto the reflection target (envFB, via
 			// reflectionCam) for the span — SphereReflectionGuard restores
 			// them deterministically. Reads only.
+			static unsigned s_envSpanTick = 0;
+			bool skipSpanRefresh = false;
+			if(envFB && reflectionCam &&
+			   RwCameraGetRaster(reflectionCam) == envFB &&
+			   RwCameraGetZRaster(reflectionCam)){
+				skipSpanRefresh = ((s_envSpanTick++ & 1u) != 0);
+			}
+			if(!skipSpanRefresh){
 			if(dbglog_throttle("envmap_sphere"))
 				dbglog("[EnvMap] RenderSphereReflections: vehiclePipe=%d swapTarget=envFB(%p %dx%d) via reflectionCam(%p) "
 				       "envMapSize=%d msaaLevel=%d distortionFix=%d",
@@ -1278,7 +1291,7 @@ RenderSphereReflections(void)
 			// (centre, the four quarter points) from the reflection texture so
 			// the log distinguishes "env content is missing" from "env UV is
 			// wrong". Throttled; readback is off the per-frame path.
-			if(dbglog_throttle("env_readback") && d3d9device && reflectionTex){
+			if(dbglog_once("env_readback") && d3d9device && reflectionTex){
 				IDirect3DTexture9 *envD3D = TexDefsGetD3DTexture(reflectionTex);
 				if(envD3D){
 					IDirect3DSurface9 *srcSurf = NULL, *dstSurf = NULL;
@@ -1320,6 +1333,7 @@ RenderSphereReflections(void)
 				}else{
 					dbglog("[EnvMap] readback: no D3D texture for reflectionTex");
 				}
+			}
 			}
 		}
 
