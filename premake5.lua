@@ -287,6 +287,13 @@ project "skygfx"
 	-- the set in the live vcxproj (verified against build/skygfx.vcxproj).
 	files { "third_party/bullet/src/**.cpp" }
 
+	-- Vendored Bullet v2.87 is warning-noisy (C4305 double->float truncations,
+	-- C4244 conversions). Silence only those two codes for its files so the
+	-- build log stays clean without masking warnings in our own sources.
+	filter { "files:third_party/bullet/**" }
+		buildoptions { "/wd4305", "/wd4244" }
+	filter {}
+
 	--==========================================================================
 	-- File-level overrides
 	--==========================================================================

@@ -1,4 +1,5 @@
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "ModuleList.hpp"
 #include "postfx.h"
@@ -439,22 +440,31 @@ static void DrawGodRays(void);
 
 void Im2DColorModulationHook(RwUInt32 stage, RwUInt32 type, RwUInt32 value)
 {
-	if(overrideColorMod >= 0)
+	if(!PostFX_EffectsSuppressed() && overrideColorMod >= 0)
 		RwD3D9SetTextureStageState(stage, type, overrideColorMod);
 	else
 		RwD3D9SetTextureStageState(stage, type, value);
 }
 void Im2DAlphaModulationHook(RwUInt32 stage, RwUInt32 type, RwUInt32 value)
 {
-	if(overrideAlphaMod >= 0)
+	if(!PostFX_EffectsSuppressed() && overrideAlphaMod >= 0)
 		RwD3D9SetTextureStageState(stage, type, overrideAlphaMod);
 	else
 		RwD3D9SetTextureStageState(stage, type, value);
 }
 
 void
-Im2dSetPixelShader_hook(void*)
+Im2dSetPixelShader_hook(void *ps)
 {
+	// Install the device lifecycle as early as possible. The frontend and
+	// loading screen draw through this Im2D site, and the New Game
+	// loading->gameplay Reset must already be covered by the pre-Reset
+	// release of our D3DPOOL_DEFAULT resources (SMAA/postfx RTs); without
+	// that the Reset fails and RW restore NULL-derefs at 0x7F9A3C.
+	// DepthHook_Install is lazy and idempotent (the Reset vtable hook is
+	// always installed, independent of depthHookEnable).
+	if(d3d9device)
+		DepthHook_Install(d3d9device);
 	// ---- corona_blend diagnostic (§4.7) ------------------------------------
 	// This hook sits on the RW Im2D pixel-shader set site (0x7FB824) that EVERY
 	// RwIm2DRenderIndexedPrimitive dispatch passes through — including the
@@ -514,7 +524,14 @@ Im2dSetPixelShader_hook(void*)
 				cbTex0->Release();
 		}
 	}
-	RwD3D9SetPixelShader(overrideIm2dPixelShader);
+	// Postfx passes install their own override; every other Im2D draw (HUD,
+	// pause/frontend menu compositor) must keep the pixel shader the game
+	// requested. Forcing NULL here stripped the menu's shader -> psychedelic
+	// menu corruption (12-05).
+	if(PostFX_EffectsSuppressed())
+		RwD3D9SetPixelShader(ps);
+	else
+		RwD3D9SetPixelShader(overrideIm2dPixelShader ? overrideIm2dPixelShader : ps);
 }
 
 // Per-frame summary report: logs all critical state once per frame
@@ -976,9 +993,8 @@ CPostEffects::Radiosity_VCS(int limit, int intensity)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store (raw Set below)
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
-	VcsDeviceStateSet(D3DRS_ALPHATESTENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "Radiosity_VCS");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	VcsDeviceStateSet(D3DRS_CULLMODE, D3DCULL_NONE);
 
 	RwCameraEndUpdate(Scene.camera);
 
@@ -1179,7 +1195,7 @@ CPostEffects::Blur_VCS(void)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store (raw Set below)
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
-	VcsDeviceStateSet(D3DRS_ALPHATESTENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "Blur_VCS");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 
 	// get current frame (guarded copy: never sample a stale/black FB)
@@ -1336,6 +1352,10 @@ CPostEffects::Radiosity_shader(int intensityLimit, int filterPasses, int renderP
 	// inside RW. Nothing has been mutated yet — clean bail (retries next frame).
 	if(!workBuffer){
 		dbglog("Radiosity_shader: work buffer create failed, skipping");
+		return;
+	}
+	if(!Scene.camera){
+		dbglog("Radiosity_shader: Scene.camera NULL, skipping");
 		return;
 	}
 
@@ -1947,14 +1967,20 @@ CPostEffects::ColourFilter_switch(RwRGBA rgb1, RwRGBA rgb2)
 	PostfxResetTonemapHandshake();
 
 	// Pause/menu frames: the game draws its own menu into the camera raster
-	// BEFORE this hook, so every pass below (grade, tonemap, motion blur,
-	// height fog, god rays, CA/grain/vignette) smears the menu text. The
-	// per-pass gates already skip some of them; this single chain-entry gate
-	// guarantees NONE touch the paused frame. SMAA still runs later in
+	// BEFORE this hook. All decorative effects (grade, motion blur, height
+	// fog, god rays, CA/grain/vignette) must skip the paused frame. However
+	// the pipes emit linear HDR and TonemapPass is the ONLY LinearToSRGB
+	// encode — without it the camera raster stays linear HDR and the menu
+	// background renders psychedelic. So on menu frames we run ONLY the
+	// tonemap gamma-encode (identity grade = no colour filter) and then bail
+	// before any other pass touches the frame. SMAA still runs later in
 	// DrawFinalEffects (the one effect the user allows on menus).
 	if(PostfxMenuPauseOnly()){
 		if(dbglog_throttle("pf_chain_menu_skip"))
-			dbglog("[PF] ColourFilter_switch: menu/pause -> ALL postfx passes skipped (game menu stays untouched)");
+			dbglog("[PF] ColourFilter_switch: menu/pause -> postfx fully skipped (frontend presented untouched)");
+		postfxReportFrame++;
+		postfxReportSummary();
+		PostfxGateSummary(pfSkip);
 		return;
 	}
 
@@ -3433,11 +3459,8 @@ void RenderIBLBuffer(void)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store (raw Set below)
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
+	stateProfileApply(SP_FullscreenPass, "RenderIBLBuffer");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERNEAREST);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)NULL);
 
 	// SEH-guarded (guardedIm2DRender) so a fault can't leave the DynamicSky
@@ -3736,11 +3759,8 @@ void DrawNormalBufferToTexture(void)
 		// Render fullscreen quad with normal buffer shader
 		CPostEffects::ImmediateModeRenderStatesStore();
 		CPostEffects::ImmediateModeRenderStatesSet();
+		stateProfileApply(SP_FullscreenPass, "NormalBuffer");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// RT-sized white quad with UV 0..1 — NOT colorfilterVerts. The game's
 		// quad is a hardcoded 2048x2048 (positions 0..2048, UV 0..1); this
@@ -3779,6 +3799,12 @@ void DrawNormalBufferToTexture(void)
 		RestoreRawGeomStates(rawGeom);
 		rawGeomSaved = false;
 	}
+
+	// s0 sampler hygiene: this pass set ADDRESS=CLAMP for the depth fetch;
+	// reset so point/clamp addressing cannot leak into the next frame's
+	// draws (same class as DrawMotionBlur's velBound s1 restore).
+	dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+	dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
 
 	// Cleanup. SEV2: the raw NULL below used to desync L1 from the device —
 	// the cache still held the pre-pass raster, so a later
@@ -4288,11 +4314,8 @@ void DrawPipeChain(void)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store and the DepthHook below
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
+	stateProfileApply(SP_FullscreenPass, "PipeChain");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 	IDirect3DSurface9 *oldRT = NULL;
 	IDirect3DSurface9 *oldDS = NULL;
@@ -4575,6 +4598,12 @@ void DrawPipeChain(void)
 	dev->SetTexture(2, NULL);
 	dev->SetTexture(3, NULL);
 	dev->SetTexture(4, NULL);
+	// s4 sampler hygiene: pass 3 bound the classify pack CLAMP/POINT; reset
+	// so it cannot leak point sampling into the next frame's draws.
+	dev->SetSamplerState(4, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+	dev->SetSamplerState(4, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+	dev->SetSamplerState(4, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+	dev->SetSamplerState(4, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
 
 	CPostEffects::ImmediateModeRenderStatesReStore();
 	if(rawGeomSaved){
@@ -4813,12 +4842,8 @@ CPostEffects::DrawMotionBlur(void)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store (raw Set below)
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "PostFX");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 	// Bind front buffer as current frame (s0).
 	// test-8 PAIRED BIND (motion-vector-trails fix, 2026-11-01): park NULL
@@ -4979,6 +5004,12 @@ CPostEffects::DrawMotionBlur(void)
 		dev->SetSamplerState(1, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
 		dev->SetSamplerState(1, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
 	}
+	// s2 (depth) sampler hygiene: the pass set CLAMP/POINT for depth-aware
+	// scaling; reset to canonical LINEAR/WRAP (same idiom as the s1 restore).
+	dev->SetSamplerState(2, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+	dev->SetSamplerState(2, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+	dev->SetSamplerState(2, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+	dev->SetSamplerState(2, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
 
 	// PS exit (font-safety): the draw's Im2D hook set MotionBlur_Burnout through
 	// RwD3D9SetPixelShader, so BOTH the RW PS cache and the device hold it when
@@ -5175,12 +5206,8 @@ DrawHeightFog(void)
 
 		CPostEffects::ImmediateModeRenderStatesStore();
 		CPostEffects::ImmediateModeRenderStatesSet();
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "PostFX");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// s0: scene color (front buffer)
 		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)CPostEffects::pRasterFrontBuffer);
@@ -5322,6 +5349,12 @@ DrawHeightFog(void)
 		}
 	}
 
+	// s1 (depth) sampler hygiene: the pass set ADDRESS=CLAMP for the depth
+	// fetch; reset so it cannot leak into the next frame's draws (runs after
+	// the handler, so both the normal and __except paths are covered).
+	dev->SetSamplerState(1, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+	dev->SetSamplerState(1, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+
 	// Sync front buffer so god rays can read the fogged scene
 	CPostEffects::UpdateFrontBuffer();
 }
@@ -5427,12 +5460,8 @@ DrawGodRays(void)
 		rawGeomSaved = SaveRawGeomStates(rawGeom); // no depth hook in this pass
 		CPostEffects::ImmediateModeRenderStatesStore();
 		CPostEffects::ImmediateModeRenderStatesSet();
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "PostFX");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// Enable additive blending — through the RW cache FIRST, raw mirror after.
 		// Doctrine (same failure mode the SSAO multiply documents): RwIm2D re-emits

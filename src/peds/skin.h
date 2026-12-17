@@ -1,6 +1,13 @@
 #pragma once
 #include "peds_pipe.h"
 
+// Exported for the render_callbacks legacy (pedsPipeEnable=0) fallback:
+// the opaque-contract helpers are shared, not module-gated.
+void	skinOpaqueCapture(SkinOpaqueState *s);
+bool	skinOpaqueDiverged(const SkinOpaqueState *s);
+void	skinOpaqueEnforce(const SkinOpaqueState *cap, int alphaTestEnable);
+void	skinOpaqueRestore(const SkinOpaqueState *s);
+
 // skin.h — skin/skin-material sub-module. Phase 3 (SKIN absorb) LIVE.
 //
 // Design authority: docs/plans/2026-10-31-peds-pipe-design.md §3.
@@ -128,6 +135,13 @@ void	SkinEntryContract(PedPipeState *st);
 // re-entrant (Exit is a no-op unless Enter ran).
 void	SkinAmbientOverrideEnter(PedPipeState *st);
 void	SkinAmbientOverrideExit(PedPipeState *st);
+
+// One frame-light snapshot for every ped path. Captured once per frame after
+// the game's light update and the weather Dir repair; all ped entry/exit and
+// legacy fallback paths read it instead of re-sampling alternating sources.
+void	PedLightFrame_Capture(void);
+RwRGBAReal PedLightFrame_Ambient(void);
+RwRGBAReal PedLightFrame_Direct(void);
 
 // Exit state contract (design doc §3.1 — the SkinExitContract lane): the
 // per-layer restore (pedOpaqueRestore, ZWRITE excluded) when the contract

@@ -128,6 +128,16 @@ enum TexAlphaClass {
 // Never faults out: any extraction/scan failure returns TAC_UNKNOWN.
 int TexAlpha_Classify(const RwTexture *tex);
 
+struct DrawAlphaPolicy
+{
+	TexAlphaClass tac;
+	int blendOn;
+	float shaderAlpha;
+	bool matTranslucent;
+};
+
+DrawAlphaPolicy ResolveDrawAlphaPolicy(const RwTexture *tex, bool classifyEnabled, unsigned char materialAlpha, bool vertexAlphaIsAlpha);
+
 // Drop every cached classification (D3D9 device reset / texture reload).
 void TexAlpha_OnDeviceReset(void);
 

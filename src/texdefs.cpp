@@ -667,10 +667,10 @@ enum TexDefsMissClass {
 static TexDefsMissClass
 TexDefsMissClassify(void)
 {
-	// Unresolved dict name: unknown context — classify WORLD (conservative:
-	// keeps geometry drawing, because a hole is worse than a dim slab, and
-	// every such miss prints class=world in the policy receipt so it can be
-	// retuned).
+	// Unresolved dict name: unknown context. 2026-12-07 REVERT: classifying
+	// this as SPRITE (transparent skip) erased the world — most streaming
+	// world TXDs are unresolved at find time, so buildings and land vanished
+	// entirely. Keep the WORLD action: geometry always draws, never holes.
 	if(!currentTxdName[0])
 		return TEXDEFS_MISS_WORLD;
 	// Every broken dict in the 32-name log carries the "lod" prefix
@@ -678,8 +678,12 @@ TexDefsMissClassify(void)
 	// LOD_dem_SFXRF, lod_boxhses_SFSX, LODtnsfn). grass_pc — the one
 	// non-"lod" broken dict — classifies sprite, where foliage/grass cards
 	// skip cleanly.
-	if(_strnicmp(currentTxdName, "lod", 3) == 0)
-		return TEXDEFS_MISS_WORLD;
+	if(_strnicmp(currentTxdName, "lod", 3) == 0){
+		// 2026-12-05: the grey LOD miss sentinel reads as a black ground decal
+		// at street level (Grove Street). Hide missing-LOD quads instead —
+		// the HD map covers close LODs and the defer-retry resolves names.
+		return TEXDEFS_MISS_SPRITE;
+	}
 	return TEXDEFS_MISS_SPRITE;
 }
 

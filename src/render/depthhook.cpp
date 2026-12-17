@@ -247,6 +247,16 @@ static HRESULT STDMETHODCALLTYPE hook_CreateDS(IDirect3DDevice9 *dev,
 		           (int)Width == sw && (int)Height == sh);
 	}
 
+	static int dbgCreateDSCalls = 0;
+	if(dbgCreateDSCalls < 4){
+		dbgCreateDSCalls++;
+		int dsw = 0, dsh = 0;
+		DpGetScreenSizeOrFallback(&dsw, &dsh);
+		dbglog("[DepthHook] CreateDS %ux%u fmt=%d ms=%d msq=%u discard=%d shared=%p screen=%dx%d on=%d sup=%d -> replace=%d",
+		       Width, Height, (int)Format, (int)MultiSample, MultisampleQuality, (int)Discard,
+		       (void*)pSharedHandle, dsw, dsh, (int)g_depthHookOn, (int)g_intzSupported, (int)replace);
+	}
+
 	if(replace && DpCreateIntz(dev, (int)Width, (int)Height)){
 		// Hand the game the INTZ surface instead of the one it created.
 		IDirect3DSurface9 *gameSurf = *ppSurface;
@@ -281,6 +291,42 @@ static HRESULT STDMETHODCALLTYPE hook_SetDS(IDirect3DDevice9 *dev, IDirect3DSurf
 
 	if(pDS == g_intzSurf)
 		DpUnbindIntzFromSamplers(dev);
+
+	static bool dsForeignLogged = false;
+	if(g_depthHookOn && pDS != g_intzSurf && !g_intzSurf && !dsForeignLogged){
+		D3DSURFACE_DESC fd;
+		int fsw = 0, fsh = 0;
+		DpGetScreenSizeOrFallback(&fsw, &fsh);
+		if(SUCCEEDED(pDS->GetDesc(&fd))){
+			dsForeignLogged = true;
+			dbglog("[DepthHook] foreign DS bound %ux%u fmt=%u ms=%u intz=NULL screen=%dx%d — CreateDS replacement never fired",
+			       (unsigned)fd.Width, (unsigned)fd.Height, (unsigned)fd.Format,
+			       (unsigned)fd.MultiSampleType, fsw, fsh);
+		}
+	}
+
+	if(g_depthHookOn && g_intzSupported && pDS != g_intzSurf){
+		D3DSURFACE_DESC ld;
+		if(SUCCEEDED(pDS->GetDesc(&ld)) && ld.MultiSampleType == D3DMULTISAMPLE_NONE){
+			int lsw = 0, lsh = 0;
+			DpGetScreenSizeOrFallback(&lsw, &lsh);
+			if(lsw >= 64 && lsh >= 64 &&
+			   (int)ld.Width == lsw && (int)ld.Height == lsh){
+				if(!(g_intzSurf && g_dsWidth == (int)ld.Width && g_dsHeight == (int)ld.Height)){
+					if(DpCreateIntz(dev, (int)ld.Width, (int)ld.Height) &&
+					   !g_predatesHookWarned){
+						g_predatesHookWarned = true;
+						dbglog("[DepthHook] predated game depth surface %ux%u replaced live with INTZ",
+						       (unsigned)ld.Width, (unsigned)ld.Height);
+					}
+				}
+				if(g_intzSurf && g_dsWidth == (int)ld.Width && g_dsHeight == (int)ld.Height){
+					DpUnbindIntzFromSamplers(dev);
+					return orig_SetDS(dev, g_intzSurf);
+				}
+			}
+		}
+	}
 
 	// One-shot diagnostic: a screen-sized, non-INTZ depth surface means the
 	// game created its depth buffer before this hook was installed (the
@@ -601,5 +647,120 @@ void DepthHook_ReleaseResources(void)
 		if(dev)
 			Transparency_SetZEnabled(g_savedZenable ? true : false);
 	}
+	// The INTZ may be the game's currently bound depth-stencil surface. A
+	// bound D3DPOOL_DEFAULT surface cannot be released, which makes Reset
+	// fail and RW's restore path NULL-deref at 0x7F9A3C (New Game crash).
+	// Unbind the DS and scrub INTZ from the sampler stages first.
+	if(d3d9device && g_intzSurf){
+		IDirect3DSurface9 *curDS = NULL;
+		if(SUCCEEDED(d3d9device->GetDepthStencilSurface(&curDS))){
+			if(curDS == g_intzSurf)
+				d3d9device->SetDepthStencilSurface(NULL);
+			curDS->Release();
+		}
+		DpUnbindIntzFromSamplers(d3d9device);
+	}
 	DpDestroyIntz("release");
+}
+
+// ============================================================
+// MSAA depth resolve (2026-12-05)
+// ============================================================
+// D3D9 cannot sample a multisampled depth-stencil surface and the game runs
+// its scene into a 4x MSAA DS, so the CreateDS interception never fires.
+// StretchRect depth resolve is only documented for matching formats, but some
+// drivers accept MSAA D24S8 -> INTZ. Try it; on success the normal depth
+// consumers (water refraction validity, sceneZ, height fog, SSAO) come alive
+// with no extra geometry submission.
+IDirect3DTexture9 *
+DepthHook_ResolveMsaaDepth(void)
+{
+	if(!d3d9device)
+		return NULL;
+	IDirect3DSurface9 *ds = NULL;
+	if(FAILED(d3d9device->GetDepthStencilSurface(&ds)) || !ds)
+		return NULL;
+	D3DSURFACE_DESC dd;
+	if(FAILED(ds->GetDesc(&dd))){
+		ds->Release();
+		return NULL;
+	}
+	if(dd.MultiSampleType == D3DMULTISAMPLE_NONE){
+		ds->Release();
+		return NULL;	// CreateDS INTZ path owns the single-sample case
+	}
+	// Once the driver rejects the resolve, retrying every water draw would
+	// create/destroy an INTZ each frame; latch the rejection for the session.
+	static bool s_msaaResolveRejected = false;
+	if(s_msaaResolveRejected){
+		ds->Release();
+		return NULL;
+	}
+	bool createdHere = false;
+	if(!g_intzTex || !g_intzSurf ||
+	   g_dsWidth != (int)dd.Width || g_dsHeight != (int)dd.Height){
+		IDirect3DTexture9 *tex = NULL;
+		HRESULT chr = d3d9device->CreateTexture(dd.Width, dd.Height, 1,
+			D3DUSAGE_DEPTHSTENCIL, (D3DFORMAT)MAKEFOURCC('I','N','T','Z'),
+			D3DPOOL_DEFAULT, &tex, NULL);
+		if(FAILED(chr) || !tex){
+			static bool loggedCreateFail = false;
+			if(!loggedCreateFail){
+				loggedCreateFail = true;
+				dbglog("[DepthHook] MSAA resolve CreateTexture INTZ %dx%d failed hr=0x%08X - depth features off",
+				       (int)dd.Width, (int)dd.Height, (unsigned)chr);
+			}
+			ds->Release();
+			return NULL;
+		}
+		IDirect3DSurface9 *surf = NULL;
+		if(FAILED(tex->GetSurfaceLevel(0, &surf)) || !surf){
+			tex->Release();
+			ds->Release();
+			return NULL;
+		}
+		DpDestroyIntz("msaa-resize");
+		g_intzTex = tex;
+		g_intzSurf = surf;
+		g_dsWidth = (int)dd.Width;
+		g_dsHeight = (int)dd.Height;
+		DpRebindSsaoDepthAlias();
+		createdHere = true;
+		dbglog("[DepthHook] MSAA resolve INTZ %dx%d tex=%p surf=%p (trying StretchRect)",
+		       g_dsWidth, g_dsHeight, (void*)g_intzTex, (void*)g_intzSurf);
+	}
+	HRESULT hr = d3d9device->StretchRect(ds, NULL, g_intzSurf, NULL, D3DTEXF_POINT);
+	if(hr == D3DERR_INVALIDCALL){
+		// The source may not be readable while bound as the DS: unbind,
+		// retry, and restore the exact surface (net-zero for the cache).
+		IDirect3DSurface9 *cur = NULL;
+		if(SUCCEEDED(d3d9device->GetDepthStencilSurface(&cur))){
+			d3d9device->SetDepthStencilSurface(NULL);
+			hr = d3d9device->StretchRect(ds, NULL, g_intzSurf, NULL, D3DTEXF_POINT);
+			d3d9device->SetDepthStencilSurface(cur);
+			cur->Release();
+		}
+	}
+	ds->Release();
+	if(SUCCEEDED(hr)){
+		static bool loggedOk = false;
+		if(!loggedOk){
+			loggedOk = true;
+			dbglog("[DepthHook] MSAA depth resolve OK %dx%d ms=%d -> INTZ (sampleable depth live)",
+			       g_dsWidth, g_dsHeight, (int)dd.MultiSampleType);
+		}
+		return g_intzTex;
+	}
+	static bool loggedFail = false;
+	if(!loggedFail){
+		loggedFail = true;
+		dbglog("[DepthHook] MSAA depth resolve FAILED hr=0x%08X (%dx%d ms=%d) - driver rejects depth->INTZ; prepass needed",
+		       (unsigned)hr, (int)dd.Width, (int)dd.Height, (int)dd.MultiSampleType);
+	}
+	// A failed resolve must not leave an uninitialised INTZ behind: the other
+	// depth consumers gate on g_intzTex != NULL and would sample garbage.
+	if(createdHere)
+		DpDestroyIntz("msaa-fail");
+	s_msaaResolveRejected = true;
+	return NULL;
 }

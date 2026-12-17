@@ -13,6 +13,7 @@
 // Called once from main.cpp DllMain at the original install position.
 #include "skygfx.h"
 #include "transparency.h"
+#include "statecontract.h"
 #include "postfx_gates.h"
 #include <injector\hooking.hpp>
 #include <excpt.h>
@@ -299,12 +300,7 @@ static void coronaDrawRawShield(const char *where, bool force = false,
 	// pair (and ZWRITE) untouched. The spriteStateShield four-state block
 	// further down has its own independent key.
 	if(!config || config->coronaBlendShield){
-		// ALPHABLENDENABLE: park FALSE -> TRUE
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_AdditiveGlow, SC_BlendEnable));
 		// SRCBLEND: park INVSRCALPHA (ZERO if that is the target) -> target
 		DWORD parkSrc = (srcBlend == (DWORD)D3DBLEND_INVSRCALPHA)
 			? (DWORD)D3DBLEND_ZERO : (DWORD)D3DBLEND_INVSRCALPHA;
@@ -321,12 +317,7 @@ static void coronaDrawRawShield(const char *where, bool force = false,
 		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)coronaRwBlendFromD3D(dstBlend));
 		RwD3D9SetRenderState(D3DRS_DESTBLEND, dstBlend);
 		d3d9device->SetRenderState(D3DRS_DESTBLEND, dstBlend);
-		// ZWRITEENABLE: park TRUE -> FALSE
-		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
-		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+		pipeDeviceStateSet(D3DRS_ZWRITEENABLE, stateProfileValue(SP_AdditiveGlow, SC_ZWrite));
 	}
 	// ALPHAFUNC/ALPHAREF + the two raw-only states (SEPARATEALPHABLENDENABLE,
 	// COLORWRITEENABLE): applied PER DRAW here, immediately before the
@@ -481,7 +472,6 @@ spriteFlushShieldCapture(void)
 // — the shared cache-coherent 3-layer chokepoint — so ZENABLE (rw twin
 // ZTESTENABLE) and ZFUNC (L2+L3 only, no rw twin) can never leave the layers
 // disagreeing.
-extern void pipeDeviceStateSet(D3DRENDERSTATETYPE state, DWORD value);
 static void
 spriteEnforceDepthContract(const char *path)
 {
@@ -497,8 +487,9 @@ spriteEnforceDepthContract(const char *path)
 		       "enforcing ZTEST=1 ZFUNC=LESSEQUAL (3L, no rw zfunc twin); "
 		       "victims if leaked: dead depth testing",
 		       path ? path : "?", (unsigned)devZen, (unsigned)devZFunc);
-	pipeDeviceStateSet(D3DRS_ZENABLE, TRUE);
-	pipeDeviceStateSet(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	pipeDeviceStateSet(D3DRS_ZENABLE, stateProfileValue(SP_Opaque, SC_ZEnable));
+	pipeDeviceStateSet(D3DRS_ZFUNC, stateProfileValue(SP_Opaque, SC_ZFunc));
+	stateContractReceipt("depth_contract", path ? path : "?", SP_Opaque, NULL, 2);
 }
 
 // Replay a captured ZWRITEENABLE through L1 + L2 + raw L3. Mirrors the font
@@ -827,8 +818,11 @@ static void spriteFlushPushAuthored(const char *why)
 	DWORD en = s.rwBlendEn ? TRUE : FALSE;
 	RwUInt32 rwSrc = s.rwSrcBlend, rwDst = s.rwDstBlend;
 	DWORD src = s.drvSrcBlend, dst = s.drvDstBlend, op = s.drvBlendOp;
-	if(!en){ en = TRUE; rwSrc = rwBLENDSRCALPHA; rwDst = rwBLENDINVSRCALPHA;
-		src = D3DBLEND_SRCALPHA; dst = D3DBLEND_INVSRCALPHA; op = D3DBLENDOP_ADD; }
+	if(!en){ en = stateProfileValue(SP_Faded, SC_BlendEnable) ? TRUE : FALSE;
+		rwSrc = rwBLENDSRCALPHA; rwDst = rwBLENDINVSRCALPHA;
+		src = stateProfileValue(SP_Faded, SC_SrcBlend);
+		dst = stateProfileValue(SP_Faded, SC_DestBlend);
+		op = stateProfileValue(SP_Faded, SC_BlendOp); }
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(en ? FALSE : TRUE));
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)en);
 	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, en ? FALSE : TRUE);
@@ -855,6 +849,74 @@ static void spriteFlushPushAuthored(const char *why)
 }
 
 
+
+// ROOT-FIX SYNC (2026-12-10): device-to-cache sync at the sprite draw
+// point. The rw cache holds what the GAME asked for (via RwRenderStateSet).
+// Our raw L3 d3d9device->SetRenderState writes elsewhere strand
+// device != cache; the game's subsequent cache-hit-skipped sets then leave
+// stale device state (blend=0 REPLACE = black squares on glow sprites,
+// radar plate, headlights). Pinning the device to the cache makes the
+// game's authored blend real at draw time -- a SYNC, not a force/repair.
+// Replaces the coronaDrawRawShield forcing family for non-cloud batches.
+static void
+spriteSyncDeviceToCache(void)
+{
+	stateContractSyncDeviceFromCache("SpriteFlush");
+}
+
+
+// Radar draw-point blend contract (2026-12-10). CRadar draws its map
+// section, disc and ring through raw RW Im2D paths that bypass the shared
+// flush hooks above. The radar functions author normal alpha themselves
+// (VERTEXALPHAENABLE + SRCALPHA/INVSRCALPHA), but a stale raw L3 blend from
+// another pass can survive a cache-hit skip and make the radar plate opaque
+// (hiding the map) or black. Pin the authored pair through all three layers
+// at the draw point -- a contract, not a mid-frame repair.
+static void
+radarForceAuthoredBlend(void)
+{
+	stateProfileApply(SP_RadarAuthored, "RadarSectionDraw");
+	stateContractReceipt("radar_blend", "RadarSectionDraw", SP_RadarAuthored, NULL, SC_COUNT);
+	if(dbglog_throttle("radar_state")){
+		void *s0Ras = NULL;
+		RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &s0Ras);
+		DWORD bl = 0, src = 0, dst = 0, zw = 0, zen = 0;
+		if(d3d9device){
+			d3d9device->GetRenderState(D3DRS_ALPHABLENDENABLE, &bl);
+			d3d9device->GetRenderState(D3DRS_SRCBLEND, &src);
+			d3d9device->GetRenderState(D3DRS_DESTBLEND, &dst);
+			d3d9device->GetRenderState(D3DRS_ZWRITEENABLE, &zw);
+			d3d9device->GetRenderState(D3DRS_ZENABLE, &zen);
+		}
+		dbglog("[radar_state] s0Ras=%p dev blend=%u src=%u dst=%u zwrite=%u zenable=%u",
+		       s0Ras, (unsigned)bl, (unsigned)src, (unsigned)dst,
+		       (unsigned)zw, (unsigned)zen);
+	}
+}
+static void (__cdecl *RadarSectionDraw_orig)(int, int, int, int);
+static void __cdecl
+RadarSectionDraw_hook(int a, int b, int c, int d)
+{
+	radarForceAuthoredBlend();
+	if(RadarSectionDraw_orig)
+		RadarSectionDraw_orig(a, b, c, d);
+	if(dbglog_throttle("radar_tex") && d3d9device){
+		IDirect3DBaseTexture9 *tex = NULL;
+		d3d9device->GetTexture(0, &tex);
+		void *ras = NULL;
+		RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &ras);
+		dbglog("[radar_tex] post-draw s0Ras=%p devTex=%p args=(%d,%d,%d,%d)",
+		       ras, (void*)tex, a, b, c, d);
+	}
+}
+static void (__cdecl *RadarSpriteDraw_orig)(void*, void*);
+static void __cdecl
+RadarSpriteDraw_hook(void *a, void *b)
+{
+	radarForceAuthoredBlend();
+	if(RadarSpriteDraw_orig)
+		RadarSpriteDraw_orig(a, b);
+}
 
 static void __cdecl
 SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices, int nindices)
@@ -1044,22 +1106,28 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts, void *indices
 					}
 
 				}else{
-					// AUTHORED blend (2026-12-05): cone/particle/shadow textures are
-					// alpha-gradient (bright centre, transparent edges); ONE/ONE
-					// makes the EDGES glow instead of the centre. The corona family
-					// (4 glow textures) keeps ONE/ONE; every other batch replays its
-					// authored rw-cache pair. Blend-off entries become canonical
-					// normal-alpha (FIX B).
-					SpriteBlendContract gate2 = spriteBlendContract();
-					if(gate2.family){
-						coronaDrawRawShield("SpriteFlush_70CF20", true);
-						spriteForcePath = "SpriteFlush_70CF20/additive";
+					// ROOT-FIX SYNC (2026-12-10): no forcing. The cache holds
+					// the game's authored state; our raw L3 writes elsewhere
+					// strand device!=cache and the game's cache-hit-skipped sets
+					// leave blend=0 REPLACE = black squares. Sync device to
+					// cache so the authored blend is real at draw time.
+					DWORD devBlend = 1;
+					d3d9device->GetRenderState(D3DRS_ALPHABLENDENABLE, &devBlend);
+					if(!devBlend){
+						pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE,
+							stateProfileValue(SP_Faded, SC_BlendEnable));
+						pipeDeviceStateSet(D3DRS_SRCBLEND,
+							stateProfileValue(SP_Faded, SC_SrcBlend));
+						pipeDeviceStateSet(D3DRS_DESTBLEND,
+							stateProfileValue(SP_Faded, SC_DestBlend));
+						spriteForcePath = "SpriteFlush_70CF20/blend0-faded";
 					}else{
-						spriteFlushPushAuthored("SpriteFlush_70CF20");
-						spriteForcePath = "SpriteFlush_70CF20/authored";
+						spriteSyncDeviceToCache();
+						spriteForcePath = "SpriteFlush_70CF20/sync";
 					}
 				}
-				spriteForced = true;
+				if(g_inCloudsRender)
+					spriteForced = true;
 				// One-shot receipt per producer: the first forced flush of each
 				// kind names the pair. dbglog_once is not time-based.
 				if(dbglog_once(g_inCloudsRender ? "cloud_shield_clouds"
@@ -1573,21 +1641,9 @@ flushBatchIdentity(void)
 }
 
 // ---- Screen-copy discrimination (white-quad fix, 2026-11-17) -------------
-// The unknown-producer white branch of PostFxFlush_701FE9_hook used to fire
-// on ANY blend-0 batch whose stage-0 raster was not corona-family -- including
-// the postfx writer's own SCREEN BLIT: family=0 with the FRONT BUFFER bound at
-// stage 0 (field log: `[texflush] white family=0 ras=075D0A38 nverts=720
-// nidx=1080`, 46x per run after a mode engage; ras=075D0A38 = pRasterFrontBuffer,
-// the 2048x2048 pRasFB of the [PostFX-REPORT] receipt). That batch samples the
-// FRAMEBUFFER ITSELF, so its blend-0 output is an opaque screen copy -- never
-// the black slab of the black-quad class (a screen raster cannot shade to
-// black) -- and the white bind + ONE/ONE shield painted it WHITE: giant white
-// quads, plus a per-draw [SpriteDepthFix] as the close healed the blit's
-// depth-off entry state. Such batches now take the blend1 skip (left alone,
-// zero state touched; receipt below).
-// The genuine black-quad case is UNAFFECTED: a glow raster is never the front/
-// camera raster, so family!=0 keeps its shield and family=0 + glow/unknown
-// raster keeps the white+shield path exactly as-is.
+// family=0 with the front/camera raster bound at stage 0 is a screen blit,
+// not a glow sprite. It must not be texture-substituted or force-shielded:
+// the real texture is kept and the authored L2 blend is synced to the device.
 // TRUE when ras IS the front buffer or the camera raster, through the named
 // layer only (CPostEffects::pRasterFrontBuffer = pRasFB; Scene.camera's raster
 // = camRas -- same read postfx.cpp:414 uses). No raw address sites.
@@ -1641,37 +1697,6 @@ spriteBlendContract(void)
 	return gate;
 }
 
-// ---- Post-draw stage-0 restore for the white-shield bind ----------------
-// The unknown-producer white path in PostFxFlush_701FE9_hook rebinds stage 0
-// through all three layers (L1 park/set, L2 RwD3D9SetTexture, L3 raw device
-// pin) for its own rasterisation. spriteFlushShieldClose only replays RENDER
-// STATES -- it has no texture field -- so without this the white bind leaked
-// into every later draw (the next consumer that cache-gates its bind inherits
-// gpWhiteTexture = white silhouettes). Same park-and-set L1 + raw L3 sequence
-// as main.cpp restoreStage0Tex (CloudShield R5, 2026-11-09), whose comment
-// documents why the RwTexture layer cannot be replayed here: only the raster
-// (L1) and the captured device texture (L3, the identity GetTexture AddRef
-// held alive by the caller) are available. Park on a guaranteed-different
-// raster first so the set is always a transition, never a cache-hit no-op.
-// Silent by design: the ONE new receipt for this fix is the [texflush]
-// skip-screenblit line in the hook.
-static void
-postfxRestoreStage0Tex(RwRaster *savedTexRaster, IDirect3DBaseTexture9 *savedDevTex0)
-{
-	if(!d3d9device)
-		return;
-	RwRaster *whiteRas = (gpWhiteTexture && gpWhiteTexture->raster)
-		? gpWhiteTexture->raster : NULL;
-	RwRaster *texPark = (savedTexRaster == whiteRas) ? (RwRaster*)NULL : whiteRas;
-	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)texPark);
-	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)savedTexRaster);
-	// Raw L3 pin only with a captured texture: a failed identity Get leaves
-	// the pointer NULL and SetTexture(0, NULL) would clear a valid bind we
-	// cannot see. The L1 set above still re-anchors the rw cache either way.
-	if(savedDevTex0)
-		d3d9device->SetTexture(0, savedDevTex0);
-}
-
 // ---- Wave-6b: the TWO unshielded inline TempBuffer flush sites ----------
 // Test-7 (2026-11-01 18:49, Xbox mode C-nibble 0x2): giant black wedge with
 // hard diagonals, near-total world blackout, while the 0x70CF20 flush shield
@@ -1715,6 +1740,13 @@ static SpriteFlushIndexedDraw_t PostFxFlush_701FE9_orig;
 static void __cdecl
 PostFxFlush_701FE9_hook(int primType, void *verts, int nverts, void *indices, int nindices)
 {
+	if(PostFX_EffectsSuppressed()){
+		if(dbglog_throttle("postfx_menu_bypass"))
+			dbglog("[postfx_flush] menu frame -> vanilla draw (no state ops)");
+		if(PostFxFlush_701FE9_orig)
+			PostFxFlush_701FE9_orig(primType, verts, nverts, indices, nindices);
+		return;
+	}
 	// Producer-ownership gate input: the writer's own vert count, read at
 	// hook entry BEFORE the caller's post-call reset (the reset is at
 	// 0x701FF9, after this call returns).
@@ -1725,20 +1757,10 @@ PostFxFlush_701FE9_hook(int primType, void *verts, int nverts, void *indices, in
 		s_gateReceipt = true;
 		dbglog("[postfx_flush] producer gating active: shield only on "
 		       "0xC4B950>0 AND stage-0 = corona-family glow raster "
-		       "(unknown producer -> blend0=white-shield / blend1=skip)");
+		       "(family->additive / non-family->sync-cache)");
 	}
 	const char *forcePath = NULL;
 	bool forced = false;
-	// White-path stage-0 restore state (postfxRestoreStage0Tex). Armed ONLY by
-	// the unknown-producer white bind below: it captures the pre-bind L1 raster
-	// and holds its OWN AddRef on the identity GetTexture pointer (so the
-	// receipt-time Release of id.devTex never frees the texture the __finally
-	// restore still needs, and [postfx_flush_id] keeps printing the real
-	// s0DevTex value), then restores stage-0 right after the draw. PODs --
-	// SEH-safe inside __try/__finally.
-	bool stage0WhiteBound = false;
-	RwRaster *savedStage0Ras = NULL;
-	IDirect3DBaseTexture9 *savedStage0DevTex = NULL;
 	// SEH latch guard (same as SpriteFlushIndexedDraw_hook), armed BEFORE
 	// the first state mutation: this fence used to start only around the
 	// orig draw at the bottom, but the gate/white-bind block below mutates
@@ -1760,7 +1782,7 @@ PostFxFlush_701FE9_hook(int primType, void *verts, int nverts, void *indices, in
 		// cloud glow batch may receive the ONE/ONE additive force; a glyph
 		// batch keeps its authored blend (additive = washed-out text).
 		FlushBatchId id = flushBatchIdentity();
-		const char *texAction = "skip";	// [texflush] receipt action (unknown producer)
+		const char *texAction = "sync";	// [texflush] receipt action (unknown producer)
 		if(id.family){
 			if(dbglog_once("postfx_flush_force")){
 				int blend = -1, src = -1, dst = -1;
@@ -1806,58 +1828,27 @@ PostFxFlush_701FE9_hook(int primType, void *verts, int nverts, void *indices, in
 				   dbglog_throttle("texflush_screenblit"))
 					dbglog("[texflush] skip-screenblit family=0 ras=%p nverts=%d",
 					       (void*)id.ras, nverts);
+				spriteSyncDeviceToCache();
 			}else if(devBlend == 0){
-				// Arm the post-draw stage-0 restore BEFORE the first bind
-				// write: the 3L white bind below is NOT covered by
-				// spriteFlushShieldClose (states only), so a fault mid-bind
-				// must still hand the pre-bind raster/texture back — the arm
-				// used to run AFTER the bind, leaving that window unguarded.
-				// id.ras is the pre-bind L1 raster (flushBatchIdentity read it
-				// before any shield write). savedStage0DevTex takes its OWN
-				// AddRef so the identity ref stays on id.devTex's normal
-				// Release line below ([postfx_flush_id] keeps printing the
-				// real s0DevTex); the __finally restore Releases this ref.
-				savedStage0Ras = id.ras;
-				if(id.devTex){
-					id.devTex->AddRef();
-					savedStage0DevTex = id.devTex;
+				// Unknown producer with a stale raw blend-OFF: keep its REAL
+				// texture and sync the authored L2 state. The former white-
+				// texture + ONE/ONE shield manufactured square smoke/sprites
+				// and could erase radar map tiles.
+				if(dbglog_once("texflush_blend0_first") ||
+				   dbglog_throttle("texflush_blend0")){
+					DWORD l2Blend = 0;
+					RwD3D9GetRenderState(D3DRS_ALPHABLENDENABLE, &l2Blend);
+					dbglog("[texflush_blend0] ras=%p nverts=%d devBlend=0 l2Blend=%u "
+					       "-> sync-cached (no bind, no force)",
+					       (void*)id.ras, nverts, (unsigned)l2Blend);
 				}
-				stage0WhiteBound = true;
-				// (a) bind neutral white through all three layers (park-and-
-				// set L1, L2 driver, raw L3) so the batch samples a defined
-				// white instead of the leaked black raster, then run the SAME
-				// capture -> force -> close shield as the known family. The
-				// close sees the captured blend-0 and rewrites it to the
-				// canonical normal-alpha block (spriteFlushShieldClose's
-				// REPLACE path), healing the leak for the next consumer.
-				if(gpWhiteTexture){
-					RwRaster *whiteRas = gpWhiteTexture->raster;
-					if(whiteRas){
-						RwRaster *parkRas =
-							(id.ras == whiteRas) ? (RwRaster*)NULL : whiteRas;
-						RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)parkRas);
-						RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)whiteRas);
-					}
-					RwD3D9SetTexture(gpWhiteTexture, 0);
-					// Raw L3 pin (render_callbacks.cpp:514-528 idiom): the
-					// black-quad leak is a cache<->device split, so bypass
-					// the driver cache or a cache hit can skip the write.
-					if(whiteRas && d3d9device){
-						DWORD extOff = RwD3D9RasterExtOffset;
-						if(extOff > 0 && extOff < 0x100000){
-							IDirect3DTexture9 *cand =
-								*(IDirect3DTexture9**)((uint8*)whiteRas + extOff);
-							if(cand && (uintptr_t)cand >= 0x10000u &&
-							   (((uintptr_t)cand & 3u) == 0))
-								d3d9device->SetTexture(0, cand);
-						}
-					}
-				}
-				spriteFlushShieldCapture();
-				coronaDrawRawShield("PostFxFlush_701FE9", true);
-				forcePath = "PostFxFlush_701FE9/postfx-white";
-				forced = true;
-				texAction = "white";
+				spriteSyncDeviceToCache();
+			}else{
+				// ROOT-FIX SYNC (2026-12-10): font/HUD/radar lane (family=0,
+				// blend!=0). Sync device to cache so the game's authored
+				// normal-alpha is real (black-square class = device blend=0
+				// REPLACE under a cache that says ON).
+				spriteSyncDeviceToCache();
 			}
 		}
 		// Per-site receipt: the batch's stage-0 identity + whether the force
@@ -1865,12 +1856,12 @@ PostFxFlush_701FE9_hook(int primType, void *verts, int nverts, void *indices, in
 		// names the producer; then throttled.
 		if(dbglog_once("postfx_flush_id_first") || dbglog_throttle("postfx_flush_id"))
 			dbglog("[postfx_flush_id] 0x701FE9 batch=%d s0Raster=%p s0DevTex=%p "
-			       "family=%d force=%d (family->shield / unknown blend0->white / unknown blend1->skip)",
+			       "family=%d force=%d (family->additive / non-family->sync-cache)",
 			       batch, (void*)id.ras, (void*)id.devTex,
 			       id.family ? 1 : 0, forced ? 1 : 0);
 		// [texflush] receipt: names the UNKNOWN producer's raster + counts so
-		// the next log identifies it. white = shielded black-quad (a), skip =
-		// font/HUD kept authored (fail open). family=0 = !id.family only.
+		// the next log identifies it. sync = device pinned to cached authored
+		// blend (no texture substitution). family=0 = !id.family only.
 		if(!id.family &&
 		   (dbglog_once("texflush_first") || dbglog_throttle("texflush")))
 			dbglog("[texflush] %s family=0 ras=%p nverts=%d nidx=%d",
@@ -1895,15 +1886,96 @@ PostFxFlush_701FE9_hook(int primType, void *verts, int nverts, void *indices, in
 	}__finally{
 		if(forced)
 			spriteFlushShieldClose(forcePath);
-		// White-path stage-0 handback (runs on the faulted path too, like the
-		// close above): the white bind lasted exactly this draw's raster, then
-		// the pre-bind raster/device texture go back so the leak class the
-		// 3L white bind would otherwise create never reaches the next draw.
-		if(stage0WhiteBound){
-			postfxRestoreStage0Tex(savedStage0Ras, savedStage0DevTex);
-			if(savedStage0DevTex)
-				savedStage0DevTex->Release();	// this path's own AddRef
-		}
+	}
+}
+
+// ---- Menu-melt fix (2026-12-07): font-lane s0 re-anchor ----------------
+// ROOT CAUSE (docs/plans/2026-11-01-sa-font-path.md 1.2): the game binds
+// the font atlas at 0x719B13, then flushes the SHARED sprite batch at
+// 0x719B26 (0x70CF20) BEFORE the glyph draw at 0x719B2B (0x7273D0). The
+// sprite flush binds the batch's own texture — on the pause menu that is
+// the screen-copy/panel sprite sampling CPostEffects::pRasterFrontBuffer
+// ("whatever was last on frame") — and NOTHING rebinds the atlas between
+// 0x719B26 and 0x719B2B. Every glyph quad then samples s0 = the stale
+// frame buffer: the melt (VINewood sign visible INSIDE the menu text).
+// The 2026-11-01 solid-rectangle bug is the same class (glow leaked on
+// device s0 while L1 said atlas).
+//
+// FIX: re-anchor s0 to the TRUE font atlas through all three layers at
+// glyph-flush entry (before orig() on BOTH the fast and slow paths).
+// Park-and-set on L1 forces a real transition (never a cache-hit no-op),
+// L2 hits the RwD3D9 driver cache, L3 pins the raw device — the same
+// park-and-set discipline as the other s0 repairs. Atlas identity comes from the
+// game's font style table (doc 1.5): style = *(int*)0xC71ACC, CSprite2d*
+// = *(void**)(0xC71AD0 + style*4), its [0] is the RwTexture*.
+// The game's LAST font-atlas rebind (CFont::RenderFontBuffer 0x719B13) goes
+// through the tiny CSprite2d bind helper 0x727B30. Capture the CSprite2d's
+// RwTexture THERE: it is the true glyph atlas for this flush. The style
+// global 0xC71ACC is garbage by the time the glyph flush hook reads it
+// (receipt: style=65536) — the glyph append loop clobbers it after the
+// 0x719853 style read, so a late style-table lookup cannot be trusted.
+static RwTexture *g_fontAtlasTex = NULL;
+static void (__fastcall *FontAtlasBind_727B30_orig)(void *sprite, void *edx);
+static void __fastcall
+FontAtlasBind_727B30_hook(void *sprite, void *edx)
+{
+	if(sprite){
+		RwTexture *t = *(RwTexture**)sprite;
+		if(t && (uintptr_t)t >= 0x10000u && ((uintptr_t)t & 3u) == 0)
+			g_fontAtlasTex = t;
+	}
+	if(FontAtlasBind_727B30_orig)
+		FontAtlasBind_727B30_orig(sprite, edx);
+}
+
+static void
+fontLaneReanchorS0(void)
+{
+	if(!d3d9device)
+		return;
+	// PRIMARY: the atlas captured at the game's own 0x719B13 bind.
+	RwTexture *tex = g_fontAtlasTex;
+	int style = *(int*)0xC71ACC;
+	// Secondary (only when the capture never fired): style table, bounds-
+	// checked. Never the L1 raster below.
+	if(!tex && style >= 0 && style < 8){
+		void *spr2d = *(void**)(0xC71AD0 + style*4);
+		if(spr2d && (uintptr_t)spr2d >= 0x10000u && ((uintptr_t)spr2d & 3u) == 0)
+			tex = *(RwTexture**)spr2d;
+	}
+	RwRaster *atlas = NULL;
+	if(tex && (uintptr_t)tex >= 0x10000u && ((uintptr_t)tex & 3u) == 0)
+		atlas = tex->raster;
+	// NO L1 fallback: at flush entry L1 holds whatever the 0x719B26 sprite
+	// flush left (the stale frame-buffer copy = the melt source), so
+	// "re-anchoring" to it pins the very leak this repairs.
+	if(!atlas)
+		return;
+	if(dbglog_once("font_s0_reanchor")){
+		void *entryL1 = NULL;
+		RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &entryL1);
+		dbglog("[font_s0] reanchor atlas=%p tex=%p style=%d entryL1=%p "
+		       "(sprite flush left s0 stale; glyphs now sample the font atlas)",
+		       (void*)atlas, (void*)tex, style, entryL1);
+	}
+	// L1 park-and-set: force a real transition so the cache cannot no-op.
+	RwRaster *whiteRas = (gpWhiteTexture && gpWhiteTexture->raster)
+		? gpWhiteTexture->raster : NULL;
+	RwRaster *parkRas = (atlas == whiteRas) ? (RwRaster*)NULL : whiteRas;
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)parkRas);
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)atlas);
+	// L2 driver cache.
+	if(tex)
+		RwD3D9SetTexture(tex, 0);
+	// L3 raw device pin (render_callbacks.cpp:514-528 idiom): the sprite
+	// flush's leak is a cache<->device split, so bypass the driver cache or
+	// a cache hit can skip the write that repairs it.
+	DWORD extOff = RwD3D9RasterExtOffset;
+	if(extOff > 0 && extOff < 0x100000){
+		IDirect3DTexture9 *cand =
+			*(IDirect3DTexture9**)((uint8*)atlas + extOff);
+		if(cand && (uintptr_t)cand >= 0x10000u && ((uintptr_t)cand & 3u) == 0)
+			d3d9device->SetTexture(0, cand);
 	}
 }
 
@@ -1951,6 +2023,20 @@ CloudRegionFlush_7273D0_hook(void)
 			CloudRegionFlush_7273D0_orig();
 		return;
 	}
+
+	if(PostFX_EffectsSuppressed()){
+		if(dbglog_throttle("font_menu_bypass"))
+			dbglog("[font_flush] menu frame -> vanilla glyph flush (no reanchor/pin)");
+		if(CloudRegionFlush_7273D0_orig)
+			CloudRegionFlush_7273D0_orig();
+		return;
+	}
+	// Menu-melt fix: the preceding 0x70CF20 sprite flush (0x719B26) left the
+	// batch's texture (pause-menu screen copy = pRasterFrontBuffer) bound at
+	// s0 AFTER the game's atlas bind (0x719B13) — re-anchor to the true font
+	// atlas through all three layers before the glyph draw. Covers both the
+	// fast path and the slow path below (orig() is called after this).
+	fontLaneReanchorS0();
 
 	// ---- PERF R5: entry==canonical fast path ---------------------------
 	// Read the three device-layer blend states ONCE. When the entry block
@@ -2011,62 +2097,22 @@ CloudRegionFlush_7273D0_hook(void)
 		return;
 	}
 
-	// ---- entry capture (all three layers) ----
-	// (device-layer values already read above for the fast-path probe)
 	DWORD eDrvBlend = eDevBlend, eDrvSrc = eDevSrc, eDrvDst = eDevDst;
 	(void)RwD3D9GetRenderState(D3DRS_ALPHABLENDENABLE, &eDrvBlend);
 	(void)RwD3D9GetRenderState(D3DRS_SRCBLEND,         &eDrvSrc);
 	(void)RwD3D9GetRenderState(D3DRS_DESTBLEND,        &eDrvDst);
-	void *eRwSrc = (void*)rwBLENDSRCALPHA, *eRwDst = (void*)rwBLENDINVSRCALPHA;
-	// N1 L1 vtxAlpha leak: the slow path pins L1 VERTEXALPHAENABLE TRUE
-	// (below) but the restore never handed it back — L1 stayed TRUE while
-	// L2/L3 were restored, the [PipeAlpha]/rs_mon DIVERGE split. Capture it
-	// alongside src/dst (pre-seeded canonical so a failed Get is sane).
-	void *eRwVtx = (void*)TRUE;
-	RwRenderStateGet(rwRENDERSTATESRCBLEND,  &eRwSrc);
-	RwRenderStateGet(rwRENDERSTATEDESTBLEND, &eRwDst);
-	RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, &eRwVtx);
-	if((void*)eRwSrc == (void*)0xFFFFFFFF) eRwSrc = (void*)rwBLENDSRCALPHA;
-	if((void*)eRwDst == (void*)0xFFFFFFFF) eRwDst = (void*)rwBLENDINVSRCALPHA;
-	if((void*)eRwVtx == (void*)0xFFFFFFFF) eRwVtx = (void*)TRUE;
-
-	// ---- pin canonical glyph blend: park-and-set so every L1 write is a
-	//      real transition (never a value-compare no-op), then L2+L3 ----
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-	RwRenderStateSet(rwRENDERSTATESRCBLEND,  (void*)rwBLENDONE);          // park
-	RwRenderStateSet(rwRENDERSTATESRCBLEND,  (void*)rwBLENDSRCALPHA);     // target
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);         // park
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);  // target
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-	RwD3D9SetRenderState(D3DRS_SRCBLEND,  D3DBLEND_SRCALPHA);
-	RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-	d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-	d3d9device->SetRenderState(D3DRS_SRCBLEND,  D3DBLEND_SRCALPHA);
-	d3d9device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+	StateTxn fontTxn;
+	stateTxnBegin(fontTxn, SP_FontHUD, "CloudRegionFlush_7273D0");
 
 	if(dbglog_once("font_flush_first"))
 		dbglog("[font_flush] first glyph batch=%d entryDev(blend=%lu src=%lu dst=%lu) "
-		       "entryDrv(blend=%lu src=%lu dst=%lu) -> pinned SRCALPHA/INVSRCALPHA",
+		       "entryDrv(blend=%lu src=%lu dst=%lu) -> FontHUD profile",
 		       batch, (unsigned long)eDevBlend, (unsigned long)eDevSrc, (unsigned long)eDevDst,
 		       (unsigned long)eDrvBlend, (unsigned long)eDrvSrc, (unsigned long)eDrvDst);
 
 	if(CloudRegionFlush_7273D0_orig)
 		CloudRegionFlush_7273D0_orig();
-
-	// ---- hand the entry block back verbatim, all three layers ----
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, eDrvBlend ? TRUE : FALSE);
-	RwD3D9SetRenderState(D3DRS_SRCBLEND,         eDrvSrc);
-	RwD3D9SetRenderState(D3DRS_DESTBLEND,        eDrvDst);
-	RwRenderStateSet(rwRENDERSTATESRCBLEND,  eRwSrc);
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, eRwDst);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, eRwVtx);
-	d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, eDevBlend ? TRUE : FALSE);
-	d3d9device->SetRenderState(D3DRS_SRCBLEND,         eDevSrc);
-	d3d9device->SetRenderState(D3DRS_DESTBLEND,        eDevDst);
-
-	// ZWRITE: replay the captured entry value — the glyph draw parked it OFF
-	// device-side and the blend restore above never covered it, so that leak
-	// used to survive the flush.
+	stateTxnEnd(fontTxn);
 	spriteRestoreZWrite(eDevZWrite, eDrvZWrite, eRwZWrite);
 
 	// N2 dead-depth repair: the glyph Im2D draw re-asserts ZTEST off + ZFUNC
@@ -2189,10 +2235,10 @@ CoronaWindow_Close(void)
 	// cannot drift out of the frame boundary either. Every state below is
 	// park-and-set (a guaranteed cache transition) then the canonical
 	// target, with raw L3 last to repair device drift the caches cannot see.
-	DWORD canonBlend = TRUE;
-	DWORD canonSrc = (DWORD)D3DBLEND_SRCALPHA;
-	DWORD canonDst = (DWORD)D3DBLEND_INVSRCALPHA;
-	DWORD canonOp  = (DWORD)D3DBLENDOP_ADD;
+	DWORD canonBlend = stateProfileValue(SP_Faded, SC_BlendEnable);
+	DWORD canonSrc = stateProfileValue(SP_Faded, SC_SrcBlend);
+	DWORD canonDst = stateProfileValue(SP_Faded, SC_DestBlend);
+	DWORD canonOp  = stateProfileValue(SP_Faded, SC_BlendOp);
 	DWORD preZw  = g_coronaPreZWrite ? (DWORD)TRUE : (DWORD)FALSE;
 	// ALPHABLENDENABLE: park FALSE -> canonical TRUE.
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
@@ -2391,8 +2437,8 @@ CCoronas__Render_blendprobe_hook(void)
 			// GREATEREQUAL@0 / a blanking colour mask / separate-alpha into
 			// the rest of the frame. BLENDOP has no rw render state, so it
 			// rides L2+L3; the additive blend FACTORS are not touched here.
-			RwD3D9SetRenderState(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
-			d3d9device->SetRenderState(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
+			RwD3D9SetRenderState(D3DRS_BLENDOP, stateProfileValue(SP_AdditiveGlow, SC_BlendOp));
+			d3d9device->SetRenderState(D3DRS_BLENDOP, stateProfileValue(SP_AdditiveGlow, SC_BlendOp));
 			if(broken){
 				// ---- PARK-AND-SET (pipeForceCullMode idiom,
 				// pipelinecommon.cpp:1114): for ALPHABLENDENABLE /
@@ -2407,48 +2453,39 @@ CCoronas__Render_blendprobe_hook(void)
 				// ONE/ONE matches the renderer's own additive sets; their
 				// cache-hit no-op is harmless because L3 is already ONE/ONE.
 				//
-				// ALPHABLENDENABLE: park FALSE -> TRUE
-				RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-				RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-				RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-				RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-				d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-				// SRCBLEND: park INVSRCALPHA -> ONE (vanilla additive)
-				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDINVSRCALPHA);
-				RwD3D9SetRenderState(D3DRS_SRCBLEND, (DWORD)D3DBLEND_INVSRCALPHA);
-				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-				RwD3D9SetRenderState(D3DRS_SRCBLEND, (DWORD)D3DBLEND_ONE);
-				d3d9device->SetRenderState(D3DRS_SRCBLEND, (DWORD)D3DBLEND_ONE);
-				// DESTBLEND: park ZERO -> ONE (additive)
-				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
-				RwD3D9SetRenderState(D3DRS_DESTBLEND, (DWORD)D3DBLEND_ZERO);
-				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
-				RwD3D9SetRenderState(D3DRS_DESTBLEND, (DWORD)D3DBLEND_ONE);
-				d3d9device->SetRenderState(D3DRS_DESTBLEND, (DWORD)D3DBLEND_ONE);
-				// ZWRITEENABLE: park TRUE -> FALSE
-				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
-				RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-				RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-				d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-				// ZTEST alongside the additive force (coronaZtest
-				// wiring) — same three layers, only on drift.
-				if(ztestDrift){
-					Transparency_SetZEnabled(ztTarget ? true : false);
-				}
+				// Apply the additive block here, not only in the per-draw
+				// shield: the field log still shows blend=0 at corona entry.
+				// Park-and-set through all three layers so a cache-hit skip
+				// cannot leave the device on REPLACE for this body. Values
+				// come from the AdditiveGlow profile.
+				DWORD addBlend = stateProfileValue(SP_AdditiveGlow, SC_BlendEnable);
+				DWORD addSrc   = stateProfileValue(SP_AdditiveGlow, SC_SrcBlend);
+				DWORD addDst   = stateProfileValue(SP_AdditiveGlow, SC_DestBlend);
+				DWORD addZw    = stateProfileValue(SP_AdditiveGlow, SC_ZWrite);
+				pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, addBlend ? FALSE : TRUE);
+				pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, addBlend);
+				pipeDeviceStateSet(D3DRS_SRCBLEND,
+					addSrc == (DWORD)D3DBLEND_INVSRCALPHA ? (DWORD)D3DBLEND_ZERO
+					                                     : (DWORD)D3DBLEND_INVSRCALPHA);
+				pipeDeviceStateSet(D3DRS_SRCBLEND, addSrc);
+				pipeDeviceStateSet(D3DRS_DESTBLEND,
+					addDst == (DWORD)D3DBLEND_ZERO ? (DWORD)D3DBLEND_ONE
+					                               : (DWORD)D3DBLEND_ZERO);
+				pipeDeviceStateSet(D3DRS_DESTBLEND, addDst);
+				pipeDeviceStateSet(D3DRS_ZWRITEENABLE, addZw ? FALSE : TRUE);
+				pipeDeviceStateSet(D3DRS_ZWRITEENABLE, addZw);
+				stateContractReceipt("corona_force", "CCoronas__Render",
+					SP_AdditiveGlow, NULL, 4);
 				// First-hit one-shot (unthrottled) + the 2s bucket line, so
 				// the run's first [CoronaShield] force can never be starved.
 				if(dbglog_once("corona_shield_first") || dbglog_throttle("corona_shield"))
-					dbglog("[CoronaShield] forced additive ONE/ONE, was src=%d dst=%d blend=%d op=%d zw=%d atest=%d ztest=%d->%d",
+					dbglog("[CoronaShield] additive drift (forced), was src=%d dst=%d blend=%d op=%d zw=%d atest=%d ztest=%d->%d",
 					       (int)srcB, (int)dstB, (int)blendEn, (int)bop,
 					       (int)zw, (int)atest, (int)ztest, ztTarget);
 			}else if(ztestDrift){
-				// Blend healthy but ZTEST drifted — standalone
-				// repair (same three layers), so the always-on-top
-				// symptom cannot hide behind a correct blend state.
-				Transparency_SetZEnabled(ztTarget ? true : false);
+				// LOG-ONLY ASSERT (desync-family refactor): report only.
 				if(dbglog_throttle("corona_ztest"))
-					dbglog("[CoronaZ] forced ztest=%d, was=%d (coronaZtest=%d)",
+					dbglog("[CoronaZ] ztest drift (log-only assert) target=%d was=%d (coronaZtest=%d)",
 					       ztTarget, (int)ztest,
 					       config ? config->coronaZtest : -99);
 			}
@@ -2773,6 +2810,22 @@ rwFixes_installHooks(void)
 			if(okCR)
 				InterceptCall(&CloudRegionFlush_7273D0_orig,
 					CloudRegionFlush_7273D0_hook, 0x719B2B);
+			// (c) 0x719B13 — the game's LAST atlas rebind (style winner)
+			//     right before the shared sprite flush. Capture the atlas
+			//     identity here: the style global 0xC71ACC is garbage by
+			//     the time the glyph flush hook runs (receipt style=65536).
+			//     Same byte discipline: expect E8 -> 0x727B30.
+			BYTE opAB = *(BYTE*)0x719B13;
+			DWORD tAB = 0;
+			if(opAB == 0xE8) tAB = *(DWORD*)(0x719B14) + 0x719B13 + 5;
+			bool okAB = (opAB == 0xE8 && tAB == 0x727B30);
+			dbglog("[font_atlas_install] 0x719B13 op=%02X orig=%08X%s "
+			       "(expect op=E8 orig=727B30; MISMATCH = atlas capture "
+			       "SKIPPED, reanchor falls back to style table)",
+			       (unsigned)opAB, (unsigned)tAB, okAB ? "OK" : "MISMATCH");
+			if(okAB)
+				InterceptCall(&FontAtlasBind_727B30_orig,
+					FontAtlasBind_727B30_hook, 0x719B13);
 		}
 		// CFont::RenderFontBuffer (0x719840) EXIT depth-contract enforce:
 		// wrap the game's THREE call sites — 0x57BF70 (HUD/menu caller),
@@ -2803,6 +2856,38 @@ rwFixes_installHooks(void)
 				if(okFB)
 					InterceptCall(&CFont_RenderFontBuffer_orig,
 						CFont_RenderFontBuffer_hook, site);
+			}
+		}
+
+		// Radar draw-point blend contract: CRadar bypasses the shared
+		// flush hooks, so pin the blend pair it authors at each raw draw.
+		// Byte-verified call sites (exe 1.0 US): 0x585FF0 map section,
+		// 0x727B60 CSprite2d draw of the disc/ring. MISMATCH skips only
+		// that site.
+		{
+			static const DWORD s_radarSectionSites[] = { 0x586F3C, 0x587BD9, 0x588188 };
+			for(size_t i = 0; i < sizeof(s_radarSectionSites)/sizeof(s_radarSectionSites[0]); i++){
+				const DWORD site = s_radarSectionSites[i];
+				BYTE op = *(BYTE*)site;
+				DWORD tgt = 0;
+				if(op == 0xE8) tgt = *(DWORD*)(site + 1) + site + 5;
+				const bool ok = (op == 0xE8 && tgt == 0x585FF0);
+				dbglog("[radar_install] 0x%08X op=%02X orig=%08X%s (expect op=E8 orig=585FF0)",
+				       (unsigned)site, (unsigned)op, (unsigned)tgt, ok ? " OK" : " MISMATCH");
+				if(ok)
+					InterceptCall(&RadarSectionDraw_orig, RadarSectionDraw_hook, site);
+			}
+			static const DWORD s_radarSpriteSites[] = { 0x588284, 0x5882DB };
+			for(size_t i = 0; i < sizeof(s_radarSpriteSites)/sizeof(s_radarSpriteSites[0]); i++){
+				const DWORD site = s_radarSpriteSites[i];
+				BYTE op = *(BYTE*)site;
+				DWORD tgt = 0;
+				if(op == 0xE8) tgt = *(DWORD*)(site + 1) + site + 5;
+				const bool ok = (op == 0xE8 && tgt == 0x727B60);
+				dbglog("[radar_install] 0x%08X op=%02X orig=%08X%s (expect op=E8 orig=727B60)",
+				       (unsigned)site, (unsigned)op, (unsigned)tgt, ok ? " OK" : " MISMATCH");
+				if(ok)
+					InterceptCall(&RadarSpriteDraw_orig, RadarSpriteDraw_hook, site);
 			}
 		}
 		// [PtLightGlow] one-shot shield-lever receipt (03:01-run black squares):

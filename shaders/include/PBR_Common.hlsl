@@ -14,7 +14,7 @@
 // ---- Fresnel (Schlick) ----
 float3 F_Schlick(float cosTheta, float3 F0)
 {
-    float fresnel = pow(1.0 - cosTheta, 5.0);
+    float fresnel = pow(saturate(1.0 - cosTheta), 5.0);
     return F0 + (1.0 - F0) * fresnel;
 }
 

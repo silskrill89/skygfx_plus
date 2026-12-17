@@ -7,6 +7,7 @@
 //     (0x53E0BE call site + 0x708300 / 0x70A960 / 0x706AB0 entry shields).
 // Called once from main.cpp DllMain at the original install position.
 #include "skygfx.h"
+#include "statecontract.h"
 #include <injector\hooking.hpp>
 #include <string.h>
 
@@ -246,30 +247,31 @@ shadowContractForce(void)
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
 
 	// L2 RW driver cache.
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-	RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-	RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-	RwD3D9SetRenderState(D3DRS_ZENABLE, TRUE);
-	RwD3D9SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
-	RwD3D9SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL);
-	RwD3D9SetRenderState(D3DRS_ALPHAREF, 0);
-	RwD3D9SetRenderState(D3DRS_FOGENABLE, FALSE);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_ShadowDecal, SC_BlendEnable));
+	RwD3D9SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_ShadowDecal, SC_SrcBlend));
+	RwD3D9SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_ShadowDecal, SC_DestBlend));
+	RwD3D9SetRenderState(D3DRS_ZENABLE, stateProfileValue(SP_ShadowDecal, SC_ZEnable));
+	RwD3D9SetRenderState(D3DRS_ZFUNC, stateProfileValue(SP_ShadowDecal, SC_ZFunc));
+	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, stateProfileValue(SP_ShadowDecal, SC_ZWrite));
+	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, stateProfileValue(SP_ShadowDecal, SC_AlphaTestEnable));
+	RwD3D9SetRenderState(D3DRS_ALPHAFUNC, stateProfileValue(SP_ShadowDecal, SC_AlphaFunc));
+	RwD3D9SetRenderState(D3DRS_ALPHAREF, stateProfileValue(SP_ShadowDecal, SC_AlphaRef));
+	RwD3D9SetRenderState(D3DRS_FOGENABLE, stateProfileValue(SP_ShadowDecal, SC_FogEnable));
 
 	// L3 raw device (repairs drift the caches cannot see).
 	if(d3d9device){
-		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-		d3d9device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-		d3d9device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-		d3d9device->SetRenderState(D3DRS_ZENABLE, TRUE);
-		d3d9device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-		d3d9device->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
-		d3d9device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL);
-		d3d9device->SetRenderState(D3DRS_ALPHAREF, 0);
-		d3d9device->SetRenderState(D3DRS_FOGENABLE, FALSE);
+		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_ShadowDecal, SC_BlendEnable));
+		d3d9device->SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_ShadowDecal, SC_SrcBlend));
+		d3d9device->SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_ShadowDecal, SC_DestBlend));
+		d3d9device->SetRenderState(D3DRS_ZENABLE, stateProfileValue(SP_ShadowDecal, SC_ZEnable));
+		d3d9device->SetRenderState(D3DRS_ZFUNC, stateProfileValue(SP_ShadowDecal, SC_ZFunc));
+		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, stateProfileValue(SP_ShadowDecal, SC_ZWrite));
+		d3d9device->SetRenderState(D3DRS_ALPHATESTENABLE, stateProfileValue(SP_ShadowDecal, SC_AlphaTestEnable));
+		d3d9device->SetRenderState(D3DRS_ALPHAFUNC, stateProfileValue(SP_ShadowDecal, SC_AlphaFunc));
+		d3d9device->SetRenderState(D3DRS_ALPHAREF, stateProfileValue(SP_ShadowDecal, SC_AlphaRef));
+		d3d9device->SetRenderState(D3DRS_FOGENABLE, stateProfileValue(SP_ShadowDecal, SC_FogEnable));
 	}
+	stateContractReceipt("shadow_force", "shadowContractForce", SP_ShadowDecal, NULL, 10);
 }
 
 // Returns the number of drifted states corrected at L2/L3 (0 = verbatim restore).

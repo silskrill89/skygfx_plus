@@ -152,3 +152,9 @@
 // m0336 GPU particle lane (particles_gpu.cpp + WakeParticlePS.hlsl).
 // ps_3_0 sprite PS for the quad-batch particle path (boat wake first slice).
 #define IDR_WAKEPARTICLEPS          286
+
+// Restored legacy env car + NEO shaders
+#define IDR_ENVCARVS                287
+#define IDR_ENVCARPS                288
+#define IDR_NEOVEHICLEONEVS         289
+#define IDR_NEOVEHICLETWOVS         290

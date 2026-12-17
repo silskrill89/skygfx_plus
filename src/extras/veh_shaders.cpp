@@ -263,6 +263,9 @@ int VehShaders_GetSurfaceType(const char *texName){
         return SURFACE_CAR_HEADLIGHT;
     if(strstri(texName, "taillight") || strstri(texName, "light_rear"))
         return SURFACE_CAR_TAILLIGHT;
+    if(strstri(texName, "vehiclelights") || strstri(texName, "vehiclelightson") ||
+       strstri(texName, "lightson"))
+        return SURFACE_CAR_HEADLIGHT;
     if(strstri(texName, "carbon"))
         return SURFACE_CAR_CARBON;
     if(strstri(texName, "leather"))

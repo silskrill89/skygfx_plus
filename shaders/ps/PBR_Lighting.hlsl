@@ -40,8 +40,8 @@ static const float PI = 3.14159265;
 float BurleyDiffuse(float NdotL, float NdotV, float VdotH, float roughness)
 {
     float fd90 = 0.5 + 2.0 * VdotH * VdotH * roughness;
-    float scatterL = lerp(1.0, fd90, pow(1.0 - NdotL, 5.0));
-    float scatterV = lerp(1.0, fd90, pow(1.0 - NdotV, 5.0));
+    float scatterL = lerp(1.0, fd90, pow(saturate(1.0 - NdotL), 5.0));
+    float scatterV = lerp(1.0, fd90, pow(saturate(1.0 - NdotV), 5.0));
     return scatterL * scatterV * lerp(1.0, 1.0/1.51, roughness);
 }
 
@@ -57,6 +57,7 @@ float D_GGX(float NdotH, float roughness)
     float a = roughness * roughness;
     float a2 = a * a;
     float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    d = max(d, 1e-7);
     return a2 / (PI * d * d);
 }
 
@@ -73,7 +74,7 @@ float V_SmithCorrelated(float NdotV, float NdotL, float roughness)
 // Schlick Fresnel
 float3 F_Schlick(float cosTheta, float3 F0)
 {
-    float f = pow(1.0 - cosTheta, 5.0);
+    float f = pow(saturate(1.0 - cosTheta), 5.0);
     return F0 + (1.0 - F0) * f;
 }
 
@@ -92,7 +93,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR0
     float linearDepth = LinearizeDepth(depth, clipPlanes.x, clipPlanes.y);
 
     // Vectors
-    float3 N = normalize(normal);
+    float3 N = length(normal) > 1e-6 ? normalize(normal) : float3(0, 1, 0);
     float3 V = normalize(cameraPos.xyz - float3(uv * screenParams.xy, linearDepth));
     float3 L = normalize(-sunDirection.xyz);
 

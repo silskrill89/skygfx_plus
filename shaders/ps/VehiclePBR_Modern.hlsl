@@ -134,8 +134,8 @@ float LF(float bit){
 float BurleyDiffuse(float NdotL, float NdotV, float VdotH, float roughness){
     NdotV = max(NdotV, 0.1);  // Prevent overly dark edges (CryEngine convention)
     float fd90 = 0.5 + 2.0 * VdotH * VdotH * roughness;
-    float scatterL = lerp(1.0, fd90, pow(1.0 - NdotL, 5.0));
-    float scatterV = lerp(1.0, fd90, pow(1.0 - NdotV, 5.0));
+    float scatterL = lerp(1.0, fd90, pow(saturate(1.0 - NdotL), 5.0));
+    float scatterV = lerp(1.0, fd90, pow(saturate(1.0 - NdotV), 5.0));
     return scatterL * scatterV * lerp(1.0, 1.0/1.51, roughness) * NdotL;
 }
 
@@ -560,7 +560,7 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     float NdotV = max(dot(N, V), 0.0);
 
     // F0: dielectric reflectance, optionally tinted by paint color
-    float3 F0 = lerp(float3(specularF0, specularF0, specularF0), paintTint * specularF0, specTint);
+    float3 F0 = lerp(float3(specularF0, specularF0, specularF0), paintTint * specularF0, saturate(specTint));
 
     // Energy conservation for specular ONLY — diffuseScale is NOT applied to
     // baseColor because IN.color.rgb already has game lighting baked in.
@@ -575,26 +575,19 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // at grazing angles (normal-mapped NdotV -> 0), zeroing every Forward+
     // point-light diffuse term indoors as the camera angle changed (black).
     // EnergyConservation(F0) = saturate(1 - luminance(F0)) is view-independent.
-    float3 F_atNdotV = F_Schlick(NdotV, F0);
     float3 kDv = EnergyConservation(F0);
 
-    // ---- Daylight sky-lift (vehicle diffuse only) ----
-    // The timecycle ambient reaching car materials is near-zero (live log:
-    // raw=(0,0,0), final=0.034), so non-sunlit faces were lit almost entirely by
-    // the baked prelight. Sample the dynamic-sky capture by elevation and apply a
-    // small MULTIPLICATIVE lift: it scales the existing paint colour, so it can
-    // never grey/wash the paint (the additive version pushed saturated colours
-    // into the tonemap's desaturating top end) and never lifts true blacks.
-    // Self-extinguishes at night, stronger on sky-facing surfaces.
-    // PENDING in-game A/B (reverted after black-screen regression) — leave skyFill as-is.
-    float3 skyFill = tex2D(iblTex, float2(0.5, saturate(N.y * 0.5 + 0.5))).rgb;
-    float skyFillLuma = dot(skyFill, float3(0.299, 0.587, 0.114));
-    baseColor *= 1.0 + skyFillLuma * 0.22 * LF(4) * saturate(N.y * 0.5 + 0.5);
+	// BUILDING-PBR DIFFUSE INHERITANCE (2026-12-10): use the same gated
+	// sky-hemisphere tint as main_building instead of the vehicle-only
+	// 22% skyFill lift. Cars and terrain now share the same sky shade;
+	// c20.x is 0 indoors, so interiors cannot inherit stale outdoor sky.
+	float3 ibl = SkyHemisphereTint(N);
+	float3 iblRaw = tex2D(iblTex, float2(0.5, saturate(N.y * 0.5 + 0.5))).rgb;
+	float iblLum = dot(iblRaw, float3(0.2126, 0.7152, 0.0722));
+	float iblGate = (iblLum > 0.0) ? saturate(iblLum * 6.0) : 0.0;
+	ibl = lerp(float3(1.0, 1.0, 1.0), ibl, iblGate);
+	baseColor *= ibl;
 
-    // ---- Diffuse: VS vertex color already has full game lighting ----
-    // Ambient + 7 directional lights baked into IN.color.rgb by the VS.
-    // PBR specular and env reflection layer ON TOP of game-lit base.
-    // Matches building pipe approach (main_building line 366).
     float3 layer1 = baseColor * LF(0);
 
     // Sun direction for specular (from PS c12, same as buildings)
@@ -643,10 +636,15 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // of the geometrically-arbitrary patches the sphere-map formula produced.
     float3 R_view = float3(dot(R_world, viewRight), dot(R_world, viewUp), dot(R_world, viewFwd));
     float rz = max(R_view.z, 0.05);
+    float envTanX = (iblParams.z > 0.01) ? iblParams.z : 0.65;
+    float envTanY = (iblParams.w > 0.01) ? iblParams.w : 0.45;
     float2 envReflUV = saturate(float2(
-        0.5 + 0.5 * clamp(R_view.x / (rz * max(iblParams.z, 1e-7)), -1.2, 1.2),
-        0.5 - 0.5 * clamp(R_view.y / (rz * max(iblParams.w, 1e-7)), -1.2, 1.2)));
-    float3 envRefl = tex2D(envMapTex, envReflUV).rgb;
+        0.5 + 0.5 * clamp(R_view.x / (rz * envTanX), -1.2, 1.2),
+        0.5 - 0.5 * clamp(R_view.y / (rz * envTanY), -1.2, 1.2)));
+    float3 envPersp = tex2D(envMapTex, envReflUV).rgb;
+    float2 envSphereUV = saturate(0.5 + 0.5 * float2(R_view.x, -R_view.y));
+    float3 envSphere = tex2D(envMapTex, envSphereUV).rgb;
+    float3 envRefl = (dot(envPersp, envPersp) > 1e-6) ? lerp(envSphere, envPersp, 0.5) : envSphere;
     float3 iblSample = tex2D(iblTex, envReflUV).rgb;
     // Content of the reflection TEXTURE, decided BEFORE the mask so a
     // masked-to-black region reads as "the mask says no reflection here" and
@@ -678,13 +676,12 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // config->vehEnvFallback: off skips the chain AND pins envUsable = 1,
     // i.e. the exact legacy behaviour.
     float3 envSrc = envRefl;
-    if(iblAmbient.y > 0.5 && rawEnvHasContent < 0.5){
+    if(rawEnvHasContent < 0.5){
         envSrc = iblSample;
         if(dot(envSrc, envSrc) <= 1e-6) envSrc = skyParams.rgb;
+        if(dot(envSrc, envSrc) <= 1e-6) envSrc = float3(0.35, 0.42, 0.55);
     }
-    float envUsable = 1.0;
-    if(iblAmbient.y > 0.5)
-        envUsable = (dot(envSrc, envSrc) > 1e-6) ? 1.0 : 0.0;
+    float envUsable = (dot(envSrc, envSrc) > 1e-6) ? 1.0 : 0.0;
     // Blend env with subtle IBL tint for depth
     float3 iblBlend = lerp(envSrc, envSrc + iblSample * 0.08 * LF(4), 0.4);
     // Sky contribution: upward-facing surfaces reflect sky color from the top of the sphere map
@@ -776,7 +773,7 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // sunGlow > 0 guard as well as NdotL: under cover sunGlow is exactly 0 and
     // this branch must add nothing (an Inf/NaN inside a x0 term would not).
     if(NdotL_sun > 0.0 && sunGlow > 0.0){
-        float3 H = normalize(V + L);
+        float3 H = length(V + L) > 1e-6 ? normalize(V + L) : float3(0, 0, 1);
         float NdotH = max(dot(N, H), 0.0);
         float LdotH = max(dot(L, H), 0.0);
         float D = D_GGX(NdotH, 1.0 - glossiness);
@@ -791,7 +788,7 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     }
     for(int i = 0; i < 6; i++){
         float3 Ll = -lightDir[i];
-        float3 H = normalize(V + Ll);
+        float3 H = length(V + Ll) > 1e-6 ? normalize(V + Ll) : float3(0, 0, 1);
         float NdotL = max(dot(N, Ll), 0.0);
         float NdotH = max(dot(N, H), 0.0);
         float LdotH = max(dot(Ll, H), 0.0);
@@ -918,7 +915,7 @@ float4 main_mobileVehicle(PS_INPUT_MOBILE IN, float4 vpos : VPOS) : COLOR
     float2 ReflPos = (length(IN.texcoord1.xy) > 1e-6 ? normalize(IN.texcoord1.xy) : float2(0, 0)) * (IN.texcoord1.z * 0.5 + 0.5);
     ReflPos = ReflPos * float2(0.5, -0.5) + float2(0.5, 0.5);
     float4 ReflCol = tex2D(envMapTex, ReflPos);
-    col.rgb = lerp(col.rgb, ReflCol.rgb, fxParams.y);
+    col.rgb = lerp(col.rgb, ReflCol.rgb, saturate(fxParams.y));
     col.a += ReflCol.b * 0.125;
 
     col.rgb += IN.spec;
@@ -1053,7 +1050,9 @@ float4 main_building(PS_INPUT_BUILDING IN, float4 vpos : VPOS) : COLOR
     // Normals
     float3 N = length(IN.WorldNormal) > 1e-6 ? IN.WorldNormal / length(IN.WorldNormal) : float3(0, 1, 0);
     float3 V = length(IN.ViewDir) > 1e-6 ? IN.ViewDir / length(IN.ViewDir) : float3(0, 0, 1);
-    float3 L = length(IN.SunDir) > 1e-6 ? IN.SunDir / length(IN.SunDir) : float3(0, 0, -1);
+    // Use PS c12 (directDir) - world-space sun direction.
+    // IN.SunDir from VS is LOCAL-space (wrong for rotated vehicles).
+    float3 L = length(directDir) > 1e-6 ? -normalize(directDir) : float3(0, 0, -1);
 
     // Blend with screen-space normal (if available) — mirrors vehicle main().
     // ambientColor.w > 0.5 means the half-res normal buffer is bound and valid
@@ -1109,7 +1108,7 @@ float4 main_building(PS_INPUT_BUILDING IN, float4 vpos : VPOS) : COLOR
     float NdotL = max(dot(N, L), 0.0);
 
     // F0: dielectric reflectance, optionally tinted by specular tint
-    float3 F0 = lerp(float3(reflectance, reflectance, reflectance), baseColor * reflectance, specularTint.r);
+    float3 F0 = lerp(float3(reflectance, reflectance, reflectance), baseColor * reflectance, saturate(specularTint.r));
 
     // Fresnel
     float3 F_atNdotV = F_Schlick(NdotV, F0);
@@ -1305,7 +1304,9 @@ float4 main_rubber(PS_INPUT IN, float4 vpos : VPOS) : COLOR
 {
     float3 N = length(IN.WorldNormal) > 1e-6 ? IN.WorldNormal / length(IN.WorldNormal) : float3(0, 1, 0);
     float3 V = length(IN.ViewDir) > 1e-6 ? IN.ViewDir / length(IN.ViewDir) : float3(0, 0, 1);
-    float3 L = length(IN.SunDir) > 1e-6 ? IN.SunDir / length(IN.SunDir) : float3(0, 0, -1);
+    // Use PS c12 (directDir) - world-space sun direction.
+    // IN.SunDir from VS is LOCAL-space (wrong for rotated vehicles).
+    float3 L = length(directDir) > 1e-6 ? -normalize(directDir) : float3(0, 0, -1);
 
     float4 diff = tex2D(diffuseTex, IN.texcoord0);
     float3 baseColor = diff.rgb * matCol.rgb;

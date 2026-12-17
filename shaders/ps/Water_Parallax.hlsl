@@ -371,6 +371,14 @@ float3 WaterBodyLight(float3 waterCol, float NdotL)
                + dayF * (0.74 + 0.16 * NdotL)            // daylight restore
                + (1.0 - dayF) * skyL * 3.0               // night: sky share
                + timeLight1.xyz * (dayF * NdotL * 0.10); // directional tint
+    // 2026-12-05: the authored timecycle water colour reads turquoise and does
+    // not match the rendered sky. Re-hue the body from the sky tint while
+    // keeping the water's own luminance (the shallow/deep ramp), so the sea
+    // reads as the sky colour and the rest follows from it.
+    float wLum = dot(waterCol, float3(0.2126, 0.7152, 0.0722));
+    float3 skyHue = skyBotColor.rgb * 0.55 + skyTopColor.rgb * 0.45;
+    float skyLum = max(dot(skyHue, float3(0.2126, 0.7152, 0.0722)), 1e-3);
+    waterCol = lerp(waterCol, skyHue * (wLum / skyLum), 0.75);
     return waterCol * lit;
 }
 

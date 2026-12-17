@@ -17,6 +17,10 @@
 extern IDirect3DTexture9 *g_intzTex;
 extern IDirect3DSurface9 *g_intzSurf;
 
+// MSAA path: resolve the live multisampled depth-stencil surface into an
+// INTZ texture (returns g_intzTex on success, NULL when unsupported).
+IDirect3DTexture9 *DepthHook_ResolveMsaaDepth(void);
+
 // Install the vtable hooks on d3d9device. Safe to call multiple times.
 // The Reset hook always installs (device lifecycle); the depth hooks install
 // only when config->depthHookEnable is set.

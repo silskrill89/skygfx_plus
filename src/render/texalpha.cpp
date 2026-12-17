@@ -1453,6 +1453,21 @@ int TexAlpha_Classify(const RwTexture *tex)
 		// render solid; true material alpha (matTranslucent) still blends.
 		return TAC_OPAQUE;
 	}
+	// 2026-12-05: powerline/cable/fence meshes are wide alpha-masked quads.
+	// The histogram rule does not catch every wire/fence texture, and a miss
+	// there renders the whole quad opaque black. Classify by name.
+	if(tex->name[0]){
+		const char *n = tex->name;
+		if(strstr(n, "lasunion") || strstr(n, "fire_esc_fence") ||
+		   strstr(n, "wire") || strstr(n, "cable"))
+			return TAC_CUTOUT;
+		// 2026-12-05: ground decals / stored shadows are soft-edged alpha
+		// blobs. Classifying them CUTOUT/OPAQUE turns the whole quad into a
+		// hard black patch (Grove Street parking lot); FADED keeps the
+		// texture's alpha blend.
+		if(strstr(n, "skid") || strstr(n, "shadow") || strstr(n, "decal"))
+			return TAC_FADED;
+	}
 	if(!tex->raster){
 		// Texture exists but its raster is not resolvable yet (streaming):
 		// keep the retryable UNKNOWN path with its reason counters.
@@ -1615,6 +1630,35 @@ int TexAlpha_Classify(const RwTexture *tex)
 	TacLogSummary();
 
 	return cls;
+}
+
+DrawAlphaPolicy ResolveDrawAlphaPolicy(const RwTexture *tex, bool classifyEnabled, unsigned char materialAlpha, bool vertexAlphaIsAlpha)
+{
+	DrawAlphaPolicy p;
+	const bool matPaintMarker = (materialAlpha == 16);
+	p.matTranslucent = (materialAlpha != 255 && !matPaintMarker);
+	p.tac = classifyEnabled ? (TexAlphaClass)TexAlpha_Classify(tex) : TAC_UNKNOWN;
+	switch(p.tac){
+	case TAC_OPAQUE:
+		p.blendOn = 0; p.shaderAlpha = 1.0f; break;
+	case TAC_CUTOUT:
+		p.blendOn = 0; p.shaderAlpha = 0.0f; break;
+	case TAC_FADED:
+		p.blendOn = 1; p.shaderAlpha = 0.0f; break;
+	case TAC_UNKNOWN:
+	default:
+		p.blendOn = p.matTranslucent ? 1 : 0;
+		p.shaderAlpha = matPaintMarker ? 1.0f : 0.0f; break;
+	}
+	if(p.matTranslucent){
+		p.blendOn = 1;
+		p.shaderAlpha = 0.0f;
+	}
+	if(p.tac == TAC_OPAQUE || p.tac == TAC_CUTOUT)
+		p.blendOn = p.matTranslucent ? 1 : 0;
+	if(!vertexAlphaIsAlpha)
+		p.blendOn = p.matTranslucent ? 1 : 0;
+	return p;
 }
 
 void TexAlpha_ResetCache(void)

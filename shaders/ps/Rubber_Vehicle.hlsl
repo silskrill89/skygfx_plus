@@ -46,7 +46,9 @@ float4 main(PS_INPUT IN) : COLOR
 {
     float3 N = length(IN.WorldNormal) > 1e-6 ? IN.WorldNormal / length(IN.WorldNormal) : float3(0, 1, 0);
     float3 V = length(IN.ViewDir) > 1e-6 ? IN.ViewDir / length(IN.ViewDir) : float3(0, 0, 1);
-    float3 L = length(IN.SunDir) > 1e-6 ? IN.SunDir / length(IN.SunDir) : float3(0, 0, -1);
+    // Use PS c12 (directDir) - world-space sun direction.
+    // IN.SunDir from VS is LOCAL-space (wrong for rotated vehicles).
+    float3 L = length(directDir) > 1e-6 ? -normalize(directDir) : float3(0, 0, -1);
 
     float4 diff = tex2D(diffuseTex, IN.texcoord0);
     float3 baseColor = diff.rgb * IN.color.rgb * matCol.rgb;

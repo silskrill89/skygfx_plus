@@ -1,5 +1,6 @@
 // postfx_colourfilter.cpp - colour-filter chain, IV grade, colour cycle (m0060 split).
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "postfx_gates.h"
@@ -407,10 +408,14 @@ CPostEffects::ColourFilter_Modern(RwRGBA rgba1, RwRGBA rgba2)
 
 		// --- Exposure: reciprocal of scene brightness + timecycle dampening ---
 		// sceneLuma is now normalized 0-1 from timecycle ambient+directional
-		// Night (sceneLuma≈0.05): exposure≈1.3 (brighter, lifts shadows)
-		// Midday (sceneLuma≈0.35): exposure≈0.7 (darker, prevents blowout)
-		float sceneExposure = 1.0f / max(0.50f + sceneLuma * 2.5f, 1e-7f);
-		sceneExposure = max(0.50f, min(1.50f, sceneExposure));
+		// Night (sceneLuma~0.05): exposure~1.5 (brighter, lifts shadows)
+		// Midday (sceneLuma~0.35): exposure~0.89 (was 0.73 — too dark outdoors)
+		// [2026-12-07] Reduced sceneLuma multiplier 2.5 -> 1.8 and raised
+		// clamp floor 0.50 -> 0.65 so daytime scenes aren't crushed. The old
+		// formula drove midday exposure to 0.73 which, combined with a low
+		// timecycle ambient (0.147), made outdoor scenes nearly night-dark.
+		float sceneExposure = 1.0f / max(0.50f + sceneLuma * 1.8f, 1e-7f);
+		sceneExposure = max(0.65f, min(1.50f, sceneExposure));
 		// Carcols env mult nudges ±5%
 		float carcolsAdapt = 0.95f + envMult * 0.05f;
 		// Bright sun → slightly less exposure (prevent highlight blowout)
@@ -1091,8 +1096,8 @@ CPostEffects::InfraredVision_PS2(RwRGBA c1, RwRGBA c2)
 	float voff[4] = { -rv, -rv, rv, rv };
 
 	// PS2 draws the filter triangle triangle...we draw the quad
-	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)stateProfileValue(SP_AdditiveGlow, SC_SrcBlend));
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)stateProfileValue(SP_AdditiveGlow, SC_DestBlend));
 	for(int i = 0; i < 4; i++){
 		DrawQuadSetUVs(ms_imf.tri_umin + uoff[i], ms_imf.tri_vmin + voff[i],
 		               ms_imf.tri_umax + uoff[i], ms_imf.tri_vmin + voff[i],
@@ -1128,8 +1133,8 @@ CPostEffects::NightVision_PS2(RwRGBA color)
 			CPostEffects::m_fNightVisionSwitchOnFXCount = 0.0f;
 		CPostEffects::ImmediateModeRenderStatesStore();
 		CPostEffects::ImmediateModeRenderStatesSet();
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)stateProfileValue(SP_AdditiveGlow, SC_SrcBlend));
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)stateProfileValue(SP_AdditiveGlow, SC_DestBlend));
 		// test-11 white-blowout lane: bound the ONE/ONE additive loop. n is a
 		// raw game float (0xC40300) cast to int — a corrupted/stuck-large value
 		// would stack n full-screen additive quads (each +8/255 ~= +0.031 per
@@ -1736,18 +1741,9 @@ DrawIVGrade(void)
 	RwRenderStateGet(rwRENDERSTATETEXTUREADDRESS, &prevAddr); // the Im2D bracket
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "ColourFilter");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	// Audit F6: the ±4 px bloom taps at the frame border must not wrap, and the
-	// pass must not inherit an additive blend from a preceding pass. Blend is
-	// restored by ImmediateModeRenderStatesReStore(); TEXTUREADDRESS by hand.
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)s_ivGradeRas);
 
 	// c0: {exposure, desaturation, gamma, 0} — live from the debug-menu sliders.

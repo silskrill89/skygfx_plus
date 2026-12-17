@@ -1,5 +1,6 @@
 // postfx_luminance.cpp - luminance measure/adapt targets + auto exposure (m0060 split).
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "profiler.h"
@@ -22,6 +23,10 @@ static IDirect3DSurface9 *g_lumaAdaptSurfA = NULL;
 static IDirect3DTexture9 *g_lumaAdaptTexB = NULL;
 static IDirect3DSurface9 *g_lumaAdaptSurfB = NULL;
 static int g_lumaAdaptFlip = 0;   // 0 = current A (prev B), 1 = current B (prev A)
+// Last adapt texture handed to the tonemap; frame-skip reuses it. MUST be
+// cleared whenever the adapt targets are released or a skip frame returns a
+// dangling texture (device reset / shutdown).
+static IDirect3DTexture9 *s_lastLumaTex = NULL;
 
 // White-blowout audit (build 10): clear a raw RT surface to mid-grey luminance
 // (~0.18 linear) with the full RT/DS/viewport save-restore dance. Used for the
@@ -321,13 +326,8 @@ static void RenderLumaPass(IDirect3DSurface9 *dst, int w, int h,
 	// poison the adaptation (huge measured -> guard reset -> wrong key).
 	// Restored by ImmediateModeRenderStatesReStore below (same bracket
 	// contract DrawIVGrade relies on).
-	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
+	stateProfileApply(SP_FullscreenPass, "Luminance");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 	overrideIm2dPixelShader = ps;
 	if(dbglog_throttle("pf_lumapass"))
@@ -370,6 +370,19 @@ IDirect3DTexture9 *RunFrameExposure(float adaptSpeed)
 	PF_SCOPE("RunFrameExposure");
 	if(!EnsureLuminanceTargets())
 		return NULL;
+
+	// Frame-skip: adaptation is slow (adaptedAgeMs ~1000-1800ms in receipts),
+	// so re-measuring every frame is wasted GPU work. Re-measure every 2nd
+	// frame; return the previous adapt texture on skip frames. Saves 2
+	// full-screen passes (luminance reduce 253 + adapt 254) every other frame.
+	static unsigned s_exposureFrameSkip = 0;
+	s_exposureFrameSkip++;
+	if((s_exposureFrameSkip & 1) && s_lastLumaTex){
+		if(dbglog_throttle("pf_exposure_skip"))
+			dbglog("[PF] RunFrameExposure SKIP frame (slow adaptation) — reusing adaptTex=%p",
+				(void*)s_lastLumaTex);
+		return s_lastLumaTex;
+	}
 
 	if(dbglog_throttle("pf_exposure"))
 		dbglog("[PF] RunFrameExposure: reducePS=%p(IDR_LUMINANCEREDUCE 253) adaptPS=%p(254) speed=%.3f flip=%d",
@@ -470,6 +483,7 @@ IDirect3DTexture9 *RunFrameExposure(float adaptSpeed)
 	if(dbglog_throttle("pf_exposure2"))
 		dbglog("[PF] RunFrameExposure done: adaptTex=%p s1 unbound (tonemap binds it next)",
 			(void*)curTex);
+	s_lastLumaTex = curTex;
 	return curTex;
 }
 
@@ -477,6 +491,7 @@ IDirect3DTexture9 *RunFrameExposure(float adaptSpeed)
 void ReleaseLuminanceTargets(void)
 {
 	// g_lumaMeasTex (and related) – released here to free memory
+	s_lastLumaTex = NULL;	// frame-skip must not reuse a released adapt texture
 	if(g_lumaMeasTex){ g_lumaMeasTex->Release(); g_lumaMeasTex = nil; }
 	if(g_lumaMeasSurf){ g_lumaMeasSurf->Release(); g_lumaMeasSurf = nil; }
 	if(g_lumaAdaptTexA){ g_lumaAdaptTexA->Release(); g_lumaAdaptTexA = nil; }

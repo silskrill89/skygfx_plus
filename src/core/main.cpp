@@ -996,6 +996,8 @@ clamp(float f, float max)
 	return f > max ? max : f;
 }
 
+volatile bool g_dllShuttingDown = false;
+
 RwRGBAReal &AmbientLightColourForFrame_PedsCarsAndObjects = *(RwRGBAReal*)0xC886C4;
 RwRGBAReal &DirectionalLightColourForFrame = *(RwRGBAReal*)0xC886B4;
 
@@ -1022,6 +1024,30 @@ SetLightsWithTimeOfDayColour(RpWorld *world)
 		memset(ambBlue, 0, 184);
 	}
 	SetLightsWithTimeOfDayColour_orig(world);
+
+	// Stabilise the legacy RW ambient for the whole frame. The game can
+	// alternate pAmbient between two interior values per draw (12-05 log:
+	// 0.147 <-> 0.022 in 41 ms), which flickers every default-pipe prop
+	// and ped; the custom pipes use their own ambient uploads. Publishing
+	// the same timecycle ambient the ped override already uses removes
+	// the alternation for every legacy lighting consumer.
+	extern int *CGame__currArea;
+	static int lastCurrArea = 0;
+	static RwRGBAReal interiorAmb = {};
+	int nowArea = (CGame__currArea ? *CGame__currArea : 0);
+	if(pAmbient){
+		if(nowArea != 0){
+			// Interiors flicker: the published RW ambient alternates between
+			// two timecycle values while the area stays loaded. Freeze the
+			// ambient for the visit; lamps and direct light still animate.
+			if(nowArea != lastCurrArea)
+				interiorAmb = GetTimecycleAmbient();
+			pAmbient->color = interiorAmb;
+		}else{
+			pAmbient->color = GetTimecycleAmbient();
+		}
+	}
+	lastCurrArea = nowArea;
 
 	// Multiplied by 1.5 on mobile
 	if(config->pipeline == PIPELINE_MOBILE){
@@ -2687,6 +2713,12 @@ RenderScene_hook(void)
 	// Must run AFTER CTimeCycle::Update() (already done at this point in the frame)
 	// but BEFORE any rendering reads the values.
 	Weather_ApplySunConfig();
+	PedLightFrame_Capture();
+	if(pDirect){
+		RwRGBAReal sd = PedLightFrame_Direct();
+		if(sd.red + sd.green + sd.blue > 1e-4f)
+			pDirect->color = sd;
+	}
 
 	// Deferred external normal-map plugin attach: polls until the RW engine is
 	// up, then attaches once. No-op after success (guarded by
@@ -3497,6 +3529,7 @@ DllMain(HINSTANCE hInst, DWORD reason, LPVOID)
 	}
 
 	if(reason == DLL_PROCESS_DETACH){
+		g_dllShuttingDown = true;
 		// NOTE: At DLL_PROCESS_DETACH, the game's RW/D3D9 engine may already
 		// be torn down. RwRasterDestroy calls into RW internals (game-exe code)
 		// that may be invalid → crash. Wrap all cleanup in __try/__except and

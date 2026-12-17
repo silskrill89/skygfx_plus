@@ -13,6 +13,7 @@
 // (inside InjectDelayedPatches, which DllMain calls).
 // Local-extern idiom (no shared header), matching shadows.cpp / rw_fixes.cpp.
 #include "skygfx.h"
+#include "statecontract.h"
 #include "waterPipe.h"
 #include "particles_gpu.h"
 #include <injector\hooking.hpp>
@@ -174,7 +175,8 @@ WaterDirectFlush_Draw(int site, RwPrimitiveType primType, RwImVertexIndex *indic
 	void *fsrcSaved = (void*)rwBLENDSRCALPHA, *fdstSaved = (void*)rwBLENDINVSRCALPHA;
 	RwRenderStateGet(rwRENDERSTATESRCBLEND, &fsrcSaved);
 	RwRenderStateGet(rwRENDERSTATEDESTBLEND, &fdstSaved);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+		(void*)(stateProfileValue(SP_Faded, SC_BlendEnable) ? TRUE : FALSE));
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
 

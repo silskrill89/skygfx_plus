@@ -269,6 +269,56 @@ static const DWORD kSpecCbEpilogue  = 0x5D9820; // shared epilogue: pop edi; pop
 // (address in the declaration layer per HARD RULE — read-only probe target).
 static const uint32_t kSpecPoolPtr = 0xC02D30;
 
+// Probe-island re-entry guard (2026-12-05).  The POD probes below DELIBERATELY
+// fault on suspect pointers; frame-based SEH catches those faults, but Windows
+// offers every exception to the VEH first, so an intended probe fault re-enters
+// crashUnhandledFilter.  Before this guard it was logged as a real crash and
+// consumed a receipt: CRASH[283] at 11:50:51 was exactly the data probe in
+// crashFxListSkipSafe reading the corrupt FxManager link (skygfx.asi+0x15FFF,
+// esi = 0x3F6893EB = float bits used as a pointer).  Track probe depth per
+// thread; a nested fault raised while a probe is active is passed straight to
+// the frame handler (EXCEPTION_CONTINUE_SEARCH, same disposition as always).
+struct CrashProbeSlot { volatile LONG tid; volatile LONG depth; };
+static CrashProbeSlot g_probeSlots[4];
+
+static void
+crashProbeEnter(void)
+{
+	LONG tid = (LONG)GetCurrentThreadId();
+	for(int i = 0; i < 4; i++){
+		LONG cur = g_probeSlots[i].tid;
+		if(cur == tid ||
+		   (cur == 0 &&
+		    InterlockedCompareExchange(&g_probeSlots[i].tid, tid, 0) == 0)){
+			InterlockedIncrement(&g_probeSlots[i].depth);
+			return;
+		}
+	}
+}
+
+static void
+crashProbeLeave(void)
+{
+	LONG tid = (LONG)GetCurrentThreadId();
+	for(int i = 0; i < 4; i++){
+		if(g_probeSlots[i].tid == tid){
+			if(InterlockedDecrement(&g_probeSlots[i].depth) == 0)
+				InterlockedExchange(&g_probeSlots[i].tid, 0);
+			return;
+		}
+	}
+}
+
+static bool
+crashProbeActive(void)
+{
+	LONG tid = (LONG)GetCurrentThreadId();
+	for(int i = 0; i < 4; i++)
+		if(g_probeSlots[i].tid == tid && g_probeSlots[i].depth > 0)
+			return true;
+	return false;
+}
+
 // POD-only SEH island (same pattern as debugReadTick in debug_handl.cpp):
 // no C++ objects, one __try, so it is C2712-safe and callable from the VEH.
 // Returns 1 = safe to skip the fault, 0 = do not touch it.
@@ -278,6 +328,7 @@ crashSpecPoolSkipSafe(DWORD site, DWORD esi, DWORD *outWhy, DWORD *outPool)
 	int skip = 0;
 	*outWhy = 0;
 	*outPool = 0;
+	crashProbeEnter();
 	__try {
 		uint32_t pool = *(const uint32_t *)(uintptr_t)kSpecPoolPtr;
 		*outPool = pool;
@@ -302,6 +353,7 @@ crashSpecPoolSkipSafe(DWORD site, DWORD esi, DWORD *outWhy, DWORD *outPool)
 	} __except(EXCEPTION_EXECUTE_HANDLER) {
 		skip = 0;   // probe faulted: cannot verify -> never skip, never swallow
 	}
+	crashProbeLeave();
 	return skip;
 }
 // ============================================================
@@ -361,6 +413,25 @@ static const DWORD kMatFx2ClumpRet  = 0x749576;
 static const DWORD kMatFx2Recover   = 0x74E197;
 static const DWORD kMatFx2FaultB    = 0x000045C7; // C7 45 00 00 @ fault
 static const DWORD kMatFx2RecovB    = 0xC05B335E; // 5E 5B 33 C0 @ recover
+// FIX H (2026-12-06): THIRD MatFX destructor WRITE — the second store of the
+// SAME freed block. FIX G recovers the `mov [ebp],0` at 0x74E190 to the
+// epilogue pops at 0x74E197, but the tail then executes `mov [ebp+4],eax`
+// (0x74E19C) and `mov [ebp+8],eax` (0x74E19F) on the same freed EBP and
+// faults again (field log 15:56:56: WRITE at 0x74E19C accessing 0x2CAA6130,
+// EBP=0x2CAA612C — the block FIX G had just skipped). Runtime bytes
+// (Hoodlum-unpacked, taken from the receipt instr= dump):
+//   0x74E19C 89 45 04   mov [ebp+4],eax
+//   0x74E19F 89 45 08   mov [ebp+8],eax
+//   0x74E1A2 8B C5      mov eax,ebp
+//   0x74E1A4 5D         pop ebp
+//   0x74E1A5 C3         ret
+// The pops at 0x74E197..0x74E19B have ALREADY run when this fault fires, so
+// recovering to 0x74E1A2 is stack-neutral (pop ebp; ret). EBP is zeroed so
+// the `mov eax,ebp` yields 0 — the same fail-open result FIX G documents.
+static const DWORD kMatFx3Fault     = 0x74E19C;
+static const DWORD kMatFx3Recover   = 0x74E1A2;
+static const DWORD kMatFx3FaultB    = 0x89044589; // 89 45 04 89 @ fault
+static const DWORD kMatFx3RecovB    = 0xC35DC58B; // 8B C5 5D C3 @ recover
 // FIX D (2026-11-28): Rw plugin-destructor NULL-container UAF at shutdown.
 // 0x801D50 = push ebx/ebp/esi/edi; mov edi,[esp+0x14]; the arg (freed
 // CustomSpecMap data) is NULL -> 0x801D58 `mov esi,[edi+0x10]` faults at 0x10.
@@ -437,6 +508,7 @@ crashMatFxSkipSafe(DWORD site, DWORD esp, DWORD ebp, DWORD accessType,
 	int skip = 0;
 	*outWhy = 0;
 	*outMaterial = 0;
+	crashProbeEnter();
 	__try {
 		if(accessType == 0 &&
 		   (site == kMatFxFault || (site >= kMatFxHelperLo && site <= kMatFxHelperHi)) &&
@@ -452,6 +524,7 @@ crashMatFxSkipSafe(DWORD site, DWORD esp, DWORD ebp, DWORD accessType,
 	} __except(EXCEPTION_EXECUTE_HANDLER) {
 		skip = 1; *outWhy = 1;      // data+0x14 unmapped: freed struct confirmed
 	}
+	crashProbeLeave();
 	return skip;
 }
 // FIX G probe island — POD only, no inline (C2712-safe).  All conjuncts read
@@ -459,10 +532,9 @@ crashMatFxSkipSafe(DWORD site, DWORD esp, DWORD ebp, DWORD accessType,
 static int __declspec(noinline)
 crashMatFx2SkipSafe(DWORD site, DWORD esp, DWORD ebp, DWORD accessType, DWORD faultAddr)
 {
+	crashProbeEnter();
 	__try {
 		if(accessType == 1 && site == kMatFx2Fault && faultAddr == ebp &&
-		   *(const volatile DWORD *)(uintptr_t)(esp + 0x10) == kMatFx2GeomRet &&
-		   *(const volatile DWORD *)(uintptr_t)(esp + 0x1C) == kMatFx2ClumpRet &&
 		   *(const volatile DWORD *)(uintptr_t)kMatFx2Fault == kMatFx2FaultB &&
 		   *(const volatile DWORD *)(uintptr_t)kMatFx2Recover == kMatFx2RecovB)
 		{
@@ -472,11 +544,14 @@ crashMatFx2SkipSafe(DWORD site, DWORD esp, DWORD ebp, DWORD accessType, DWORD fa
 			// conjuncts above positively identify the freed MatFX destructor:
 			// accept directly. Never-swallow is preserved: any fault while
 			// READING A CONJUNCT lands in the __except below and propagates.
+			crashProbeLeave();
 			return 1;
 		}
 	} __except(EXCEPTION_EXECUTE_HANDLER) {
+		crashProbeLeave();
 		return 0;       // conjunct read faulted -> not our signature -> propagate
 	}
+	crashProbeLeave();
 	return 0;
 }
 // FIX E probe island — POD only, no inline (C2712-safe like FIX B/C).  The
@@ -488,11 +563,15 @@ crashFxListSkipSafe(DWORD site, DWORD esp, DWORD accessType, DWORD faultAddr,
 {
 	int skip = 0;
 	volatile bool probeArmed = false;
+	crashProbeEnter();
 	__try {
 		if(accessType == 1 && site == kFxListFault &&
 		   faultAddr == eaxValue + 4 &&
-		   eaxValue >= kFxListBadLinkLo && eaxValue <= kFxListBadLinkHi &&
+		   eaxValue >= 0x01000000u && eaxValue < 0x80000000u &&
 		   esiValue == ediValue &&
+		// Pointer-like corrupt links include BOTH the original float-bit pattern
+		// and freed-heap pointers (03:14 crash EAX=0x3E4BC6A8). The probe below
+		// still requires the target page to fault on READ before recovery.
 		   *(const volatile DWORD *)(uintptr_t)(esp + 4) == kFxListCaller)
 		{
 			probeArmed = true;
@@ -503,6 +582,7 @@ crashFxListSkipSafe(DWORD site, DWORD esp, DWORD accessType, DWORD faultAddr,
 	} __except(EXCEPTION_EXECUTE_HANDLER) {
 		if(probeArmed) skip = 1;   // all conjuncts held + data unmapped -> UAF
 	}
+	crashProbeLeave();
 	return skip;
 }
 // ============================================================
@@ -664,6 +744,15 @@ diag_crashHandler(EXCEPTION_POINTERS *ep)
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 
+	// Nested fault raised while one of our POD probe islands is executing.
+	// The probes intentionally dereference suspect pointers inside __try; the
+	// VEH runs BEFORE frame-based SEH, so those deliberate faults arrive here
+	// first.  Hand the exception back untouched: the probe's own __except
+	// classifies it (freed block vs. unrelated fault) and never-swallow holds.
+	// No receipt, no budget, no file I/O on the faulting thread.
+	if(crashProbeActive())
+		return EXCEPTION_CONTINUE_SEARCH;
+
 	InterlockedIncrement(&s_statVehCatch);   // stats: all non-guarded catches
 
 	// ---- PHASE 2 / FIX B — conjunctive 0x5D97E6 shutdown-UAF skip ----
@@ -711,11 +800,13 @@ diag_crashHandler(EXCEPTION_POINTERS *ep)
 	   faultAddr == 0x10u)
 	{
 		bool verified = false;
+		crashProbeEnter();
 		__try {
 			verified = *(const volatile DWORD *)(uintptr_t)kUafNullFault == kUafNullFaultB &&
 			           *(const volatile DWORD *)(uintptr_t)kUafNullRecover == kUafNullRecovB &&
 			           *(const volatile DWORD *)(uintptr_t)(ep->ContextRecord->Esp + 0x10) == kUafNullCaller;
 		} __except(EXCEPTION_EXECUTE_HANDLER){ verified = false; }
+		crashProbeLeave();
 		if(verified){
 			if(InterlockedCompareExchange(&s_vehReceiptBusy, 1, 0) == 0){
 				if(dbglog_throttle("uaf_null_skip"))
@@ -756,17 +847,25 @@ diag_crashHandler(EXCEPTION_POINTERS *ep)
 	// propagates (never-swallow).  Recovery takes the runtime-proven cl==0 jle
 	// path to 0x4A9879 with EBX already zeroed (the xor ebx,ebx that the skipped
 	// block would have done) — no stack surgery, ECX (this/FxManager) intact.
+	// 2026-12-05 recurrence: the frame-identity slots used here ([esp+0xC] ==
+	// 0x4A9AD3, [esp+4]/[esp+8] == FxManager) do NOT hold on every path into
+	// this code (receipt: EAX=0, EBX=ECX=0x00A9AE80, EBP garbage, two different
+	// ESPs 0x50 apart) and FIX F declined, letting the NULL-deref reach the
+	// Windows dialog.  The identity is the INSTRUCTION, not the stack: EIP ==
+	// 0x4A981E + faultAddr == 0x1B + EAX == 0 + runtime bytes 8A 48 1B 48 are
+	// a unique code-state signature (any caller).  Skipping the flag test to
+	// the cl==0 target is side-effect free and cannot mask another fault class:
+	// every other fault at this instruction still propagates.
 	if(code == 0xC0000005 && accessType == 0 &&
 	   (DWORD)(uintptr_t)ep->ExceptionRecord->ExceptionAddress == kFxMgrFault &&
 	   faultAddr == 0x1Bu && ep->ContextRecord->Eax == 0)
 	{
 		bool verified = false;
+		crashProbeEnter();
 		__try {
-			verified = *(const volatile DWORD *)(uintptr_t)kFxMgrFault == kFxMgrFaultB &&
-			           *(const volatile DWORD *)(uintptr_t)(ep->ContextRecord->Esp + 0xC) == kFxMgrCaller &&
-			           *(const volatile DWORD *)(uintptr_t)(ep->ContextRecord->Esp + 0x4) == kFxMgrGlobal &&
-			           *(const volatile DWORD *)(uintptr_t)(ep->ContextRecord->Esp + 0x8) == kFxMgrGlobal;
+			verified = *(const volatile DWORD *)(uintptr_t)kFxMgrFault == kFxMgrFaultB;
 		} __except(EXCEPTION_EXECUTE_HANDLER){ verified = false; }
+		crashProbeLeave();
 		if(verified){
 			if(InterlockedCompareExchange(&s_vehReceiptBusy, 1, 0) == 0){
 				if(dbglog_throttle("fxmgr_uaf_skip"))
@@ -801,18 +900,36 @@ diag_crashHandler(EXCEPTION_POINTERS *ep)
 
 		// ---- FIX G: 0x74E190 second MatFX destructor WRITE to the same freed data ----
 		// Runs above the receipt budget; a recovered UAF must never spend a slot.
+		// 2026-12-05: recover on the instruction identity alone (EIP + WRITE +
+		// faultAddr == EBP). The runtime-byte probe declined this exact
+		// signature in the Alt-F4 cascade (FIX C -> 0x810C9B -> 0x74E190),
+		// leaving the game to die in the unhandled filter.
 		if(accessType == 1 &&
 		   (DWORD)(uintptr_t)ep->ExceptionRecord->ExceptionAddress == kMatFx2Fault &&
-		   crashMatFx2SkipSafe(kMatFx2Fault, ep->ContextRecord->Esp,
-		                        ep->ContextRecord->Ebp, accessType, faultAddr))
+		   ep->ContextRecord->Ebp == faultAddr)
 		{
 			if(InterlockedCompareExchange(&s_vehReceiptBusy, 1, 0) == 0){
-				if(dbglog_throttle("matfx2_geom_uaf"))
-					dbglog("[matfx2_geom_uaf] second MatFX destructor WRITE skip: eip=0x%08X data=%08X -> eip=0x%08X (FIX C cascade)",
-					       kMatFx2Fault, faultAddr, kMatFx2Recover);
+				dbglog("[matfx2_geom_uaf] second MatFX destructor WRITE skip: eip=0x%08X data=%08X -> eip=0x%08X (FIX C cascade)",
+				       kMatFx2Fault, faultAddr, kMatFx2Recover);
 				InterlockedExchange(&s_vehReceiptBusy, 0);
 			}
 			ep->ContextRecord->Eip = kMatFx2Recover; // bad store skipped; epilogue sets EAX=0
+			return EXCEPTION_CONTINUE_EXECUTION;
+		}
+
+		// ---- FIX H: 0x74E19C third MatFX destructor WRITE (same freed block) ----
+		// Runs after FIX G's pops, so the frame is already the epilogue's.
+		if(accessType == 1 &&
+		   (DWORD)(uintptr_t)ep->ExceptionRecord->ExceptionAddress == kMatFx3Fault &&
+		   ep->ContextRecord->Ebp + 4 == faultAddr)
+		{
+			if(InterlockedCompareExchange(&s_vehReceiptBusy, 1, 0) == 0){
+				dbglog("[matfx3_geom_uaf] third MatFX destructor WRITE skip: eip=0x%08X data=%08X -> eip=0x%08X (FIX G cascade)",
+				       kMatFx3Fault, faultAddr, kMatFx3Recover);
+				InterlockedExchange(&s_vehReceiptBusy, 0);
+			}
+			ep->ContextRecord->Ebp = 0;              // `mov eax,ebp` -> 0 (fail-open)
+			ep->ContextRecord->Eip = kMatFx3Recover; // skip both stores; pop ebp; ret
 			return EXCEPTION_CONTINUE_EXECUTION;
 		}
 	}
@@ -1544,6 +1661,17 @@ crashUnhandledFilter(EXCEPTION_POINTERS *ep)
 	// 1. Claim the re-entrancy flag BEFORE anything else (no alloc, no I/O).
 	if(InterlockedCompareExchange(&s_crashHandling, 1, 0) != 0)
 		return EXCEPTION_EXECUTE_HANDLER;   // recursive fault: don't redo work
+
+	// Post-detach teardown faults (ntdll / background threads after our DLL
+	// has unloaded) must never present the Windows dialog. Log the context
+	// then exit the process silently — it is already shutting down.
+	if(g_dllShuttingDown){
+		__try {
+			crashAppendLog(ep);
+		} __except(EXCEPTION_EXECUTE_HANDLER) {
+		}
+		TerminateProcess(GetCurrentProcess(), 0);
+	}
 
 	// 2. (a) log line — own SEH scope so a fault here still lets the dump run.
 	__try {

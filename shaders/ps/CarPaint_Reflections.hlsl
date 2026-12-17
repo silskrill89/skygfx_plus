@@ -115,14 +115,14 @@ float4 main(PS_INPUT IN) : COLOR
     colorLayer *= (0.8 + flake * 0.2);
 
     // ===== First Specular (Tight, from GTA V) =====
-    float rough1 = 1.0 / specParams.x;
+    float rough1 = 1.0 / max(specParams.x, 1e-3);
     float spec1D = D_GGX(NdotH, rough1);
     float spec1V = V_SmithCorrelated(NdotL, NdotV, rough1);
     float3 spec1F = F_Schlick(VdotH, baseColor.rgb) * metallic;
     float3 specular1 = spec1D * spec1V * spec1F * specParams.y * NdotL;
 
     // ===== Second Specular (Wide, Clear Coat-like, from GTA V) =====
-    float rough2 = 1.0 / specParams.z;
+    float rough2 = 1.0 / max(specParams.z, 1e-3);
     float spec2D = D_GGX(NdotH, rough2);
     float spec2V = V_SmithCorrelated(NdotL, NdotV, rough2);
     float3 specular2 = spec2D * spec2V * specParams.w * NdotL;

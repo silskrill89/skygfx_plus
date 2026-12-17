@@ -1,5 +1,6 @@
 // postfx_smaa.cpp - SMAA passes + static resources (m0060 split).
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "depthhook.h"
@@ -991,13 +992,8 @@ CPostEffects::DrawSMAA(void)
 	dev->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(0,0,0,0), 0.0f, 0);
 
 	// Render states for fullscreen passes — matches SSAO/SSS pattern
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-	RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-	RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "SMAA");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 	IDirect3DSurface9 *p0rt = NULL;
 	dev->GetRenderTarget(0, &p0rt);
@@ -1221,7 +1217,8 @@ CPostEffects::DrawSMAA(void)
 	// through to the spatial-only fallback below (unchanged).
 	// Only resolve against a history that is either already valid or was
 	// explicitly cleared this frame — never one holding undefined content.
-	if(SMAA_Temporal && g_smaaPrevFrameRaster && !IsGameInMenuOrPaused() &&
+	static const bool kSmaaTemporalEnabled = false;
+	if(kSmaaTemporalEnabled && SMAA_Temporal && g_smaaPrevFrameRaster && !IsGameInMenuOrPaused() &&
 	   (g_smaaHistoryValid || histCleared)){
 		g_renderPhase = "smaa_p3_rt";
 		// Re-bind the camera frame raster through the camera context (see
@@ -1232,10 +1229,7 @@ CPostEffects::DrawSMAA(void)
 		}
 		// BeginUpdate may have re-applied camera states — re-assert the
 		// fullscreen-pass state set from Pass0 before the final draw.
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-		RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-		RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "SMAA_final");
 		dev->SetViewport(&vpSaved);
 
 		// Bind current SMAA result (edgeRaster) on s0
@@ -1458,9 +1452,10 @@ CPostEffects::DrawSMAA(void)
 	// Restore RW render states
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)TRUE);
-	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
-	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)stateProfileValue(SP_Faded, SC_SrcBlend));
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)stateProfileValue(SP_Faded, SC_DestBlend));
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+		(void*)(stateProfileValue(SP_Faded, SC_BlendEnable) ? TRUE : FALSE));
 
 	g_inGuardedIm2DPass = 0;
 	g_renderPhase = "";

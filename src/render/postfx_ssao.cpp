@@ -1,5 +1,6 @@
 // postfx_ssao.cpp - SSAO passes + depth/prev-depth/normal-buffer resources (m0060 split).
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "depthhook.h"
@@ -264,11 +265,8 @@ void CopyDepthToPrev(void)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store (raw Set below)
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
+	stateProfileApply(SP_FullscreenPass, "CopyDepthToPrev");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 	dev->SetRenderTarget(0, g_prevDepthSurf);
 	dev->SetDepthStencilSurface(NULL);
@@ -369,7 +367,12 @@ bool PostFX_CopyDepthToTexture(IDirect3DTexture9 *dstTex, int dstW, int dstH)
 	if(!config->waterParallaxEnable)
 		return false;
 	if(!dstTex || dstW < 1 || dstH < 1) return false;
-	if(!g_intzTex || !g_intzSurf) return false;
+	extern IDirect3DTexture9 *DepthHook_ResolveMsaaDepth(void);
+	if(!g_intzTex || !g_intzSurf){
+		// MSAA path: try the driver depth resolve into a fresh INTZ.
+		if(!DepthHook_ResolveMsaaDepth())
+			return false;
+	}
 	if(!ClampShader) return false;
 	IDirect3DDevice9 *dev = d3d9device;
 	if(!dev) return false;
@@ -382,10 +385,14 @@ bool PostFX_CopyDepthToTexture(IDirect3DTexture9 *dstTex, int dstW, int dstH)
 	dev->GetViewport(&oldVP);
 
 	// Only trust INTZ contents when INTZ is the surface receiving depth writes.
+	// MSAA path: the game's DS can never be the INTZ, so resolve its current
+	// contents into the INTZ and let the copy below consume that.
 	if(oldDS != g_intzSurf){
-		if(oldRT) oldRT->Release();
-		if(oldDS) oldDS->Release();
-		return false;
+		if(!DepthHook_ResolveMsaaDepth()){
+			if(oldRT) oldRT->Release();
+			if(oldDS) oldDS->Release();
+			return false;
+		}
 	}
 
 	IDirect3DSurface9 *dstSurf = NULL;
@@ -401,12 +408,8 @@ bool PostFX_CopyDepthToTexture(IDirect3DTexture9 *dstTex, int dstW, int dstH)
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom); // before Store (raw Set below)
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
+	stateProfileApply(SP_FullscreenPass, "CopyDepthToTexture");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
 
 	dev->SetRenderTarget(0, dstSurf);
 	// Unbind the DS so INTZ can be sampled (hook_SetDS passes NULL straight
@@ -838,13 +841,14 @@ struct SsaoMultiplyBlendGuard
 		// silently degraded to a plain replace (showing the AO texture alone /
 		// black). Mirror the factors with raw calls immediately before the
 		// draw as a second layer.
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDZERO);        // src factor dropped
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDSRCCOLOR);   // dest x src = multiply
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-		RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
-		RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
+		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+			(void*)(stateProfileValue(SP_Multiply, SC_BlendEnable) ? TRUE : FALSE));
+		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)stateProfileValue(SP_Multiply, SC_SrcBlend));
+		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)stateProfileValue(SP_Multiply, SC_DestBlend));
+		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, stateProfileValue(SP_Multiply, SC_AlphaTestEnable));
+		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_Multiply, SC_BlendEnable));
+		RwD3D9SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_Multiply, SC_SrcBlend));
+		RwD3D9SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_Multiply, SC_DestBlend));
 		armed = true;
 	}
 
@@ -983,12 +987,8 @@ CPostEffects::DrawSSAO(void)
 		// aoRT is the hoisted fault-path slot — released in the handler too.
 		dev->GetRenderTarget(0, &aoRT);
 
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "SSAO");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-		RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// Commit every pending rw/RwD3D9 state above BEFORE the sampler work:
 		// the rw TEXTUREFILTER=LINEAR written on the previous line is still in
@@ -1349,12 +1349,8 @@ void DrawSSAO_Overhaul(void)
 		camSwapped = true;
 		camInUpdate = true;
 
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "SSAO");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-		RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// Commit every pending rw/RwD3D9 state above BEFORE the sampler work:
 		// the rw TEXTUREFILTER=LINEAR written on the previous line is still in
@@ -1467,12 +1463,8 @@ void DrawSSAO_Overhaul(void)
 			camSwapped = true;
 			camInUpdate = true;
 
-			RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+			stateProfileApply(SP_FullscreenPass, "SSAO");
 			RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-			RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-			RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-			RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 			// Commit the pending rw TEXTUREFILTER above before the raw sampler
 			// pins (its applied[]-gated flush runs pre-draw and would otherwise
@@ -1522,12 +1514,8 @@ void DrawSSAO_Overhaul(void)
 			camSwapped = true;
 			camInUpdate = true;
 
-			RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+			stateProfileApply(SP_FullscreenPass, "SSAO");
 			RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-			RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-			RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-			RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 			// Commit the pending rw TEXTUREFILTER above before the raw sampler
 			// pins (its applied[]-gated flush runs pre-draw and would otherwise
@@ -1587,12 +1575,8 @@ void DrawSSAO_Overhaul(void)
 		// aoRT is the hoisted fault-path slot — released in the handler too.
 		dev->GetRenderTarget(0, &aoRT);
 
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "SSAO");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwD3D9SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-		RwD3D9SetRenderState(D3DRS_ZENABLE, FALSE);
-		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// Commit the pending rw TEXTUREFILTER above before the raw sampler
 		// pins (its applied[]-gated flush runs pre-draw and would otherwise

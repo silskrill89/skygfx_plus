@@ -1,4 +1,5 @@
 #include "skygfx.h"
+#include "statecontract.h"
 #include "render/postfx.h"
 #include "profiler.h"        // W7-D: PF_SCOPE / PfDraw / PfBindPS / PfBindVS / PfNote
 #include "texdefs.h"         // TexDefsGetD3DTexture (vanilla FFP bind; the stage-0
@@ -2224,20 +2225,20 @@ void waterPipe_setRenderState(void)
             // day colour into turquoise AND blew the 85/85/65 night colour out
             // to near-white ("toxic sludge"). Derived from the timecyc colour,
             // so it tracks time of day for free.
-            float bR = satf(dpR * 0.65f + 0.27f);
-            float bG = satf(dpG * 0.65f + 0.27f);
-            float bB = satf(dpB * 0.65f + 0.27f);
+            float bR = satf(dpR * 0.75f + 0.18f);
+            float bG = satf(dpG * 0.75f + 0.18f);
+            float bB = satf(dpB * 0.75f + 0.18f);
             // Shallow = same body over a bright bottom: a small desaturating
             // lift off the base (NOT a second hardcoded brightness ramp), so
             // the shallow->deep step stays small enough to read as a ramp.
-            shR = satf(bR + (1.0f - bR) * 0.18f);
-            shG = satf(bG + (1.0f - bG) * 0.18f);
-            shB = satf(bB + (1.0f - bB) * 0.18f);
+            shR = satf(bR + (1.0f - bR) * 0.10f);
+            shG = satf(bG + (1.0f - bG) * 0.10f);
+            shB = satf(bB + (1.0f - bB) * 0.10f);
             dpR = bR;
             dpG = bG;
             dpB = bB;
             waterAlpha = tc01(tc.waterA);
-            if(waterAlpha < 0.05f) waterAlpha = 0.05f;
+            if(waterAlpha < 0.25f) waterAlpha = 0.25f;
         }else{
             shR = config->waterShallowR;
             shG = config->waterShallowG;
@@ -2699,22 +2700,26 @@ void waterPipe_setRenderState(void)
     // (stale equal value) can silently skip and leave the previous
     // consumer's blend state live for the draw AND for the restore below.
     if(tier >= 2){
-        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)false);
-        RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        DWORD scOff = stateProfileValue(SP_Opaque, SC_BlendEnable);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(scOff ? 1 : 0));
+        RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, scOff);
         _rwD3D9RenderStateFlushCache();
-        g_d3dDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        g_d3dDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, scOff);
     }else{
+        DWORD scOn = stateProfileValue(SP_Faded, SC_BlendEnable);
         RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)true);
-        RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-        RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-        RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(scOn ? 1 : 0));
+        RwD3D9SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_Faded, SC_SrcBlend));
+        RwD3D9SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_Faded, SC_DestBlend));
+        RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, scOn);
         _rwD3D9RenderStateFlushCache();
-        g_d3dDevice->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-        g_d3dDevice->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-        g_d3dDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        g_d3dDevice->SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_Faded, SC_SrcBlend));
+        g_d3dDevice->SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_Faded, SC_DestBlend));
+        g_d3dDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, scOn);
     }
+    stateContractReceipt("water_blend", tier >= 2 ? "WaterTierOpaque" : "WaterTierAlpha",
+                        tier >= 2 ? SP_Opaque : SP_Faded, NULL, 3);
     // Double-sided single pass: the sheet must render from BELOW as well
     // (underwater view of the surface). A backface-culled draw split the
     // plane into front/back halves and showed as seams along the surface

@@ -1,7 +1,9 @@
 #include "skygfx.h"
+#include "statecontract.h"
 #include "neopipe.h"
 #include "profiler.h"	// PF_SCOPE/PfNote (renderlane profiler API — no-op until PfInit)
 #include "postfx_underwater.h"	// m2300: PostFX_UnderwaterActive() gate for the env-sphere pass
+#include "texdefs.h"	// TexDefsGetD3DTexture (env raster readback receipt)
 
 // Naked thunk in main.cpp (EAXJMP 0x7FC200). Plain-C++ declaration, same
 // idiom as pipelinecommon.cpp:19 / buildingPipe.cpp:58 / waterPipe.cpp:75 —
@@ -426,13 +428,14 @@ CRenderer::RenderRoadsAndBuildings(void)
 	// sane boolean (the RwBool domain is strictly 0/1).
 	RwUInt32 savedFog = (RwUInt32)TRUE;
 	RwRenderStateGet(rwRENDERSTATEFOGENABLE, &savedFog);
-	if(savedFog > TRUE) savedFog = (RwUInt32)TRUE;
+	if(savedFog > (RwUInt32)TRUE) savedFog = (RwUInt32)TRUE;
 	RwUInt32 savedVtxAlpha = (RwUInt32)TRUE;
 	RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, &savedVtxAlpha);
-	if(savedVtxAlpha > TRUE) savedVtxAlpha = (RwUInt32)TRUE;
+	if(savedVtxAlpha > (RwUInt32)TRUE) savedVtxAlpha = (RwUInt32)TRUE;
 
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)TRUE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+		(void*)(stateProfileValue(SP_Faded, SC_BlendEnable) ? TRUE : FALSE));
 	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLBACK);
 	// Outdoor world cutout threshold. This function runs MID-FRAME from
 	// RenderReflectionScene (env-map pass), so ref=140 must NOT survive into
@@ -502,10 +505,10 @@ CRenderer::RenderFadingInBuildings(void)
 	// deliberately not captured; vanilla does the same.
 	RwUInt32 savedFog = (RwUInt32)TRUE;
 	RwRenderStateGet(rwRENDERSTATEFOGENABLE, &savedFog);
-	if(savedFog > TRUE) savedFog = (RwUInt32)TRUE;
+	if(savedFog > (RwUInt32)TRUE) savedFog = (RwUInt32)TRUE;
 	RwUInt32 savedVtxAlpha = (RwUInt32)TRUE;
 	RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, &savedVtxAlpha);
-	if(savedVtxAlpha > TRUE) savedVtxAlpha = (RwUInt32)TRUE;
+	if(savedVtxAlpha > (RwUInt32)TRUE) savedVtxAlpha = (RwUInt32)TRUE;
 	RwUInt32 savedCull = (RwUInt32)rwCULLMODECULLBACK;
 	RwRenderStateGet(rwRENDERSTATECULLMODE, &savedCull);
 	// Out-of-domain (failed/foreign Get) is NEVER pushed: BACK.
@@ -514,7 +517,8 @@ CRenderer::RenderFadingInBuildings(void)
 		savedCull = (RwUInt32)rwCULLMODECULLBACK;
 
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)TRUE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+		(void*)(stateProfileValue(SP_Faded, SC_BlendEnable) ? TRUE : FALSE));
 	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLBACK);
 	DeActivateDirectional();
 	SetAmbientColours();
@@ -1096,14 +1100,10 @@ RenderSphereReflectionsSwappedSpan(SphereReflectionGuard *g, RwCamera *cam)
 			CRenderer__ConstructRenderList();
 			RwCameraBeginUpdate(cam);
 			began = true;
-			// FIX 1+2: Use CarPipe::RenderReflectionScene() so the env map includes vehicles
-			// (RenderEverythingBarRoads) + fading entities, not just roads+buildings.
-			// The global RenderReflectionScene() only renders roads+buildings.
-			// This fix also ensures the reflection scene is rendered BEFORE the main scene
-			// via the CRenderer__ConstructRenderList hook, avoiding the state corruption
-			// that occurred when CarPipe::RenderEnvTex re-rendered the env map mid-frame
-			// from RenderScene_after.
-			CarPipe::RenderReflectionScene();
+			if(config->vehiclePipe == CAR_MODERN)
+				CarPipe::RenderReflectionScene();
+			else
+				RenderReflectionScene();
 		} __except(EXCEPTION_EXECUTE_HANDLER){
 			// Throttled (per-frame path, AGENTS.md logging doctrine) — the
 			// unthrottled mandate applies to the post-disarm LEAK log only.
@@ -1271,6 +1271,54 @@ RenderSphereReflections(void)
 					dbglog("[EnvMap] RenderSphereReflections done: envFB=%p %dx%d refTex=%p raster=%p",
 						envFB, envFB ? envFB->width : 0, envFB ? envFB->height : 0,
 						reflectionTex, reflectionTex ? RwTextureGetRaster(reflectionTex) : NULL);
+				}
+			}
+			// Content readback: the pointer/dimension receipt above cannot tell
+			// a populated reflection map from a sky-only one. Read five texels
+			// (centre, the four quarter points) from the reflection texture so
+			// the log distinguishes "env content is missing" from "env UV is
+			// wrong". Throttled; readback is off the per-frame path.
+			if(dbglog_throttle("env_readback") && d3d9device && reflectionTex){
+				IDirect3DTexture9 *envD3D = TexDefsGetD3DTexture(reflectionTex);
+				if(envD3D){
+					IDirect3DSurface9 *srcSurf = NULL, *dstSurf = NULL;
+					HRESULT hr = envD3D->GetSurfaceLevel(0, &srcSurf);
+					D3DSURFACE_DESC d = {};
+					if(SUCCEEDED(hr)) hr = srcSurf->GetDesc(&d);
+					if(SUCCEEDED(hr)){
+						hr = d3d9device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format,
+							D3DPOOL_SYSTEMMEM, &dstSurf, NULL);
+					}
+					if(SUCCEEDED(hr))
+						hr = d3d9device->GetRenderTargetData(srcSurf, dstSurf);
+					D3DLOCKED_RECT lr = {};
+					if(SUCCEEDED(hr)) hr = dstSurf->LockRect(&lr, NULL, D3DLOCK_READONLY);
+					if(SUCCEEDED(hr)){
+						const int px[5][2] = { {d.Width/2, d.Height/2},
+							{d.Width/4, d.Height/4}, {3*d.Width/4, d.Height/4},
+							{d.Width/4, 3*d.Height/4}, {3*d.Width/4, 3*d.Height/4} };
+						const char *name[5] = { "centre", "TL", "TR", "BL", "BR" };
+						int nonzero = 0;
+						DWORD rgb[5] = {};
+						for(int i = 0; i < 5; i++){
+							const BYTE *row = (const BYTE*)lr.pBits + px[i][1]*lr.Pitch;
+							rgb[i] = *(const DWORD*)(row + px[i][0]*4);
+							if((rgb[i] & 0x00FFFFFF) != 0) nonzero++;
+						}
+						dstSurf->UnlockRect();
+						dbglog("[EnvMap] readback %ux%u fmt=%d: centre=%06X TL=%06X TR=%06X BL=%06X BR=%06X nonzero=%d/5",
+							(unsigned)d.Width, (unsigned)d.Height, (int)d.Format,
+							(unsigned)(rgb[0] & 0x00FFFFFF), (unsigned)(rgb[1] & 0x00FFFFFF),
+							(unsigned)(rgb[2] & 0x00FFFFFF), (unsigned)(rgb[3] & 0x00FFFFFF),
+							(unsigned)(rgb[4] & 0x00FFFFFF), nonzero);
+						(void)name;
+					}else{
+						dbglog("[EnvMap] readback unavailable hr=0x%08X", (unsigned)hr);
+					}
+					if(dstSurf) dstSurf->Release();
+					if(srcSurf) srcSurf->Release();
+				}else{
+					dbglog("[EnvMap] readback: no D3D texture for reflectionTex");
 				}
 			}
 		}

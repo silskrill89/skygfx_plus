@@ -93,6 +93,12 @@ CClouds__Render_hygiene(void)
 	// parked on SRCALPHA/INVSRCALPHA behind an unchanged cache turns the
 	// additive sun glow into a black square (see effectsForceAlphaBlock).
 	// Unconditional: the corona draw does not depend on any cloud sub-fix.
+	// Orig is written by the InterceptCall install; NULL means the hook is
+	// unusable. Bail BEFORE any state forcing (effectsForceAlphaBlock below
+	// has no restore on this path) - nothing has been mutated yet.
+	if(!CClouds__Render_orig)
+		return;
+
 	effectsForceAlphaBlock("Clouds");
 
 	// Sky/sky-dome entry probe (black-screen bisect). CClouds::Render is the
@@ -165,28 +171,6 @@ CClouds__Render_hygiene(void)
 		savedDevTex0 = (IDirect3DTexture9*)baseTex;
 	}
 
-	if(!CClouds__Render_orig){
-		// Nothing forced on this path — no restore to protect, no guard needed.
-		// The producer flag still wraps the original: the shared sprite flush
-		// must never force a non-additive pair over clouds (which draw
-		// natively ONE/ONE). Both producers now force the same ONE/ONE pair;
-		// this flag is the receipt label. POD writes, no SEH on this path.
-		if(CClouds__Render_orig){
-			spriteProducerWindowClouds(true);
-			CClouds__Render_orig();
-			spriteProducerWindowClouds(false);
-			// Stage-0 raster restore for this path too (park-and-set through
-			// L1, then the raw L3 texture that was bound when we entered).
-			if(cloudStage0FixOn)
-				restoreStage0Tex(savedTexRaster, savedDevTex0, "cloud_texraster_passthru");
-		}
-		// Release on BOTH sub-paths (orig present, or orig NULL and no draw).
-		if(savedDevTex0){
-			savedDevTex0->Release();
-			savedDevTex0 = NULL;
-		}
-		return;
-	}
 
 	// ---- save (pre-seeded so a failed Get restores sane values) ----
 	RwUInt32 sFilter  = rwFILTERLINEAR;
@@ -367,9 +351,9 @@ CClouds__Render_hygiene(void)
 	// below re-derives from sZEn/sZFunc via RwD3D9SetRenderState), so only
 	// the three replayed locals are corrected.
 	bool depthLegsCanonical = ((sZTest ? TRUE : FALSE) == TRUE) &&
-		(sZEnDrv == TRUE) &&
+		(sZEnDrv == (DWORD)TRUE) &&
 		(sZFuncDrv == (DWORD)D3DCMP_LESSEQUAL) &&
-		(sZEn == TRUE) &&
+		(sZEn == (DWORD)TRUE) &&
 		(sZFunc == (DWORD)D3DCMP_LESSEQUAL);
 	if(cloudZFixOn && !depthLegsCanonical){
 		if(dbglog_throttle("cloud_depthguard"))

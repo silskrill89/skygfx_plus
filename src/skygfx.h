@@ -1,5 +1,7 @@
 #pragma once
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #pragma warning(disable: 4244)	// int to float
 #pragma warning(disable: 4800)	// int to bool
 #pragma warning(disable: 4838)  // narrowing conversion
@@ -1323,6 +1325,7 @@ extern void *VelocityReconstruct;
 
 // INTZ Direct-Binding Depth Hook (DXVK compatibility)
 extern struct IDirect3DTexture9 *g_intzTex;
+extern volatile bool g_dllShuttingDown;
 extern struct IDirect3DSurface9 *g_intzSurf;
 void DepthHook_Install(struct IDirect3DDevice9 *device);
 void DepthHook_Suspend(void);
@@ -1331,6 +1334,7 @@ void DepthHook_ReleaseResources(void);
 
 // Vehicle legacy
 extern void *vehiclePipeVS;
+extern void *envCarVS, *envCarPS;
 extern void *vehiclePBRVS;
 extern void *ps2CarFxVS;
 extern void *specCarFxVS, *specCarFxPS;
@@ -1716,3 +1720,7 @@ bool Ragdoll_Activate(void *pPed);
 void Ragdoll_Deactivate(void *pPed);
 void Ragdoll_Shutdown(void);
 extern bool g_ragdollDeathEnable;
+
+// 2026-12-05: set during DLL_PROCESS_DETACH; the crash unhandled filter exits
+// silently (no Windows dialog) for post-detach ntdll/teardown faults.
+extern volatile bool g_dllShuttingDown;

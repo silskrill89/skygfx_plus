@@ -483,6 +483,8 @@ def get_shader_list():
         ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_xboxCar', 'xboxCarVS.cso'),
         ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_leedsCarFx', 'leedsCarFxVS.cso'),
         ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_mobileVehicle', 'mobileVehicleVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass1', 'neoVehiclePass1VS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass2', 'neoVehiclePass2VS.cso'),
         # neoVehiclePass1VS / neoVehiclePass2VS rows REMOVED — dead build
         # entries: CarPipe::vertexShaderPass1/2 are permanently NULL
         # (neoCarpipe.cpp CreateShaders), nothing loads those CSOs and the

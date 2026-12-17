@@ -88,7 +88,10 @@ VS_OUTPUT_VPBR main_vehiclePBR(VS_INPUT_VEH IN)
     OUT.Color.xyz += ambient * surfAmb;
     for(int i = 0; i < 7; i++){
         float l = max(0.0, dot(IN.Normal, -directDir[i]));
-        OUT.Color.xyz += l * directCol[i] * surfDiff;
+        // Match building PBR's attenuated live-sun response so vehicles
+        // sit in the terrain's energy range; local lights stay full.
+        const float sunDiffuseScale = (i == 0) ? 0.65 : 1.0;
+        OUT.Color.xyz += l * directCol[i] * surfDiff * sunDiffuseScale;
     }
     OUT.Color = saturate(OUT.Color);
     // Non-prelit prelight fallback (config->vehPrelightFallback, VS c28.x).
@@ -167,6 +170,8 @@ VS_OUTPUT_PS2 main_ps2CarFx(VS_INPUT_VEH IN)
         OUT.Texcoord0.y *= envXform.y;
         OUT.Texcoord0.xy += IN.Texcoord1;
         OUT.Texcoord0.xy *= -envXform.zw;
+    }else{
+        OUT.Texcoord0 = float2(0, 0);
     }
     OUT.Envcolor = float4(192.0, 192.0, 192.0, 0.0) / 128.0 * shininess_ps2 * lightmult_ps2;
 
@@ -216,12 +221,16 @@ VS_OUTPUT_SPEC main_specCarFx(VS_INPUT_VEH IN)
         OUT.Texcoord0.y *= envXform_spec.y;
         OUT.Texcoord0.xy += IN.Texcoord1;
         OUT.Texcoord0.xy *= -envXform_spec.zw;
+    }else{
+        OUT.Texcoord0 = float2(0, 0);
     }
     OUT.Envcolor = float4(192.0, 192.0, 192.0, 0.0) / 128.0 * shininess_spec * lightmult_spec;
 
     float3 ve = eyePos_spec - IN.Position.xyz;
     float3 V = length(ve) > 1e-6 ? normalize(ve) : float3(0, 0, 1);
-    float spec = pow(saturate(dot(IN.Normal, normalize(V + -directDir[0]))), 16);
+    float3 hv = V + -directDir[0];
+    float3 H = length(hv) > 1e-6 ? normalize(hv) : float3(0, 0, 1);
+    float spec = pow(saturate(dot(IN.Normal, H)), 16);
     OUT.Speccolor.rgb = spec * 3 * float3(0.75, 0.75, 0.75) * specularity_spec * lightmult_spec;
     OUT.Speccolor.a = 1.0;
 

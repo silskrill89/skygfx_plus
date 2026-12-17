@@ -55,6 +55,7 @@
 // reset, and an SEH __except path that restores everything the __try set.
 
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "depthhook.h"
@@ -455,12 +456,8 @@ PostFX_UnderwaterTick(void)
 
 		CPostEffects::ImmediateModeRenderStatesStore();
 		CPostEffects::ImmediateModeRenderStatesSet();
-		RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		stateProfileApply(SP_FullscreenPass, "Underwater");
 		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 		// s0: scene colour (front buffer), s1: live INTZ depth
 		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)CPostEffects::pRasterFrontBuffer);

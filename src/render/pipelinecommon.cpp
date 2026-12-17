@@ -178,6 +178,12 @@ RwRGBAReal GetTimecycleAmbient(void)
 	out.red   = (float)CTimeCycle_GetAmbientRed()   * mult * ambMult;
 	out.green = (float)CTimeCycle_GetAmbientGreen() * mult * ambMult;
 	out.blue  = (float)CTimeCycle_GetAmbientBlue()  * mult * ambMult;
+	{
+		extern RwRGBAReal PedLightFrame_Ambient(void);
+		RwRGBAReal frameAmb = PedLightFrame_Ambient();
+		if(frameAmb.red + frameAmb.green + frameAmb.blue > 1e-4f)
+			out = frameAmb;
+	}
 	ClampAmbientToSky(out); // night law: ambient can never exceed sky luminance (gated by ambientClampEnable)
 	// Absolute ambient floor (applies regardless of ambientClampEnable):
 	// lift ambient to at least ambientFloor luminance so geometry never goes
@@ -223,6 +229,14 @@ RwRGBAReal GetTimecycleAmbientPBR(void)
 		// GetTimecycleAmbient() already ran on the raw ambient; the floor
 		// is an explicit opt-in user override and must win.
 	}
+	// 2026-12-05: sky/IBL ambient bleed — keep the level, pull the hue
+	// toward its own luminance so shadowed surfaces keep their material
+	// colour instead of turning blue; direct sun still dominates lit areas.
+	float ambLuma = 0.2126f*out.red + 0.7152f*out.green + 0.0722f*out.blue;
+	const float kAmbientDesat = 0.45f;
+	out.red   += (ambLuma - out.red)   * kAmbientDesat;
+	out.green += (ambLuma - out.green) * kAmbientDesat;
+	out.blue  += (ambLuma - out.blue)  * kAmbientDesat;
 	if(dbglog_throttle("pbr_ambient"))
 		dbglog("[PBR-Ambient] final=(%.3f,%.3f,%.3f) floor=%.3f raw=(%.3f,%.3f,%.3f)",
 			out.red, out.green, out.blue,
@@ -449,7 +463,7 @@ pipeGetLeedsEnvMapMatrix(RpAtomic *atomic, float *out)
 	mat.pos.z = 0.0f;
 	mat.at.z = 0.0f;
 	if(RwV3dNormalize(&mat.at, &mat.at) == 0.0f)
-		mat.at.z = 1.0f;
+		mat.at.x = 1.0f;
 	mat.up.x = 0.0f;
 	mat.up.y = 0.0f;
 	mat.up.z = 1.0f;
@@ -854,6 +868,10 @@ CreateShaders(void)
 
 	// Vehicle legacy (needed by CAR_ENV/CAR_MODERN _Env path)
 	makeVS(IDR_VEHICLEVS, &vehiclePipeVS);
+	makeVS(IDR_ENVCARVS, &envCarVS);
+	makePS(IDR_ENVCARPS, &envCarPS);
+	if(envCarVS == NULL || envCarPS == NULL)
+		dbglog("  WARNING: envCarVS/PS not created (VS=%p PS=%p)", envCarVS, envCarPS);
 	makeVS(IDR_VEHICLEPBRVS, &vehiclePBRVS);
 	makeVS(IDR_PS2CARFXVS, &ps2CarFxVS);
 	makeVS(IDR_SPECCARFXVS, &specCarFxVS);
@@ -1541,14 +1559,10 @@ StateBlockEnforceCanonical(void)
 
 	bool blendDrift = (!!rwBlend) || (!!drvBlend) || (haveDev && !!devBlend);
 	if(blendDrift){
-		// Park-and-set (guaranteed transition, no value-compare skip can
-		// no-op it), flush, then raw pin — the pipeEnforceDepthContract
-		// doctrine. The park value TRUE is safe: no draw runs between the
-		// two sets, and blend is ALREADY on in the drift case.
-		pipeRwParkSet(rwRENDERSTATEVERTEXALPHAENABLE, TRUE, FALSE);
-		pipeL2ParkSet(D3DRS_ALPHABLENDENABLE, TRUE, FALSE);
-		_rwD3D9RenderStateFlushCache();
-		pipeL3Set(D3DRS_ALPHABLENDENABLE, FALSE);
+		// LOG-ONLY ASSERT (desync-family refactor 2026-12-10): the frame-end
+		// blend re-pin is demoted to reporting — the writers now hold
+		// cache==device by construction (3-layer unconditional sets, no
+		// elide), so residual drift is a source to chase, not paper over.
 	}
 
 	// ---- depth half: ZWRITE/ZTEST/ZFUNC (existing shared enforce) ----
@@ -1645,48 +1659,20 @@ pipeRepairSceneStartSync(const char *tag)
 	if(!(rBlend || rSrc || rDst || rZWrite || rZTest || rZFunc))
 		return;	// healthy: all three layers agree — silent, no writes
 
-	// ---- Repair: per diverged state, L2 park-and-set then raw L3 pin
-	// (pipeEnforceDepthContract doctrine order; L1 untouched — it IS
-	// the target). Park values are guaranteed != target so no cache or
-	// applied[] gate can no-op the transition.
-	if(rBlend){
-		pipeL2ParkSet(D3DRS_ALPHABLENDENABLE,
-			rwBlend ? FALSE : TRUE, rwBlend ? TRUE : FALSE);
-		pipeL3Set(D3DRS_ALPHABLENDENABLE, rwBlend ? TRUE : FALSE);
-	}
-	if(rSrc){
-		RwUInt32 park = (rwSrc == (RwUInt32)rwBLENDSRCALPHA) ?
-			(RwUInt32)rwBLENDINVSRCALPHA : (RwUInt32)rwBLENDSRCALPHA;
-		pipeL2ParkSet(D3DRS_SRCBLEND, park, rwSrc);
-		pipeL3Set(D3DRS_SRCBLEND, (DWORD)rwSrc);
-	}
-	if(rDst){
-		RwUInt32 park = (rwDst == (RwUInt32)rwBLENDINVSRCALPHA) ?
-			(RwUInt32)rwBLENDSRCALPHA : (RwUInt32)rwBLENDINVSRCALPHA;
-		pipeL2ParkSet(D3DRS_DESTBLEND, park, rwDst);
-		pipeL3Set(D3DRS_DESTBLEND, (DWORD)rwDst);
-	}
-	if(rZWrite){
-		pipeL2ParkSet(D3DRS_ZWRITEENABLE,
-			rwZWrite ? FALSE : TRUE, rwZWrite ? TRUE : FALSE);
-		pipeL3Set(D3DRS_ZWRITEENABLE, rwZWrite ? TRUE : FALSE);
-	}
-	if(rZTest){
-		pipeL2ParkSet(D3DRS_ZENABLE,
-			rwZTest ? D3DZB_FALSE : D3DZB_TRUE,
-			rwZTest ? D3DZB_TRUE : D3DZB_FALSE);
-		pipeL3Set(D3DRS_ZENABLE, rwZTest ? D3DZB_TRUE : D3DZB_FALSE);
-	}
-	if(rZFunc){
-		DWORD park = (drvZFunc == D3DCMP_ALWAYS) ?
-			D3DCMP_LESSEQUAL : D3DCMP_ALWAYS;
-		pipeL2ParkSet(D3DRS_ZFUNC, park, drvZFunc);
-		pipeL3Set(D3DRS_ZFUNC, drvZFunc);
-	}
-
-	// Commit pending[] while it holds our targets (same idiom as
-	// pipeEnforceDepthContract / pipeApplyWorldBaseline step 2->3).
+	// SCENE-START BASELINE (2026-12-10): this is an EDGE, not a mid-frame
+	// repair — establishing cache==device at scene start is the ONE
+	// legitimate repair point (the user's directive demotes MID-FRAME
+	// mutations only). Push the rw-cache values to the device so the
+	// game's subsequent cache-hit sets write through. Then commit pending[].
 	_rwD3D9RenderStateFlushCache();
+	if(d3d9device){
+		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, (DWORD)(!!rwBlend));
+		d3d9device->SetRenderState(D3DRS_SRCBLEND,        (DWORD)rwSrc);
+		d3d9device->SetRenderState(D3DRS_DESTBLEND,       (DWORD)rwDst);
+		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE,    (DWORD)(!!rwZWrite));
+		d3d9device->SetRenderState(D3DRS_ZENABLE,         (DWORD)(!!rwZTest));
+		d3d9device->SetRenderState(D3DRS_ZFUNC,           (DWORD)drvZFunc);
+	}
 
 	// Throttled receipt naming the repaired states (first hit always
 	// logs — one-shot, never starved — then the shared 2s bucket).
@@ -2468,8 +2454,8 @@ pipeExitAlphaMode(PipeAlphaState saved)
 		 saved.alphaBlendEnable    != saved.alphaBlendEnableDev);
 	faithfulDiverged = faithfulDiverged ||
 		((saved.capMask & PAACAP_TESTENABLE) &&
-		 (saved.alphaTestEnable != TRUE ||
-		  saved.alphaTestEnableDev != TRUE));
+		 (saved.alphaTestEnable != (RwUInt32)TRUE ||
+		  saved.alphaTestEnableDev != (RwUInt32)TRUE));
 	faithfulDiverged = faithfulDiverged ||
 		((saved.capMask & PAACAP_BLENDOP) &&
 		 (saved.blendOp != (RwUInt32)D3DBLENDOP_ADD ||
@@ -2516,7 +2502,7 @@ pipeExitAlphaMode(PipeAlphaState saved)
 //     owns ALPHATESTENABLE=TRUE — unchanged.
 //
 //   * vehiclePipe.cpp Switch (~:4401-4577): was a PARTIAL GAP; resolved
-//     2026-11-27 � the layer-3 re-assert now reads the captured values
+//     2026-11-27 � the layer-3 re-assert now reads the captured values
 //     code, vehiclePipe.cpp is outside this change's write scope: right
 //     after pipeExitAlphaMode it re-asserts a blend quartet at layer (3)
 //     raw (vehiclePipe.cpp:3289-3296) with ALPHABLENDENABLE derived from

@@ -43,6 +43,7 @@
 // d3d9device null-guarded raw writes (pedOpaqueEnforce idiom).
 
 #include "skin.h"
+#include "statecontract.h"
 #include "texalpha.h"	// TexAlpha_Classify / TAC_* (per-raster cached, cheap)
 #include "texdefs.h"	// TexDefsGetD3DTexture — L3 pin (pedStage0Resync idiom)
 
@@ -76,7 +77,7 @@ Skin_Init(void)
 // field-for-field into the module-owned SkinOpaqueState (peds_pipe.h).
 // ===========================================================================
 
-static void
+void
 skinOpaqueCapture(SkinOpaqueState *s)
 {
 	// Pre-seed canonical values: a failed Get leaves the out-param untouched,
@@ -135,7 +136,7 @@ skinOpaqueCapture(SkinOpaqueState *s)
 	if(s->devAlphaRef > 255) s->devAlphaRef = 1;
 }
 
-static bool
+bool
 skinOpaqueDiverged(const SkinOpaqueState *s)
 {
 	return s->rwVtxAlpha != FALSE ||
@@ -150,7 +151,7 @@ skinOpaqueDiverged(const SkinOpaqueState *s)
 	       s->rwAlphaRef != 1 || s->drvAlphaRef != 1 || s->devAlphaRef != 1;
 }
 
-static void
+void
 skinOpaqueEnforce(const SkinOpaqueState *cap, int alphaTestEnable)
 {
 	// ===== §8 net-cost rule — compare-then-write =====
@@ -179,7 +180,9 @@ skinOpaqueEnforce(const SkinOpaqueState *cap, int alphaTestEnable)
 	// texels as SOLID RGB — head-part textures carry chroma-green in alpha=0
 	// regions. Blend by the texel's own alpha instead; opaque texels (a=255)
 	// are visually unchanged under SRCALPHA/INVSRCALPHA.
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(alphaTestEnable ? FALSE : TRUE));
+	StateProfile scProfile = alphaTestEnable ? SP_PedSkinOpaque : SP_Faded;
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+		(void*)stateProfileValue(scProfile, SC_BlendEnable));
 	if(!alphaTestEnable){
 		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
 		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
@@ -192,10 +195,10 @@ skinOpaqueEnforce(const SkinOpaqueState *cap, int alphaTestEnable)
 	}
 
 	// L2 RW driver cache.
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, alphaTestEnable ? FALSE : TRUE);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(scProfile, SC_BlendEnable));
 	if(!alphaTestEnable){
-		RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-		RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+		RwD3D9SetRenderState(D3DRS_SRCBLEND, stateProfileValue(scProfile, SC_SrcBlend));
+		RwD3D9SetRenderState(D3DRS_DESTBLEND, stateProfileValue(scProfile, SC_DestBlend));
 	}
 	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 	RwD3D9SetRenderState(D3DRS_ZENABLE, TRUE);
@@ -212,10 +215,10 @@ skinOpaqueEnforce(const SkinOpaqueState *cap, int alphaTestEnable)
 
 	// L3 raw device (repairs drift the caches cannot see).
 	if(d3d9device){
-		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, alphaTestEnable ? FALSE : TRUE);
+		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(scProfile, SC_BlendEnable));
 		if(!alphaTestEnable){
-			d3d9device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-			d3d9device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+			d3d9device->SetRenderState(D3DRS_SRCBLEND, stateProfileValue(scProfile, SC_SrcBlend));
+			d3d9device->SetRenderState(D3DRS_DESTBLEND, stateProfileValue(scProfile, SC_DestBlend));
 		}
 		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 		d3d9device->SetRenderState(D3DRS_ZENABLE, TRUE);
@@ -227,9 +230,10 @@ skinOpaqueEnforce(const SkinOpaqueState *cap, int alphaTestEnable)
 		}else
 			d3d9device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
 	}
+	stateContractReceipt("ped_blend", "SkinOpaqueEnforce", scProfile, NULL, 3);
 }
 
-static void
+void
 skinOpaqueRestore(const SkinOpaqueState *s)
 {
 	// L1 rw cache. ZWRITE is deliberately absent: the sticky-repair block in
@@ -619,6 +623,63 @@ SkinEntryContract(PedPipeState *st)
 // no cutscene 0.15 special.
 // ===========================================================================
 
+struct PedLightFrame
+{
+	RwRGBAReal ambient;
+	RwRGBAReal direct;
+	bool valid;
+};
+static PedLightFrame s_pedLightFrame = {};
+static RwRGBAReal s_pedDirSaved = {};
+static int s_pedDirDepth = 0;
+
+static bool
+pedLightIsBlack(const RwRGBAReal &c)
+{
+	const float eps = 1e-4f;
+	return c.red < eps && c.green < eps && c.blue < eps;
+}
+
+void
+PedLightFrame_Capture(void)
+{
+	extern RwRGBAReal &AmbientLightColourForFrame_PedsCarsAndObjects;
+	extern RwRGBAReal &DirectionalLightColourForFrame;
+	RwRGBAReal amb = AmbientLightColourForFrame_PedsCarsAndObjects;
+	if(pedLightIsBlack(amb) && pAmbient && !pedLightIsBlack(pAmbient->color))
+		amb = pAmbient->color;
+	RwRGBAReal dir = DirectionalLightColourForFrame;
+	if(pedLightIsBlack(dir) && pDirect && !pedLightIsBlack(pDirect->color))
+		dir = pDirect->color;
+	if(pedLightIsBlack(dir) && s_pedLightFrame.valid &&
+	   !pedLightIsBlack(s_pedLightFrame.direct))
+		dir = s_pedLightFrame.direct;
+	s_pedLightFrame.ambient = amb;
+	s_pedLightFrame.direct = dir;
+	s_pedLightFrame.valid = true;
+	if(dbglog_throttle("ped_light_frame"))
+		dbglog("[PedLightFrame] amb=(%.3f,%.3f,%.3f) dir=(%.3f,%.3f,%.3f)",
+		       amb.red, amb.green, amb.blue, dir.red, dir.green, dir.blue);
+}
+
+RwRGBAReal
+PedLightFrame_Ambient(void)
+{
+	if(s_pedLightFrame.valid)
+		return s_pedLightFrame.ambient;
+	extern RwRGBAReal &AmbientLightColourForFrame_PedsCarsAndObjects;
+	return AmbientLightColourForFrame_PedsCarsAndObjects;
+}
+
+RwRGBAReal
+PedLightFrame_Direct(void)
+{
+	if(s_pedLightFrame.valid)
+		return s_pedLightFrame.direct;
+	extern RwRGBAReal &DirectionalLightColourForFrame;
+	return DirectionalLightColourForFrame;
+}
+
 void
 SkinAmbientOverrideEnter(PedPipeState *st)
 {
@@ -628,7 +689,13 @@ SkinAmbientOverrideEnter(PedPipeState *st)
 		return;
 
 	st->ambSaved = pAmbient->color;
-	RwRGBAReal tcAmbient = GetTimecycleAmbient();
+	// Use the game's per-frame ped ambient (stable) instead of the timecycle
+	// ambient (alternates 0.147<->0.022 at portals/interior boundaries).
+	// GetTimecycleAmbient() flickers because the game re-samples the
+	// interior/exterior blend every frame; AmbientLightColourForFrame_
+	// PedsCarsAndObjects is the smooth per-frame value the ped pipeline
+	// actually wants (main.cpp:1001, address 0xC886C4).
+	RwRGBAReal tcAmbient = PedLightFrame_Ambient();
 	// Guard (log-forensics 2026-10-30 #4): never publish PURE BLACK ambient
 	// to the skin pipe unless the black is genuine — i.e. the game's own
 	// saved ambient is black too (true night / blackout). The 04:38 run
@@ -659,6 +726,10 @@ SkinAmbientOverrideEnter(PedPipeState *st)
 	   pAmbient->color.alpha != tcAmbient.alpha)
 		pAmbient->color = tcAmbient;
 	st->ambOverridden = 1;
+	if(pDirect && s_pedDirDepth++ == 0){
+		s_pedDirSaved = pDirect->color;
+		pDirect->color = PedLightFrame_Direct();
+	}
 	if(dbglog_throttle("ped_ambient"))
 		dbglog("[Ped] pAmbient override: (%.3f,%.3f,%.3f)",
 			tcAmbient.red, tcAmbient.green, tcAmbient.blue);
@@ -672,6 +743,8 @@ SkinAmbientOverrideExit(PedPipeState *st)
 	if(!st->ambOverridden)	// re-entrant: restore only after a matching enter
 		return;
 	st->ambOverridden = 0;
+	if(pDirect && s_pedDirDepth > 0 && --s_pedDirDepth == 0)
+		pDirect->color = s_pedDirSaved;
 	if(pAmbient){
 		if(pAmbient->color.red   != st->ambSaved.red ||
 		   pAmbient->color.green != st->ambSaved.green ||

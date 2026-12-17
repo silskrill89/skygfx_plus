@@ -22,6 +22,7 @@
 //     unconditional (dbglog_once) + throttled recurrence.
 
 #include "particles_gpu.h"
+#include "statecontract.h"
 #include "skygfx.h"
 #include "texalpha.h"	// TexAlpha_Classify — the ONE classification entry point
 #include "texdefs.h"	// N9 miss policy — the sentinel/miss discriminator
@@ -721,9 +722,9 @@ GPUParticles_FrameFlush(const char *tag)
 	// particle pass can never leave L1/L2/L3 disagreeing (the old raw L3-only
 	// writes desynced the rw + driver caches — the master-fault source).
 	pipeDeviceStateSet(D3DRS_ZWRITEENABLE, FALSE);
-	pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, TRUE);
-	pipeDeviceStateSet(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-	pipeDeviceStateSet(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+	pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_Faded, SC_BlendEnable));
+	pipeDeviceStateSet(D3DRS_SRCBLEND, stateProfileValue(SP_Faded, SC_SrcBlend));
+	pipeDeviceStateSet(D3DRS_DESTBLEND, stateProfileValue(SP_Faded, SC_DestBlend));
 	pipeDeviceStateSet(D3DRS_BLENDOP, D3DBLENDOP_ADD);
 	pipeDeviceStateSet(D3DRS_ALPHATESTENABLE, FALSE);
 	pipeDeviceStateSet(D3DRS_CULLMODE, D3DCULL_NONE);

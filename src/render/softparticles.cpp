@@ -6,6 +6,7 @@
 // Called once from injectDelayedPatches via hookSplashFoamFix (neopipe.h decl).
 // 
 #include "skygfx.h"
+#include "statecontract.h"
 #include "neopipe.h"
 #include <DirectXMath.h>
 #include "MemoryMgr.h"
@@ -233,17 +234,18 @@ FxDrawPinEnter(FxDrawPin *p, bool forceAlpha)
 	// per-prim RwRenderStateSet reads against (0x4A2D0B no-ops when the
 	// cache already holds the value); L2/L3 make the DEVICE obey even when
 	// L1 no-ops. Authored (5,2) prims still transition to their own pair.
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE,
+		(void*)(stateProfileValue(SP_Faded, SC_BlendEnable) ? TRUE : FALSE));
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-	RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-	RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_Faded, SC_BlendEnable));
+	RwD3D9SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_Faded, SC_SrcBlend));
+	RwD3D9SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_Faded, SC_DestBlend));
 	RwD3D9SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
 	if(d3d9device){
-		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-		d3d9device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-		d3d9device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+		d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_Faded, SC_BlendEnable));
+		d3d9device->SetRenderState(D3DRS_SRCBLEND, stateProfileValue(SP_Faded, SC_SrcBlend));
+		d3d9device->SetRenderState(D3DRS_DESTBLEND, stateProfileValue(SP_Faded, SC_DestBlend));
 		d3d9device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
 	}
 }

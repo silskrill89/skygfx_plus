@@ -298,8 +298,6 @@ static char s_settingFilter[96] = "";
 // "Changed only" (P3-1): hide rows still at their parser default. Combined
 // with the text filter inside RowMatches, so every pane gets it for free.
 static bool s_filterChanged = false;
-static char s_copyStatus[160] = "";
-static double s_copyStatusTime = 0.0;
 
 static void
 RefreshCfgList(void)
@@ -797,7 +795,7 @@ BuildSettingRows(void)
 	rEo("buildingPipe", "Building pipe", &config->buildingPipe, s_buildNames, 0, PipeRowEdit,
 		"Raw pipe edit: ivMode is re-synced ONLY if this change crosses the IV\nfamily boundary (grade follows the pipes); otherwise the explicit ivMode\nvalue is left alone.");
 	rEo("vehiclePipe", "Vehicle pipe", &config->vehiclePipe, s_vehNames, 0, PipeRowEdit,
-		"Raw pipe edit: ivMode is re-synced ONLY if this change crosses the IV\nfamily boundary (grade follows the pipes); otherwise the explicit ivMode\nvalue is left alone.");
+		"Same IV-family sync rule as the building pipe row.");
 	rE("waterStyle", "Water style", &config->waterStyle, s_waterSty, 0);
 	rE("colorFilter", "Colour filter", &config->colorFilter, s_cfNames, 0);
 	// colorFilterEnable gate: bound here in the Effects group (it used to be
@@ -842,8 +840,9 @@ BuildSettingRows(void)
 	rW("neoWaterDrops", "Neo water drops", &config->neoWaterDrops);
 	rW("neoBloodDrops", "Neo blood drops", &config->neoBloodDrops);
 
+	G("Lighting", "Lighting");
+	rW("forwardPlusEnable", "Forward+ cluster lighting", &config->forwardPlusEnable);
 	G("Main", "Rendering features");
-	rW("forwardPlusEnable", "Forward+ lighting", &config->forwardPlusEnable);
 	// forwardPlusDebug retagged to the Diagnostics section (was here).
 	rWn("normalMapEnable", "Normal mapping", &config->normalMapEnable,
 		"Needs the RW normal-map plugin (gHasExternalNormalMapPlugin).");
@@ -979,7 +978,7 @@ BuildSettingRows(void)
 		"Physics/render gate for the death-ragdoll replacement of the stock\n"
 		"death animation. Retagged here from the Switchboard's feature list.");
 
-	G("Main", "Lighting & ambient");
+	G("Lighting & Sky", "Lighting & ambient");
 	rFn("ambientMult", "Ambient multiplier", &config->ambientMult, 0.0f, 2.0f,
 		"Global multiplier applied to timecycle ambient at upload\n"
 		"(GetTimecycleAmbient, pipelinecommon.cpp). 1.0 = vanilla; 0.0-2.0.");
@@ -998,12 +997,12 @@ BuildSettingRows(void)
 	rFn("pbrIblAmbientWeight", "IBL ambient weight", &config->pbrIblAmbientWeight, 0.0f, 2.0f,
 		"Dynamic-sky hemisphere ambient weight (0 = off, 0.5 default, 1 = full).");
 
-	G("Main", "Grass");
+	G("Vegetation", "Grass");
 	rW("grassAddAmbient", "Add ambient", &config->grassAddAmbient);
 	rW("grassBackfaceCull", "Backface cull", &config->backfaceCull);
 	rW("grassFixPlacement", "Fix placement", &config->fixGrassPlacement);
 
-	G("Main", "Sun & lens");
+	G("Lighting & Sky", "Sun & lens");
 	rFn("sunCoronaIntensity", "Corona intensity", &config->sunCoronaIntensity, 0.0f, 2.0f,
 		"Scales the timecycle sun corona RGB (documented range 0.0-2.0, default 0.4).");
 	rFn("sunCoreIntensity", "Core intensity", &config->sunCoreIntensity, 0.0f, 2.0f,
@@ -1013,7 +1012,7 @@ BuildSettingRows(void)
 	rFn("sunStreakSize", "Streak size", &config->sunStreakSize, 0.0f, 2.0f,
 		"Scales spriteSize / lens-flare streak size (0.0-2.0, default 0.6).");
 
-	G("Main", "Weather & timecycle");
+	G("Lighting & Sky", "Weather & timecycle");
 	rE("lightningIlluminatesWorld", "Lightning illuminates", &config->lightningIlluminatesWorld, s_lightning, 0);
 	rEn("coronaZtest", "Corona z-test", &config->coronaZtest, s_corona, -1,
 		"No code patch is written (SilentPatchSA owns the corona z-test bytes at 0x6FB17C).\n"
@@ -1024,7 +1023,7 @@ BuildSettingRows(void)
 		"0 = vanilla CColourSet ambient/direct flow (default).\n"
 		"1 = legacy exp-19 behaviour: apply weathers2.dat set-2 at t=1.0.");
 
-	G("Main", "Dual-pass detail");
+	G("Advanced", "Dual-pass detail");
 	rW("dualPassDefault", "Dual-pass default", &config->dualPassDefault);
 	rW("dualPassBuilding", "Dual-pass buildings", &config->dualPassBuilding);
 	rW("dualPassVehicle", "Dual-pass vehicles", &config->dualPassVehicle);
@@ -1034,11 +1033,11 @@ BuildSettingRows(void)
 	rI("zwriteThresholdGrass", "Alpha threshold (grass)", &config->zwriteThresholdGrass, 0, 255);
 	rI("zwriteThresholdPed", "Alpha threshold (ped)", &config->zwriteThresholdPed, 0, 255);
 
-	G("Main", "PS2 modulate detail");
+	G("Advanced", "PS2 modulate detail");
 	rW("ps2ModulateBuilding", "PS2 modulate buildings", &config->ps2ModulateBuilding);
 	rW("ps2ModulateGrass", "PS2 modulate grass", &config->ps2ModulateGrass);
 
-	G("Main", "Normal mapping detail");
+	G("Advanced", "Normal mapping detail");
 	rFn("normalMapIntensity", "Normal map intensity", &config->normalMapIntensity, 0.0f, 2.0f,
 		"Live when normalMapEnable=1 and the RW normal-map plugin is present.\n"
 		"readIniFile does not clamp this key; 1.0 is the default.");
@@ -1046,7 +1045,7 @@ BuildSettingRows(void)
 		"1 = normal maps only on the player vehicle (texdefs.cpp player scope).\n"
 		"0 = all vehicles allowed by the plugin.");
 
-	G("Main", "Normal buffer detail");
+	G("Advanced", "Normal buffer detail");
 	rF("normalBufferOffset", "Normal buffer offset", &config->normalBufferOffset, 0.0f, 2.0f);
 	rF("normalBufferScale", "Normal buffer scale", &config->normalBufferScale, 0.0f, 2.0f);
 
@@ -1055,7 +1054,7 @@ BuildSettingRows(void)
 
 	// Diagnostics section (postfxDumpDebug retagged out of the Switchboard;
 	// diagLevel + debugOverlay rows live there too).
-	G("Diagnostics", "Debug switches");
+	G("Advanced", "Debug switches");
 	rW("postfxDumpDebug", "PostFX dump debug", &config->postfxDumpDebug);
 	// forwardPlusDebug: 0 = off, 1 = tile overlay, 2 = tiles + legend
 	// (forwardplus.cpp FpUpdateDebugView). The compact 0/1 checkbox stays on
@@ -1557,7 +1556,7 @@ BuildSettingRows(void)
 	// ================= TAB: Profiler =================
 	// The two switches live here (plain toggles, no mode semantics); the live
 	// readout below them is drawn by DrawProfilerTab().
-	G("Profiler", "Profiler switches");
+	G("Advanced", "Profiler switches");
 	A("profilerEnable", "Profile", RK_BOOL, &config->profilerEnable, 0, 0, NULL, 0, profilerEnableRowEdit,
 		"Profiler master switch (default ON this testing round).\n"
 		"Collects PF_SCOPE CPU (QPC) timings, frame time, draw/vert/tri and\n"
@@ -1570,17 +1569,17 @@ BuildSettingRows(void)
 		"session and falls back to CPU timings if CreateQuery fails.");
 
 	// ================= TAB: Utility =================
-	G("Utility", "Utility noise texture");
+	G("Advanced", "Utility noise texture");
 	A("NoiseQuality", "Noise quality", RK_NOISEQ, NULL, 0, 0, s_noise, 0, NULL,
 		"[General] NoiseQuality -> tile resolution 0=32, 1=128, 2=512, >=3=1024.\nStatic in main.cpp, written through the menu accessors. The old regen that\napplied it is gone (SkyNoise owns the tile, built lazily at first bind), so\nthe value is round-tripped through the INI only.");
 
-	G("Utility", "Hotkeys");
+	G("Advanced", "Hotkeys");
 	rIn("keySwitch", "Menu hotkey (scan code)", &config->keys[0], 0, 512,
 		"Hex in the INI (readhex). Applied live - the key poll reads config->keys.");
 	rIn("keyReload", "Reload hotkey (scan code)", &config->keys[1], 0, 512,
 		"Hex in the INI (readhex). Applied live - the key poll reads config->keys.");
 
-	G("Utility", "Startup-only keys (restart required)");
+	G("Advanced", "Startup-only keys (restart required)");
 	rS8("disableClouds", "disableClouds", &disableClouds);
 	rS8("disableGamma", "disableGamma", &disableGamma);
 	rS8("fixPcCarLight", "fixPcCarLight", &fixPcCarLight);
@@ -1599,7 +1598,7 @@ BuildSettingRows(void)
 		"1 = legacy 7-light path when the tile list is empty (default),\n"
 		"0 = always bind the cluster path. Restart required.");
 
-	G("Utility", "Read by readIniFile but absent from skygfx.ini");
+	G("Advanced", "Read by readIniFile but absent from skygfx.ini");
 	rN("ps2grassFiles", "ps2grassFiles",
 		"PARSER DISABLED: the read line is commented out in readIniFile.\nListed so it is not silently invisible.");
 
@@ -2983,10 +2982,10 @@ struct MenuSection {
 
 // Custom pane bodies (each draws its own glass header):
 static void DrawMainPane(void);
-static void DrawProfilerPane(void);
 static void DrawReferencePane(void);
 static void DrawAllSettingsTab(void);	// defined below (own header inside)
-	static void DrawAdvancedPane(void);	// defined below (collapsible groups)
+	static void DrawAdvancedPane(void);
+static void DrawLightingPane(void);	// defined below (collapsible groups)
 static bool EffectSwitchOn(int sw);		// defined below (master-switch readout)
 
 static const MenuSection s_menuSections[] = {
@@ -3059,6 +3058,9 @@ static const MenuSection s_menuSections[] = {
 	{ "Vegetation", "Vegetation", MC_GRAPHICS,
 	  "Grass and tree features: instancing, wind, alpha profile, per-plant variance.",
 	  -1, NULL },
+	{ "Lighting", "Lighting", MC_GRAPHICS,
+	  "Forward+ cluster lighting and its debug view. Works with any pipeline preset.",
+	  -1, DrawLightingPane },
 	{ "Lighting & Sky", "Lighting & Sky", MC_GRAPHICS,
 	  "Ambient, sun, lens, weather and timecycle controls.",
 	  -1, NULL },
@@ -3160,16 +3162,42 @@ DrawSectionPane(const MenuSection &s)
 }
 
 static void
+DrawLightingPane(void)
+{
+	DrawGlassHeader("Lighting  //  Forward+ clusters", ImVec2(0.0f, 28.0f));
+	DrawAccentSeparator();
+	ImGui::TextDisabled("Forward+ clustered lighting is independent of the pipe preset; deferred post-effects stay hybrid-compatible when enabled.");
+	bool fp = (config->forwardPlusEnable != 0);
+	if(ImGui::Checkbox("Forward+ cluster lighting", &fp)){
+		config->forwardPlusEnable = fp ? 1 : 0;
+		refreshIni();
+	}
+	bool dbg = (config->forwardPlusDebug != 0);
+	if(ImGui::Checkbox("Forward+ cluster debug", &dbg)){
+		config->forwardPlusDebug = dbg ? 1 : 0;
+		refreshIni();
+	}
+	if(config->forwardPlusEnable){
+		extern int g_fpGpuLightCount;
+		extern int g_fpNumLights;
+		extern void ForwardPlus_StatsText(char *out, int outSize);
+		ImGui::TextDisabled("Forward+ lights: %d (collected %d)", g_fpGpuLightCount, g_fpNumLights);
+		char fpLine[320];
+		ForwardPlus_StatsText(fpLine, sizeof(fpLine));
+		ImGui::TextDisabled("%s", fpLine);
+	}
+	DrawAccentSeparator();
+	DrawRowsForTab("Lighting", s_settingFilter);
+}
+
+static void
 DrawAdvancedPane(void)
 {
 	std::vector<SettingRow> &rows = GetSettingRows();
 	DrawGlassCollapsingHeader("Shields & State integrity", true);
 	DrawRowsFrom(rows, "Shields", s_settingFilter);
-	DrawGlassCollapsingHeader("Textures & Noise", true);
-	DrawRowsFrom(rows, "Utility", s_settingFilter);
-	DrawGlassCollapsingHeader("Diagnostics", true);
-	DrawRowsFrom(rows, "Diagnostics", s_settingFilter);
-	DrawRowsFrom(rows, "Profiler", s_settingFilter);
+	DrawGlassCollapsingHeader("Textures, diagnostics, hotkeys & profiler", true);
+	DrawRowsFrom(rows, "Advanced", s_settingFilter);
 	DrawGlassCollapsingHeader("INI Keys", true);
 	DrawReferencePane();
 	DrawGlassCollapsingHeader("All Settings", true);
@@ -3607,118 +3635,8 @@ DrawEffectiveSummary(void)
 //   saveConfigTo already writes the Config keys. A handful of menu-editable
 //   keys live outside Config (waterFresnelSplit, cloud sub-fix fields) or are
 //   startup-only globals. The menu writes those back on Save INI / Save as
-//   New Config, and the Copy action renders the exact current values in INI
-//   syntax for a bug report without touching disk.
+//   New Config.
 // ============================================================
-static bool
-KeyUsesStrAssoc(const char *key)
-{
-	return !strcmp(key, "pipeline") || !strcmp(key, "buildingPipe") ||
-	       !strcmp(key, "vehiclePipe") || !strcmp(key, "colorFilter") ||
-	       !strcmp(key, "waterStyle") || !strcmp(key, "radiosity") ||
-	       !strcmp(key, "infraredVision") || !strcmp(key, "nightVision") ||
-	       !strcmp(key, "grainFilter");
-}
-
-static bool
-RowIniValue(const SettingRow &r, char *buf, int n)
-{
-	switch(r.kind){
-	case RK_BOOL:   snprintf(buf, n, "%d", (*(int*)r.ptr) ? 1 : 0); return true;
-	case RK_BOOL8:  snprintf(buf, n, "%d", (*(bool*)r.ptr) ? 1 : 0); return true;
-	case RK_INT:
-		if(!strcmp(r.key, "keySwitch") || !strcmp(r.key, "keyReload"))
-			snprintf(buf, n, "0x%X", *(int*)r.ptr);
-		else
-			snprintf(buf, n, "%d", *(int*)r.ptr);
-		return true;
-	case RK_FLOAT:  snprintf(buf, n, "%.6g", (double)*(float*)r.ptr); return true;
-	case RK_ENUM:{
-		int v = *(int*)r.ptr;
-		if(KeyUsesStrAssoc(r.key) && r.names){
-			int i = v - r.base;
-			const char *nm = EnumNameAt(r.names, i);
-			if(nm){ snprintf(buf, n, "%s", nm); return true; }
-		}
-		snprintf(buf, n, "%d", v);
-		return true;}
-	case RK_STATIC:
-		if(r.ptr){ snprintf(buf, n, "%d", *(int*)r.ptr); return true; }
-		return false;
-	case RK_STATICB:
-		if(r.ptr){ snprintf(buf, n, "%d", (*(bool*)r.ptr) ? 1 : 0); return true; }
-		return false;
-	case RK_STATICF:
-		if(r.ptr){ snprintf(buf, n, "%.6g", (double)*(float*)r.ptr); return true; }
-		return false;
-	case RK_NOISEQ:
-		snprintf(buf, n, "%d", menuGetNoiseQuality());
-		return true;
-	case RK_INIINT:
-		snprintf(buf, n, "%d", ReadCurrentIniInt(r.key, 1));
-		return true;
-	default:
-		return false;
-	}
-}
-
-static void
-BuildIniClipboard(std::string &out, int *count)
-{
-	out.clear();
-	if(count)
-		*count = 0;
-	std::vector<SettingRow> &rows = GetSettingRows();
-	const char *sections[] = { "SkyGfx", "General" };
-	for(int si = 0; si < 2; si++){
-		bool header = false;
-		std::vector<std::string> seen;
-		for(size_t i = 0; i < rows.size(); i++){
-			const SettingRow &r = rows[i];
-			if(strcmp(RowSection(r), sections[si]) != 0)
-				continue;
-			if(strcmp(r.key, "ps2grassFiles") == 0)
-				continue;
-			bool dup = false;
-			for(size_t j = 0; j < seen.size(); j++)
-				if(seen[j] == r.key){ dup = true; break; }
-			if(dup)
-				continue;
-			seen.push_back(r.key);
-			char val[128];
-			if(!RowIniValue(r, val, sizeof(val)))
-				continue;
-			if(!header){
-				if(!out.empty())
-					out += "\n";
-				out += "[";
-				out += sections[si];
-				out += "]\n";
-				header = true;
-			}
-			out += r.key;
-			out += "=";
-			out += val;
-			out += "\n";
-			if(count)
-				(*count)++;
-		}
-	}
-}
-
-static void
-CopySettingsAsIni(void)
-{
-	std::string out;
-	int n = 0;
-	BuildIniClipboard(out, &n);
-	ImGui::SetClipboardText(out.c_str());
-	snprintf(s_copyStatus, sizeof(s_copyStatus), "Copied %d keys to the clipboard.", n);
-	s_copyStatusTime = ImGui::GetTime();
-	if(dbglog_throttle("ini_copy"))
-		dbglog("[Menu] copied %d current settings as INI", n);
-}
-
 // saveConfigTo() omits these keys: either they live outside Config
 // (waterFresnelSplit / cloud sub-fix fields) or they are startup globals read by
 // main.cpp's patch installers. Write them next to the normal save so the
@@ -3883,14 +3801,6 @@ DrawAllSettingsTab(void)
 // Profiler pane: live pass/frame timings, draw counters, shader binds.
 // Instrumentation lives in src/render/profiler.cpp (PF_SCOPE); this pane
 // only reads its snapshot accessors.
-static void
-DrawProfilerPane(void)
-{
-	DrawGlassHeader("Profiler  //  live timings", ImVec2(0.0f, 28.0f));
-	DrawAccentSeparator();
-	DrawProfilerTab();
-}
-
 // INI Keys pane: full inventory, greys included, filterable.
 static void
 DrawReferencePane(void)
@@ -4255,14 +4165,14 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 					char cfgDir[MAX_PATH];
 					snprintf(cfgDir, MAX_PATH, "%sconfigs", asipath);
 					CreateDirectoryA(cfgDir, NULL);
-					snprintf(cfgPath, MAX_PATH, "%sconfigs\%s.ini", asipath, s_cfgNameBuf);
+					snprintf(cfgPath, MAX_PATH, "%sconfigs\\%s.ini", asipath, s_cfgNameBuf);
 					saveConfigTo(cfgPath);
 					MenuWriteMissingIniKeys(cfgPath);
 					RefreshCfgList();
 					s_cfgSel = s_cfgNameBuf;
 					s_cfgNameBuf[0] = 0;
 				}else if(!s_cfgSel.empty()){
-					snprintf(cfgPath, MAX_PATH, "%sconfigs\%s.ini", asipath, s_cfgSel.c_str());
+					snprintf(cfgPath, MAX_PATH, "%sconfigs\\%s.ini", asipath, s_cfgSel.c_str());
 					saveConfigTo(cfgPath);
 					MenuWriteMissingIniKeys(cfgPath);
 				}
@@ -4270,7 +4180,7 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 			ImGui::SameLine();
 			if(ImGui::Button("Load") && !s_cfgSel.empty()){
 				char cfgPath[MAX_PATH];
-				snprintf(cfgPath, MAX_PATH, "%sconfigs\%s.ini", asipath, s_cfgSel.c_str());
+				snprintf(cfgPath, MAX_PATH, "%sconfigs\\%s.ini", asipath, s_cfgSel.c_str());
 				loadConfigFile(cfgPath);
 			}
 		}
@@ -4390,8 +4300,21 @@ static void
 DebugOverlayFormatText(char *out, size_t cap)
 {
 	if(!out || cap == 0) return;
-	snprintf(out, cap, "%s | F %u | C 0x%04X",
-		DebugBuildStamp(), DebugFrameId(), DebugFrameCode());
+	static ULONGLONG s_fpsTick = 0;
+	static unsigned s_fpsFrames = 0;
+	static float s_fps = 0.0f;
+	ULONGLONG now = GetTickCount64();
+	s_fpsFrames++;
+	if(!s_fpsTick)
+		s_fpsTick = now;
+	ULONGLONG elapsed = now - s_fpsTick;
+	if(elapsed >= 500){
+		s_fps = (float)s_fpsFrames * 1000.0f / (float)elapsed;
+		s_fpsFrames = 0;
+		s_fpsTick = now;
+	}
+	snprintf(out, cap, "%s | %.0f FPS | F %u | C 0x%04X",
+		DebugBuildStamp(), s_fps, DebugFrameId(), DebugFrameCode());
 }
 
 // Append the "F <id> | C 0x<code>" readout to the CURRENT ImGui frame's

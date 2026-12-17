@@ -1,6 +1,7 @@
 // postfx_newfx.cpp - W3456 post-effect passes: sun shafts, DOF, bloom,
 // chromatic aberration, film grain, vignette, FXAA3 (m0060 split).
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "profiler.h"
@@ -184,7 +185,7 @@ void FxResetShaderLatches(void)
 static const float kSunShaftsExposure = 0.0f;    // EYE-GATE: 0 = visually OFF
 static const float kSunShaftsWeight   = 1.0f;    // c1.w
 static const float kSunShaftsTintRGB  = 1.0f;   // c2.rgb = white
-// kSunShaftsSamples deleted — SHAFT_SAMPLES is compile-time in the shader
+// kSunShaftsSamples deleted ï¿½ SHAFT_SAMPLES is compile-time in the shader
 
 // --- Scratch render targets (D3DPOOL_DEFAULT, recreated on res change) ------
 // DOF: two half-res intermediates (CoC, bokeh) + one half-res tent blur.
@@ -430,13 +431,8 @@ static void FxPassToRT(IDirect3DSurface9 *dst, int w, int h, void *ps,
 
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
+	stateProfileApply(SP_FullscreenPass, "FxPassToRT");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	// Three-layer blend doctrine: rw cache FIRST (RwIm2D re-emits the cached
-	// VERTEXALPHAENABLE/SRCBLEND/DESTBLEND at draw time and would clobber
-	// raw-only factors), raw D3D9 mirror after â€” see the GodRays additive note.
 	if(additive){
 		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
 		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
@@ -444,13 +440,7 @@ static void FxPassToRT(IDirect3DSurface9 *dst, int w, int h, void *ps,
 		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 		RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
 		RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
-	}else{
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
-		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 	}
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
 
 	SetupFullscreenQuad((float)w, (float)h);
 	if(dbglog_throttle("pf_fxpass"))
@@ -524,11 +514,8 @@ static void FxFramePass(void *ps, IDirect3DTexture9 *src1, IDirect3DTexture9 *sr
 	bool rawGeomSaved = SaveRawGeomStates(rawGeom);
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "NewFX");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 	if(additive){
 		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
 		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
@@ -536,11 +523,6 @@ static void FxFramePass(void *ps, IDirect3DTexture9 *src1, IDirect3DTexture9 *sr
 		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 		RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
 		RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
-	}else{
-		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
-		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
-		RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 	}
 
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)CPostEffects::pRasterFrontBuffer);

@@ -163,7 +163,9 @@ VS_OUTPUT main(in VS_INPUT IN)
 	OUT.Color = saturate(vcol) * matCol;
 
 	// Env/Fresnel params for PBR specular
-	float3 V = normalize(eyePos - worldPos.xyz);
+	float3 ev = eyePos - worldPos.xyz;
+	float evLen = length(ev);
+	float3 V = evLen > 1e-6 ? ev / evLen : float3(0, 0, 1);
 	float b = 1.0 - saturate(dot(-V, worldNormal));
 	// Pass wet roads value (dayparam.w = CWeather__WetRoads) to pixel shader
 	// via Envcolor alpha. Pixel shader reads IN.dayNight.a for wet surface effects.

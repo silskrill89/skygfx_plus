@@ -2,6 +2,7 @@
 // Tier 0 (2026-10-29 motionblur research doc): MotionBlurDtScale() framerate
 // normalisation helper (a) + camera-cut reset of the velocity history (b).
 #include "skygfx.h"
+#include "statecontract.h"
 #include "debug_handl.h"
 #include "postfx.h"
 #include "depthhook.h"
@@ -423,12 +424,8 @@ void DrawVelocityBuffer(void)
 			s0AddrU, s0AddrV, s0Min, s0Mag, s1AddrU, s1AddrV, s1Min, s1Mag);
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
-	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+	stateProfileApply(SP_FullscreenPass, "MotionBlur");
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERNEAREST);
-	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
-	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
 
 	// Set velocity render target
 	dev->SetRenderTarget(0, g_velocitySurf);

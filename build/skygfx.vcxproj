@@ -157,10 +157,12 @@
     <ClInclude Include="..\src\core\physicscfg.h" />
     <!-- ImGui debug menu theme (palette + glass draw helpers). -->
     <ClInclude Include="..\src\core\debugmenu_theme.h" />
+    <ClInclude Include="..\src\render\statecontract.h" />
   </ItemGroup>
   <ItemGroup>
     <!-- All source paths point to new subdirectory layout after merge restructure -->
     <ClCompile Include="..\src\render\buildingPipe.cpp" />
+    <ClCompile Include="..\src\render\statecontract.cpp" />
     <!-- W8-2: tree wind sway + console tree lighting/alpha (TreeWind_*/TreeAlpha_* called live from buildingPipe.cpp). treeWind.cpp keeps TreeAlpha only; the wind family lives in motion_fx.cpp (parent) + wind.cpp (child). -->
     <ClCompile Include="..\src\render\treeWind.cpp" />
     <!-- motion_fx: motion FX family PARENT — wind animation application +

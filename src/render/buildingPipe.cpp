@@ -1,13 +1,14 @@
 #include "skygfx.h"
 #include "transparency.h"
-#include "postfx.h"	// GetScreenSize — trusted screen-size cache (transient-camRas fix)
+#include "statecontract.h"
+#include "postfx.h"	// GetScreenSize â trusted screen-size cache (transient-camRas fix)
 #include "brdfLibrary.h"
 #include "treeWind.h"	// W8-2 tree lane: TreeWind_ApplyToTransform (PBR/IV tilt),
  						// TreeWind_UploadWindExt (VS c23), TreeAlpha_* (alpha/PS)
-#include "profiler.h"	// PF_SCOPE / PfBindVS / PfBindPS — instrumentation only
+#include "profiler.h"	// PF_SCOPE / PfBindVS / PfBindPS â instrumentation only
 #include "texdefs.h"	// texdb.txt TexInfo + NM lane: <diffuse>_n pairing lookup (s8 bind)
 #include "texalpha.h"	// per-texture alpha classification (solid vs cutout/faded)
-#include "noise.h"	// SkyNoise::NoiseMaterialVariation — per-material noise-based variation
+#include "noise.h"	// SkyNoise::NoiseMaterialVariation â per-material noise-based variation
 //#include <fstream>
 
 void *ps2BuildingVS;
@@ -33,16 +34,16 @@ RxPipeline *&CCustomBuildingDNPipeline__ObjPipeline = *(RxPipeline**)0xC02C1C;
 float &CWeather__WetRoads = *(float*)0xC81308;
 
 extern CVector2D windPos;
-extern void pipeEnsureIBLBuffer(void);	// pipelinecommon.cpp — shared once-per-frame IBL gate
-extern void *ps2EnvSpecFxPS;	// vehiclePipe.cpp — PS2 env+spec dual-layer FX pass
-// GTAIVForwardPlus pair cache (pipelinecommon.cpp) + its lazy load path —
+extern void pipeEnsureIBLBuffer(void);	// pipelinecommon.cpp â shared once-per-frame IBL gate
+extern void *ps2EnvSpecFxPS;	// vehiclePipe.cpp â PS2 env+spec dual-layer FX pass
+// GTAIVForwardPlus pair cache (pipelinecommon.cpp) + its lazy load path â
 // same makeVS/makePS chokepoints CreateShaders uses for every embedded shader
 // (IDR_ -> RCDATA in resources/Resource.rc). vehiclePipe.cpp reuses
 // ivFPReady() (defined below) for its own IV swap.
 extern void *gtaivFPVS, *gtaivFPPS;
 void makePS(int res, void **sh);
 void makeVS(int res, void **sh);
-// pipelinecommon.cpp — THE single rw->D3D conversion point for
+// pipelinecommon.cpp â THE single rw->D3D conversion point for
 // D3DRS_ALPHAFUNC. The rw and D3D compare enums are identical for 1..8 but
 // rw 0 ("NA") has no D3D counterpart, so every raw ALPHAFUNC write in this
 // file must go through it instead of pushing the rw value straight down.
@@ -50,7 +51,7 @@ extern RwUInt32 pipeAlphaFuncToD3D(RwUInt32 rwFunc);
 //extern std::fstream lg;
 
 // RW 3.6 D3D9 driver-cache flush (gta_sa 0x7FC200; WRAPPER definition in
-// main.cpp) — same file-scope extern resolution as pipelinecommon.cpp:17 /
+// main.cpp) â same file-scope extern resolution as pipelinecommon.cpp:17 /
 // waterPipe.cpp:75. Ordering contract: it must run BEFORE any raw
 // dev->SetRenderState layer-(3) write so every pending[] dirty state is
 // committed first and no later pre-draw flush can push a stale pending[]
@@ -59,12 +60,12 @@ extern RwUInt32 pipeAlphaFuncToD3D(RwUInt32 rwFunc);
 // dirty -> flush no-op -> the device keeps the raw value forever).
 void _rwD3D9RenderStateFlushCache(void);
 
-// postfx.cpp — PipeChain classify bracket (pack-buffer second draw).
+// postfx.cpp â PipeChain classify bracket (pack-buffer second draw).
 // Begin binds the classify RT, forces ZWRITE/blend/fog FALSE through layers
 // (1)+(2) and forces PipeChainShader + c0/c1; End restores them and the
 // caller re-sets its own pixel shader. The draw between the two is
 // SEH-fenced (buildingPipe_guardedClassifyDraw below) so a fault can never
-// skip the End — a stranded bracket leaves every later building mesh that
+// skip the End â a stranded bracket leaves every later building mesh that
 // frame drawing into the pack buffer with no depth write (ghosting).
 extern bool PipeChain_ClassifyBegin(float, float, float, float);
 extern void PipeChain_ClassifyEnd(void);
@@ -79,7 +80,7 @@ enum {
 	REG_xbDirectDir	= 6,	// Xbox building VS sun direction (c6). c5 doubles as
 						// REG_directCol for the single Xbox sun color; c6 is free
 						// in the Xbox VS family (xboxBuildingVS/xboxBuildingWindVS
-						// declare c0/c4/c19-c23/c29-c32/c36-c38 only — c5-c18 are
+						// declare c0/c4/c19-c23/c29-c32/c36-c38 only â c5-c18 are
 						// the PS2/GTAIV/PBR VS light-array space, unused here).
 	REG_matCol	= 19,
 	REG_surfProps	= 20,
@@ -108,15 +109,15 @@ enum {
 //     #define surfAmb  (surfProps.x)
 //     #define surfDiff (surfProps.z)   <- xboxBuildingVS / buildingPBRVS /
 //                                         GTAIVBuilding_vs / vehicleVS alike
-// (buildingPBRVS additionally reads .y as surfLightScale — the dynamic-light
+// (buildingPBRVS additionally reads .y as surfLightScale â the dynamic-light
 //  scale; none of the other building VS reads .y. buildingPBRVS also reads
-//  .w as the N5 baked-prelight strength — 1.0 = real baked prelight keeps the
+//  .w as the N5 baked-prelight strength â 1.0 = real baked prelight keeps the
 //  trace-scale ambient, 0.0 = weak/zero prelight gets FULL ambient. Only the
 //  PBR cb packs it (surfUpload/surfW <- bldPrelightFactor); every other
 //  uploader leaves .w at 0 and every other building VS ignores .w.)
 //
 // RwSurfaceProperties' MEMORY layout is { ambient, specular, diffuse }
-// (external/d3d9/rwplcore.h:1492-1497 — NOT the "ambient, diffuse, specular"
+// (external/d3d9/rwplcore.h:1492-1497 â NOT the "ambient, diffuse, specular"
 // the doxygen prose above it suggests, which this comment previously repeated).
 // Uploading the raw 3-float struct to a 4-component constant therefore maps
 // .y=specular, .z=diffuse AND reads 4 bytes past the struct for .w. The envmap
@@ -149,7 +150,7 @@ float &CCoronas__LightsMult = *(float*)0x8D4B5C;
 bool &CWeather__LightningFlash = *(bool*)0xC812CC;
 WRAPPER bool CPostEffects__IsVisionFXActive(void) { EAXJMP(0x7034F0); }
 
-// Vision-FX / cutscene state (SA 1.0 US addresses) — defined here (NOT next
+// Vision-FX / cutscene state (SA 1.0 US addresses) â defined here (NOT next
 // to bpipeLightAuditLog below) because setDnParams' dnBal leak repair reads
 // them. See the "outdoor cutscene dark" dig-field comment above
 // bpipeLightAuditLog for the full leak description.
@@ -171,7 +172,7 @@ CustomBuildingPipeline__Update(void)
 	// the game's raw ambient values which include timecycle ambient that
 	// may be near-zero at certain hours or under certain weather/interior
 	// conditions. The working build (1,807,872) had no call site for
-	// UpdateTimecycleLighting() — s_tcAmbient stayed {0,0,0} and
+	// UpdateTimecycleLighting() â s_tcAmbient stayed {0,0,0} and
 	// buildingAmbient was set from GetTimecycleAmbient() (which was 0).
 	// The building pipe's baked vertex lighting compensates, and the
 	// vehicle/ped/vehicle PBR paths survived via IBL/env/headlights.
@@ -239,10 +240,10 @@ setDnParams(RpAtomic *atomic)
 
 	balance = CCustomBuildingDNPipeline__m_fDNBalanceParam;
 
-	// dnBal leak repair (read-only — vanilla owns the global 0x8D12C0):
+	// dnBal leak repair (read-only â vanilla owns the global 0x8D12C0):
 	// FilterFX_StoreAndSetDayNightBalance (0x7034B0) / Restore (0x7034D0)
 	// write the vision-FX neutral blend (0.5) into m_fDNBalanceParam, both
-	// gated on !m_bInCutscene — a vision-FX/cutscene interleave leaves dnBal
+	// gated on !m_bInCutscene â a vision-FX/cutscene interleave leaves dnBal
 	// stuck at 0.5 (log-proven: [BLIT] dnBalRaw=0.500 in all 11 cutscene
 	// samples at clock 6:30-6:46). 0.5 = 50% night prelight at dawn = dark
 	// buildings. When a cutscene IS active and NO vision FX is active,
@@ -256,15 +257,15 @@ setDnParams(RpAtomic *atomic)
 		int minutesToday = (int)CClock__ms_nGameClockHours*60 +
 		                   (int)CClock__ms_nGameClockMinutes;
 		float recomputed;
-		if(minutesToday < 360)        // < 6:00 → full night
+		if(minutesToday < 360)        // < 6:00 â full night
 			recomputed = 1.0f;
-		else if(minutesToday < 420)   // 6:00-7:00 → dawn decay 1→0
+		else if(minutesToday < 420)   // 6:00-7:00 â dawn decay 1â0
 			recomputed = (420.0f - (float)minutesToday) / 60.0f;
-		else if(minutesToday < 1200)  // 7:00-20:00 → full day
+		else if(minutesToday < 1200)  // 7:00-20:00 â full day
 			recomputed = 0.0f;
-		else if(minutesToday < 1260)  // 20:00-21:00 → dusk rise 0→1
+		else if(minutesToday < 1260)  // 20:00-21:00 â dusk rise 0â1
 			recomputed = 1.0f - (1260.0f - (float)minutesToday) / 60.0f;
-		else                          // ≥ 21:00 → full night
+		else                          // â¥ 21:00 â full night
 			recomputed = 1.0f;
 		if(recomputed < 0.0f) recomputed = 0.0f;
 		if(recomputed > 1.0f) recomputed = 1.0f;
@@ -309,16 +310,16 @@ setWindParams(RpAtomic *atomic, RwFrame *frame)
 
 	RwD3D9SetVertexShaderConstant(REG_windPos, &globalWindPos, 1);
 	RwD3D9SetVertexShaderConstant(REG_windIntensity, &windIntensity, 1);
-	// W8-2: VS c23 windExt = {heightScale, gustPhase, gustAmp, enable} — the
+	// W8-2: VS c23 windExt = {heightScale, gustPhase, gustAmp, enable} â the
 	// NEW constant this lane owns (treeWind.cpp TreeWind_UploadWindExt).
 	// Uploaded here so EVERY wind-VS bind below (ps2 :768, xbox :967/:1288,
 	// PBR fallback :1288) is preceded by a fresh c23; buildingPBRVS /
 	// GTAIVBuilding_vs do not read c23, so the PBR/IV callers of this
 	// function upload it harmlessly. VS c22/c23 are a DIFFERENT constant
-	// space from PS c22/c23 (pipeUploadPBR) — no overlap.
+	// space from PS c22/c23 (pipeUploadPBR) â no overlap.
 	TreeWind_UploadWindExt();
 	// Instrumentation only: VS c21/c22 (and c23) just reached the GPU.
-	// (logged via the [BPIPE] throttled line in the callbacks — no scope
+	// (logged via the [BPIPE] throttled line in the callbacks â no scope
 	// object here: this function is called from SEH-bearing callbacks.)
 }
 
@@ -331,15 +332,15 @@ TagRenderCB(RpAtomic *atomic, RxD3D9ResEntryHeader *resEntryHeader, RxD3D9Instan
 	RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)&alpharef);
 	// FAM-N leaf-card REPLACE-inheritance plug (test12): the ONE/ZERO
 	// (REPLACE) tag pair and its SRCALPHA/INVSRCALPHA restore used to be
-	// L1 (rw cache) ONLY — the exact applied[]-gated cache-only write class
+	// L1 (rw cache) ONLY â the exact applied[]-gated cache-only write class
 	// the decal park / FX leg write three layers for. A device that drifted
 	// behind an unchanged cache (postfx Save/RestoreRawGeomStates raw-
 	// restores D3DRS_SRCBLEND/DESTBLEND from a snapshot that can already
 	// hold ONE/ZERO, pipeForceAlphaBlock :475-477) made the L1 restore a
-	// cache-hit no-op while the device kept REPLACE — and the NEXT mesh in
+	// cache-hit no-op while the device kept REPLACE â and the NEXT mesh in
 	// the loop, which for a WIND atomic is a blended leaf card
 	// (R2-07: matA!=255 blends at SRCALPHA/INVSRCALPHA), inherited REPLACE:
-	// src*1+dst*0 paints the leaf-card atlas' black background solid —
+	// src*1+dst*0 paints the leaf-card atlas' black background solid â
 	// "near-black palms". Every write below is now L1+L2+L3 paired, same
 	// idiom as the PS2 env FX leg (:1822-1836): the set brackets the tag
 	// draw, the restore hands the canonical blend pair back to the loop.
@@ -405,7 +406,7 @@ buildingPipe_cleanup()
 	// Handoff bind: gpWhiteTexture, NOT NULL. An RwD3D9SetTexture(NULL, n) is
 	// an applied[]-gated cache write in RW 3.6 and is not a guaranteed device
 	// unbind, so the last mesh's raster can survive the callback on stage 1
-	// and — on PS2/Xbox, which never unbound the detail lane — stage 2. The
+	// and â on PS2/Xbox, which never unbound the detail lane â stage 2. The
 	// 1x1 opaque-white is the pipe's neutral sample (pipeSetTexture), so a
 	// consumer that samples a stage it did not rebind gets a defined value
 	// instead of the building/vegetation raster, and the stage ops are
@@ -442,7 +443,7 @@ struct BuildingRenderState {
 	int zwrite;
 	// TEXTUREADDRESS leak plug (audit item 2, building twin): the env/FX
 	// branches push rwTEXTUREADDRESSWRAP through the rw cache only and
-	// nothing ever restores it — the WRAP survived past the callback into
+	// nothing ever restores it â the WRAP survived past the callback into
 	// every later pass. L1 = rw cache; there is NO D3DRS counterpart for
 	// addressing (L2 not applicable), so the device layer is the per-stage
 	// sampler addressing (L3), snapshotted here and restored on exit.
@@ -489,7 +490,7 @@ buildingPipe_restoreRenderState(const BuildingRenderState *state)
 }
 
 // =============================================================================
-// Three-layer alpha/blend repair — the alpha/blend half of pipeForceCullMode
+// Three-layer alpha/blend repair â the alpha/blend half of pipeForceCullMode
 // (pipelinecommon.cpp:883 documents the layer model):
 //   (1) the rw cache behind RwRenderStateSet/Get,
 //   (2) the D3D9 driver cache behind RwD3D9SetRenderState (pending[]+dirty
@@ -500,7 +501,7 @@ buildingPipe_restoreRenderState(const BuildingRenderState *state)
 // A state only ever moves layer (3) when its layer-(2) value CHANGES (the
 // flush is applied[]-gated, so it can never repair a device that drifted
 // behind an unchanged cache). pipeEnterAlphaMode canonicalises (1) and (2)
-// at pipe entry but reaches (2) only through RwD3D9SetRenderState — when the
+// at pipe entry but reaches (2) only through RwD3D9SetRenderState â when the
 // cache already holds the canonical value (TRUE / ref / SRCALPHA / ADD) the
 // set is a no-op and the stale device value survives the whole atomic.
 // Raw (3) writers that create that divergence: postfx Save/RestoreRawGeomStates
@@ -508,13 +509,13 @@ buildingPipe_restoreRenderState(const BuildingRenderState *state)
 // snapshot that can already disagree with the caches, DepthHook writes raw
 // ZENABLE, and the PBR cb's RenderIBLBuffer does raw D3DRS writes of its own.
 //
-// Observed evidence — skygfx_dbg.log throttled "[PipeAlpha] entry resync"
+// Observed evidence â skygfx_dbg.log throttled "[PipeAlpha] entry resync"
 // lines at building entry (146 samples, one run):
-//   dev src=5 dst=6 vtx=0 op=1 test=0 rw ref=0/1 fn=5   25 samples — device
+//   dev src=5 dst=6 vtx=0 op=1 test=0 rw ref=0/1 fn=5   25 samples â device
 //       alpha TEST off while a live alpha mesh is about to draw
-//   dev ... op=4294967295                                1 sample — garbage
+//   dev ... op=4294967295                                1 sample â garbage
 //       BLENDOP
-//   rw ref=0                                             114 samples — the
+//   rw ref=0                                             114 samples â the
 //       degenerate GREATEREQUAL@0 "accept everything" ref pipeEnterAlphaMode
 //       has to repair cache-side
 // An alpha-cutout road decal mesh is drawn with VERTEXALPHAENABLE=FALSE
@@ -522,7 +523,7 @@ buildingPipe_restoreRenderState(const BuildingRenderState *state)
 // discard its transparent texels. With the device test off (or ref stuck at
 // 0 under GREATEREQUAL) every texel is accepted and, blending being off by
 // design, the cutout region's RGB=0 lands unmodulated: a solid black pool
-// that follows the decal texture's splatter shape — the road-decal artifact,
+// that follows the decal texture's splatter shape â the road-decal artifact,
 // in EVERY building pipe (PS2/GTAIV/Xbox/PBR all route through the Switch).
 //
 // Fix: re-push (1) into (2), then raw-force (2) -> (3). Same deterministic-
@@ -531,17 +532,17 @@ buildingPipe_restoreRenderState(const BuildingRenderState *state)
 //
 // Two gaps this revision closes (both reachable from the standalone
 // CSkidmarks__Render call site, which has no pipeEnterAlphaMode in front):
-//   * ref==0 was passed through untouched — GREATEREQUAL@0 accepts every
+//   * ref==0 was passed through untouched â GREATEREQUAL@0 accepts every
 //     texel, so the helper raw-pushed the very degenerate it exists to kill;
 //   * D3DRS_SEPARATEALPHABLENDENABLE (+SRCBLENDALPHA/DESTBLENDALPHA/
 //     BLENDOPALPHA) and D3DRS_COLORWRITEENABLE have no rw render state at
 //     all, so nothing else in the codebase could ever repair them at layer
 //     (3): a leaked separate-alpha mask rewrites DESTINATION ALPHA for every
 //     later draw, a leaked colour-write mask drops RGB entirely and leaves
-//     the frame's cleared (black) content — the "huge black floor".
+//     the frame's cleared (black) content â the "huge black floor".
 //     (STENCILENABLE and D3DRS_TEXTUREFACTOR are deliberately NOT forced
 //     here: stencil is owned by the game's own shadow passes and TFACTOR is
-//     not part of the alpha block. D3DTSS_* stage ops are also left alone —
+//     not part of the alpha block. D3DTSS_* stage ops are also left alone â
 //     they are ignored whenever a pixel shader is bound, which every building
 //     cb does, and stage 0 is re-authored per material by RW's
 //     D3D9SetRenderMaterialProperties; stages 1-3 are already DISABLEd by
@@ -575,7 +576,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 	RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, &vtxRaw);
 
 	// rw NA(0) / out-of-range never reaches the device (see
-	// pipelinecommon pipeAlphaFuncToD3D / pipeBlendToD3D) — and pushing a
+	// pipelinecommon pipeAlphaFuncToD3D / pipeBlendToD3D) â and pushing a
 	// validated value into layer (2) while layer (1) keeps the raw one would
 	// re-create the very cache/cache divergence this helper exists to kill,
 	// so a repaired value is written back rw-side too.
@@ -583,7 +584,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 	          ? rwALPHATESTFUNCTIONGREATEREQUAL : fnRaw;
 	int ref = refRaw < 0 ? 0 : (refRaw > 255 ? 255 : refRaw);
 	// ref==0 under GREATEREQUAL (and every other non-NEVER func) ACCEPTS EVERY
-	// TEXEL — the exact degenerate pipeEnterAlphaMode repairs with its
+	// TEXEL â the exact degenerate pipeEnterAlphaMode repairs with its
 	// effRef bump. This helper must repair it too: its standalone callers
 	// (CSkidmarks__Render in main.cpp) go through it with NO
 	// pipeEnterAlphaMode in front, so a rw-cached ref of 0 used to be
@@ -604,25 +605,25 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 
 	// ---- (1) -> (2): RwD3D9SetRenderState writes the driver cache even when
 	// an rw-only set would no-op against an unchanged rw cache ----
-	// D3DRS_* are the D3D domain, `fn` is the rw domain — convert, never
+	// D3DRS_* are the D3D domain, `fn` is the rw domain â convert, never
 	// pass the rw value straight down (see pipeAlphaFuncToD3D).
 	RwD3D9SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D((RwUInt32)fn));
 	RwD3D9SetRenderState(D3DRS_ALPHAREF, (RwUInt32)ref);
 	RwD3D9SetRenderState(D3DRS_SRCBLEND, (RwUInt32)src);
 	RwD3D9SetRenderState(D3DRS_DESTBLEND, (RwUInt32)dst);
 	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, vtx ? TRUE : FALSE);
-	// These two have NO rw render state — only the driver cache can carry
+	// These two have NO rw render state â only the driver cache can carry
 	// them, so they must be forced the way pipeEnterAlphaMode forces them
 	// (alpha test ON, blend op ADD) or nothing else ever repairs them.
 	RwD3D9SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
 	RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
 	// Raw-only members of the same block (they have no rw render state either):
-	//   SEPARATEALPHABLENDENABLE + its three alpha factors — setMoonAlphaBlendStates
+	//   SEPARATEALPHABLENDENABLE + its three alpha factors â setMoonAlphaBlendStates
 	//     (main.cpp) pushes separate-alpha ON with DESTBLENDALPHA=ZERO and its
 	//     restore only clears the enable bit through the driver cache; a device
 	//     stuck ON recomposites DESTINATION ALPHA for every draw afterwards and
 	//     the postfx chain reads that channel back.
-	//   COLORWRITEENABLE — a leaked channel mask drops RGB writes entirely, so
+	//   COLORWRITEENABLE â a leaked channel mask drops RGB writes entirely, so
 	//     the frame keeps whatever the clear left (a black floor).
 	RwD3D9SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
 	RwD3D9SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_SRCALPHA);
@@ -637,7 +638,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 	if(!dev)
 		return;
 
-	// Doctrine step (2), write direction — the same ordering contract
+	// Doctrine step (2), write direction â the same ordering contract
 	// pipeExitAlphaMode performs at pipelinecommon.cpp:1529: commit every
 	// pending[] dirty state to the device BEFORE the raw layer-(3) writes
 	// below, so no later pre-draw flush can push a stale pending[] value
@@ -646,7 +647,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 	// match, and a later RwD3D9SetRenderState of that cached value marks
 	// nothing dirty -> flush no-op -> the device keeps the raw value. With
 	// nothing left pending, the only values a later flush can push are ones
-	// written through layer (2) AFTER this point — and the L2 block above
+	// written through layer (2) AFTER this point â and the L2 block above
 	// already re-synced layer (2) to exactly the values this loop pushes
 	// (want is read back from that cache), so L2 stays consistent.
 	_rwD3D9RenderStateFlushCache();
@@ -671,7 +672,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 	// The raw writes stay unconditional (belt-and-braces contract above);
 	// only the LOG is lag-aware: pipeEnterAlphaMode canonicalised the driver
 	// cache moments ago, so until the next flush the device legitimately
-	// still holds the PRE-entry cache value — that lag is not drift (the
+	// still holds the PRE-entry cache value â that lag is not drift (the
 	// flush delivers the canonical value before the draw; the raw write
 	// below only duplicates it). Logging it fired a "[BUILDING] drift
 	// repaired" line every throttle window and buried the real raw-writer
@@ -687,7 +688,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 	// conversion end-to-end: `fn` is the rw-cache value (RW domain),
 	// `wantFn` is what pipeAlphaFuncToD3D maps it to and what the loop below
 	// pushes, `devFn` is what the device was actually comparing against
-	// BEFORE the repair (D3D domain, read back at loop index 2 — no other
+	// BEFORE the repair (D3D domain, read back at loop index 2 â no other
 	// device write in the loop touches ALPHAFUNC). Pre-seeded to wantFn so a
 	// failed Get can never fabricate a mismatch.
 	RwUInt32 wantFn = pipeAlphaFuncToD3D((RwUInt32)fn);
@@ -701,16 +702,16 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 				if(i == 2)
 					devFn = (RwUInt32)have;
 				if((RwUInt32)have == want)
-					continue;	// device already holds it — redundant write skipped
+					continue;	// device already holds it â redundant write skipped
 				// What the device reads when it is merely lagging the entry
 				// canonicalisation: the pre-entry cache value, converted the
 				// same way pipeExitAlphaMode pushed it (pipeBlendToD3D's
 				// fallback pair; the rw/D3D blend enums are 1:1). ALPHAREF
 				// mirrors pipeEnterAlphaMode's effRef bump: the entry
 				// canonicalisation pushed ref 0->1, so a device still holding
-				// the pre-entry ref reads 1 after the bump, not 0 — comparing
+				// the pre-entry ref reads 1 after the bump, not 0 â comparing
 				// against the raw saved ref would flag that legitimate lag as
-				// drift. States whose cache entry never moves (test/op —
+				// drift. States whose cache entry never moves (test/op â
 				// TRUE/ADD across the whole enter/exit cycle) and the raw-only
 				// members have no lag baseline: any diff there is real drift
 				// (lag == want -> condition degenerates).
@@ -740,8 +741,8 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 		}
 		dev->SetRenderState(ids[i], want);
 	}
-	// devFn != wantFn is exactly mask bit 2 (the driver cache holds wantFn —
-	// entry pushed it — so a device diff there is the same condition), so a
+	// devFn != wantFn is exactly mask bit 2 (the driver cache holds wantFn â
+	// entry pushed it â so a device diff there is the same condition), so a
 	// separate condition term would bypass the lag suppression above.
 	if(drifted)
 		dbglog("[BUILDING] alpha/blend layer-3 drift repaired (mask=0x%03X: "
@@ -751,7 +752,7 @@ pipeForceAlphaBlock(const PipeAlphaState *preEnter)
 }
 
 // ============================================================
-// Instrumentation only (dbg-pipes-logging lane) — NO behaviour change.
+// Instrumentation only (dbg-pipes-logging lane) â NO behaviour change.
 //
 // Every field below is written NEXT TO an existing bind/upload so a 2s
 // throttled dbglog can report what each building cb actually did this
@@ -774,7 +775,7 @@ static BuildingPipeTrace bTrace[BTR_COUNT] = {
 	{ "-", "-", 0, 0, 0 }, { "-", "-", 0, 0, 0 },
 	{ "-", "-", 0, 0, 0 }, { "-", "-", 0, 0, 0 },
 };
-// cb currently executing — lets the shared helpers (setWindParams,
+// cb currently executing â lets the shared helpers (setWindParams,
 // buildingPipe_bindSimplePS) tag the right slot. Log bookkeeping only.
 static BuildingPipeTrace *bTraceCur = &bTrace[BTR_PS2];
 
@@ -864,7 +865,7 @@ bpipeWindExtLog(void)
 	return ext;
 }
 
-// Throttled [BPIPE] report — one short line per pipe, at most one per 2s.
+// Throttled [BPIPE] report â one short line per pipe, at most one per 2s.
 static void
 bpipeTraceLog(const char *cb, int idx, const char *tag, RpAtomic *atomic)
 {
@@ -894,7 +895,7 @@ bpipeTraceLog(const char *cb, int idx, const char *tag, RpAtomic *atomic)
 // mod pass leaves the RAW device with ALPHABLENDENABLE=FALSE and stale
 // ONE/ONE factors; vanilla CCoronas::Render re-sets blend per-quad through
 // the RW cache, and the cache-hit skip against a desynced cache leaves the
-// device blend-off. The leaker is still unknown — this probe runs at every
+// device blend-off. The leaker is still unknown â this probe runs at every
 // building-cb exit to CATCH the device holding the "broken signature"
 // (blend OFF + SRC=ONE + DST=ONE) and name which pipe fired.
 //
@@ -904,18 +905,18 @@ bpipeTraceLog(const char *cb, int idx, const char *tag, RpAtomic *atomic)
 // every building-cb exit). The LOG is gated on the shared "blend_leak" 2s
 // throttle (one line per 2s max,
 // tagged with the cb + the pipe that fired), but the REPAIR is
-// unconditional on detection — no building-cb exit may leave
+// unconditional on detection â no building-cb exit may leave
 // blend-off+ONE/ONE behind (the corona-facing exit contract).
 //
 // Repair = canonical normal-alpha (blend ON, SRCALPHA/INVSRCALPHA) through
 // ALL THREE layers, same pattern as the cb-exit restores (:1235-1248):
-//   (1) RwRenderStateSet        — resync the rw cache,
-//   (2) RwD3D9SetRenderState    — retarget the driver cache pending[] so no
+//   (1) RwRenderStateSet        â resync the rw cache,
+//   (2) RwD3D9SetRenderState    â retarget the driver cache pending[] so no
 //       later flush can push the stale ONE/ONE factors back over the repair
-//       (a layer-(1) set alone can cache-hit-skip past a desynced cache —
+//       (a layer-(1) set alone can cache-hit-skip past a desynced cache â
 //       the exact bug class this hunts),
-//   (3) raw d3d9device->SetRenderState — the only layer a cache-hit skip
-//       cannot no-op. Runs on the BROKEN path only — correct paths pay
+//   (3) raw d3d9device->SetRenderState â the only layer a cache-hit skip
+//       cannot no-op. Runs on the BROKEN path only â correct paths pay
 //       at most one sample of 3 reads per ~2s and nothing else.
 // ============================================================
 static void
@@ -928,7 +929,7 @@ bpipeBlendLeakProbe(const char *cb)
 	// one a GPU pipeline sync stall) and this probe fires on EVERY building-
 	// cb exit (hundreds of calls per frame). Sample at most once per ~2s
 	// instead: static tick gate, wrap-safe DWORD arithmetic (same pattern as
-	// diagnostics.cpp GetTickCount use). REPAIR semantics unchanged — when a
+	// diagnostics.cpp GetTickCount use). REPAIR semantics unchanged â when a
 	// sample DOES catch the broken signature, the repair below runs
 	// immediately on that exit, exactly as before.
 	static DWORD lastSampleTick = 0;
@@ -947,7 +948,7 @@ bpipeBlendLeakProbe(const char *cb)
 	if(abe != FALSE || src != D3DBLEND_ONE || dst != D3DBLEND_ONE)
 		return;
 
-	// Exit-contract repair — canonical normal-alpha, all three layers.
+	// Exit-contract repair â canonical normal-alpha, all three layers.
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
@@ -962,7 +963,7 @@ bpipeBlendLeakProbe(const char *cb)
 	// max across all exit probes, tagged with which pipe fired.
 	if(dbglog_throttle("blend_leak"))
 		dbglog("[BUILDING] blend_leak: cb=%s pipe=%s exit left ALPHABLENDENABLE=0 "
-		       "SRC=ONE DST=ONE (broken signature) — repaired to blend-on "
+		       "SRC=ONE DST=ONE (broken signature) â repaired to blend-on "
 		       "SRCALPHA/INVSRCALPHA",
 		       cb, config ? buildingPipeName(config->buildingPipe) : "?");
 }
@@ -971,12 +972,12 @@ void*
 buildingPipe_selectPS(TexInfo *texinfo, bool hasEnvMap)
 {
 	// AAP-PARITY sweep: every family member now carries the same missing-CSO
-	// fallback the noise-detail branch already had (:957-961 policy — "a
+	// fallback the noise-detail branch already had (:957-961 policy â "a
 	// missing CSO must never render nothing"). A NULL RwD3D9SetPixelShader
 	// bind drops the mesh onto fixed-function with building-VS constants
-	// uploaded — the exact "floating white squares" failure class the IV-swap
+	// uploaded â the exact "floating white squares" failure class the IV-swap
 	// guard in the PS2 cb documents. When the CSOs load (the normal case)
-	// every return value is unchanged — binding-only hardening.
+	// every return value is unchanged â binding-only hardening.
 	if(hasEnvMap){
 		if(texinfo->noiseDetail && config->noiseDetail)
 			return xboxBuildingNoiseDetailPS ? xboxBuildingNoiseDetailPS : simplePS;
@@ -994,13 +995,13 @@ buildingPipe_selectPS(TexInfo *texinfo, bool hasEnvMap)
 	}
 	// aap SkyGfx parity: noise-detail body material with NO detail map binds
 	// the dedicated jitter PS (backup_original buildingPipe.cpp:310-315). A
-	// missing CSO must never render nothing — fall back to simplePS.
+	// missing CSO must never render nothing â fall back to simplePS.
 	if(texinfo->noiseDetail && config->noiseDetail)
 		return simpleNoiseDetailPS ? simpleNoiseDetailPS : simplePS;
 	return simplePS;
 }
 
-// Noise-detail PS family (shaders/noiseDetailBuildingPS.hlsl — main_simpleNoiseDetail,
+// Noise-detail PS family (shaders/noiseDetailBuildingPS.hlsl â main_simpleNoiseDetail,
 // main_simpleDetailNoiseDetail, main_xboxBuildingNoiseDetail) fetches the packed
 // tile and the c49-c52 knob block from s9, so pipeBindNoise(9) must land BEFORE
 // that PS is bound. pipeBindNoise re-uploads the whole block on every call, so
@@ -1032,7 +1033,7 @@ buildingPipe_bindNoiseFor(void *ps, RpMaterial *material)
 	   ps != xboxBuildingNoiseDetailPS)
 		return;
 	if(!s_noiseDetailBoundCB){
-		pipeBindNoise(9);	// skygfx.h — sampler s9 (+ c49-c52), idempotent
+		pipeBindNoise(9);	// skygfx.h â sampler s9 (+ c49-c52), idempotent
 		s_noiseDetailBoundCB = true;
 	}
 	// Per-material noise-based variation (NOT latched): each mesh uploads its
@@ -1047,24 +1048,24 @@ buildingPipe_bindNoiseFor(void *ps, RpMaterial *material)
 }
 
 // =============================================================================
-// W8-2 tree lane — simple-PS bind with the tree alpha/lighting overlay.
+// W8-2 tree lane â simple-PS bind with the tree alpha/lighting overlay.
 // =============================================================================
 // Selects the normal simple PS first (detail/noise-detail/env bookkeeping in
-// buildingPipe_selectPS still runs), then swaps in treeAlphaPS when — and
-// ONLY when — TreeAlpha_Active says the overlay has work (CSO loaded + real
+// buildingPipe_selectPS still runs), then swaps in treeAlphaPS when â and
+// ONLY when â TreeAlpha_Active says the overlay has work (CSO loaded + real
 // tree + enabled + Console profile; see treeWind.h). PC/PC+ never reach the
 // swap: they only move the FFP alpha ref (TreeAlpha_ApplyAlphaRef, applied
 // once per cb below), so a tree with a detail map keeps its detail PS.
 //
 // Order matters: buildingPipe_selectPS may push the detail `tile` into PS c1
-// for the detail branch — TreeAlpha_Upload runs AFTER it and takes c1 over
+// for the detail branch â TreeAlpha_Upload runs AFTER it and takes c1 over
 // for this mesh (c1 = treeAlpha while the tree PS is bound), exactly the
 // ownership the treeWind.h register contract documents.
 //
 // TagRenderCB sentinel materials are excluded: TagRenderCB re-bases the
 // FFP alpha ref to ITS OWN per-object tag value (255 - 240*alpha/255),
 // which is a different threshold than the one TreeAlpha_Upload put in PS
-// c1 — binding the overlay there would clip against the wrong ref.
+// c1 â binding the overlay there would clip against the wrong ref.
 static void
 buildingPipe_bindSimplePS(RpAtomic *atomic, RpMaterial *material, TexInfo *texinfo, bool hasEnvMap)
 {
@@ -1103,8 +1104,8 @@ static int pbrFrameCount = 0;
 // Lazy one-shot load of the GTAIVForwardPlus pair into gtaivFPVS/gtaivFPPS.
 // One-shot because makeVS/makePS log on every failed call; shared with
 // vehiclePipe.cpp so both IV swaps see one cache. Returns true only when BOTH
-// handles exist — the IV swaps must swap VS+PS together, never half-swap.
-// (The one-shot latch is file-scope — was a function-static — so
+// handles exist â the IV swaps must swap VS+PS together, never half-swap.
+// (The one-shot latch is file-scope â was a function-static â so
 // BuildingResetShaderLatches() can clear it on device Reset.)
 static bool s_ivFPAttempted = false;
 
@@ -1116,7 +1117,7 @@ ivFPReady(void)
 		makeVS(IDR_GTAIVFPVS, &gtaivFPVS);
 		makePS(IDR_GTAIVFPPS, &gtaivFPPS);
 		if(!(gtaivFPVS && gtaivFPPS))
-			dbglog("[IV-FP] GTAIVForwardPlus not created (VS=%p PS=%p) — IV draws keep the plain pair",
+			dbglog("[IV-FP] GTAIVForwardPlus not created (VS=%p PS=%p) â IV draws keep the plain pair",
 			       gtaivFPVS, gtaivFPPS);
 	}
 	return gtaivFPVS && gtaivFPPS;
@@ -1128,7 +1129,7 @@ ivFPReady(void)
 // it lazy-loads. CreateShaders does NOT recreate those two handles and its
 // s_forceShaderRecreate window has already closed by the time the next lazy
 // load runs, so a stale non-NULL handle would suppress recreation forever.
-// The simplePS/detail/noise-detail family is intentionally untouched —
+// The simplePS/detail/noise-detail family is intentionally untouched â
 // CreateShaders re-creates those handles after every Reset. Fail-open: if the
 // lazy load fails again, ivFPReady() returns false and both IV swaps keep the
 // plain pair exactly as before.
@@ -1141,7 +1142,7 @@ BuildingResetShaderLatches(void)
 }
 
 // =============================================================================
-// Per-mesh write elision — building callbacks.
+// Per-mesh write elision â building callbacks.
 //
 // Only writes issued BY THIS CODE are elided; no state is ever read back from a
 // cache to decide. Two classes:
@@ -1156,7 +1157,7 @@ BuildingResetShaderLatches(void)
 //      stage): the tracker starts at an impossible sentinel (-1 /
 //      valid=false), so the first write after callback entry is never elided.
 //
-// Contract safety: every intervening writer of these states is balanced —
+// Contract safety: every intervening writer of these states is balanced â
 // D3D9RenderDual restores ZWRITE; PipeChain_ClassifyBegin/End restores ZWRITE
 // + ALPHABLENDENABLE + VERTEXALPHAENABLE; the PS2 env branch restores
 // VERTEXALPHAENABLE. Trackers are locals reset at every callback entry and the
@@ -1181,7 +1182,7 @@ bpipeElideSummary(void)
 		return;
 	if(!s_bpipeElideSkip[BPELIDE_PS2] && !s_bpipeElideSkip[BPELIDE_XBOX] &&
 	   !s_bpipeElideSkip[BPELIDE_PBR] && !s_bpipeElideSkip[BPELIDE_SPHERE])
-		return;	// nothing skipped since the last report — stay silent
+		return;	// nothing skipped since the last report â stay silent
 	if(!dbglog_throttle("bpipe_elide"))
 		return;
 	dbglog("[BldElide] writes skipped since last window: PS2=%d Xbox=%d PBR=%d Sphere=%d",
@@ -1195,7 +1196,7 @@ bpipeElideSummary(void)
 
 // Invariant-class tracker: returns true when the caller must upload (first
 // call after callback entry, or the value differs). The comparison is exact
-// bitwise — never epsilon — so a value the shader saw is never assumed
+// bitwise â never epsilon â so a value the shader saw is never assumed
 // unchanged when a float bit changed.
 static inline bool
 bpipeElideChanged4(bool &valid, float *last, const float *cur)
@@ -1213,7 +1214,7 @@ bpipeElideChanged4(bool &valid, float *last, const float *cur)
 }
 
 // -----------------------------------------------------------------------------
-// bldBindDiffuse3L — THREE-LAYER stage-0 diffuse bind (the BINDING FIX,
+// bldBindDiffuse3L â THREE-LAYER stage-0 diffuse bind (the BINDING FIX,
 // building twin of vehiclePipe.cpp vehBindDiffuse3L :794).
 //
 // Dominant test-4 symptom (black road/ground with hard-edged giant blotches):
@@ -1221,7 +1222,7 @@ bpipeElideChanged4(bool &valid, float *last, const float *cur)
 // RwD3D9SetTexture (L2 ONLY), which is change-gated against RW's texture
 // cache. When postfx/water leaves a screen-family raster (front-buffer /
 // render-target) on device stage 0, the device has drifted from that cache and
-// the L2 set cache-hit NO-OPS — the mesh samples the leaked raster with its
+// the L2 set cache-hit NO-OPS â the mesh samples the leaked raster with its
 // UVs -> black / hard-edged blotches.
 //
 // This helper writes the resolved texture through ALL THREE layers so no
@@ -1230,18 +1231,18 @@ bpipeElideChanged4(bool &valid, float *last, const float *cur)
 //       PARK-AND-SET (park on a guaranteed-different raster first) so the real
 //       set is always a transition, never a cache-hit no-op.
 //   L2  RwD3D9SetTexture(resolved, stage)                 RW driver/applied[].
-//   L3  d3d9device->SetTexture(stage, d3d)                RAW device — the only
+//   L3  d3d9device->SetTexture(stage, d3d)                RAW device â the only
 //       layer a cache-hit skip can never hold back.
 // NULL resolves to gpWhiteTexture (the pipe's neutral opaque sample), so an
 // untextured mesh draws its material colour via MODULATE(white, DIFFUSE)
 // instead of inheriting the previous pass's raster. A same-texture rebind is
 // state-identical (L1/L2 cache no-op, L3 sets the identical pointer), so
-// correctly-textured meshes are visually unchanged — binding-only.
+// correctly-textured meshes are visually unchanged â binding-only.
 // [bind-elision] stage-0 last-bound D3D texture pointer cache (POD statics),
 // building twin of vehiclePipe.cpp s_vehLastBoundD3D0. bldBindDiffuse3L's L1
 // park-and-set forces two real driver texture transitions per write; the
 // cache CLAIMS the device already holds the target (because L3
-// (d3d9device->SetTexture) is always written on the miss path below) — but a
+// (d3d9device->SetTexture) is always written on the miss path below) â but a
 // mid-callback raw stage-0 writer (postfx/water/text/sprite flush, the TAC
 // classify draw, an FX leg) breaks that claim, so the Site A hit path
 // grounds the claim every hit via the ALWAYS-reached device contract
@@ -1293,21 +1294,21 @@ bldBindElideLog(void)
 }
 
 // -----------------------------------------------------------------------------
-// bldStage0DevContract — [BldBind] ALWAYS-reached stage-0 texture contract
+// bldStage0DevContract â [BldBind] ALWAYS-reached stage-0 texture contract
 // (the grasssys.cpp:336-394 plant-draw repair pattern ported to the building
 // 3L bind sites).
 //
-// Both building-side stage-0 elisions — bldBindDiffuse3L's cache-hit skip and
-// buildingPipe_bindTexStage's same-texture skip — can no-op every layer while
+// Both building-side stage-0 elisions â bldBindDiffuse3L's cache-hit skip and
+// buildingPipe_bindTexStage's same-texture skip â can no-op every layer while
 // a mid-callback raw writer (postfx Save/RestoreRawGeomStates, the TAC
 // classify draw, a TagRenderCB FX leg) left a leaked/NULL/wrong-family raster
 // on device stage 0: the mesh then samples garbage -> hard-edged giant black
 // blotches on pavement/world meshes (the N3 family). Ground truth is the RAW
-// DEVICE (GetTexture readback) vs the INTENDED bind — never the caches that
+// DEVICE (GetTexture readback) vs the INTENDED bind â never the caches that
 // just proved stale. Diverged -> park-and-set repair through all three layers
 // (the bldBindDiffuse3L write) and re-arm the elision cache with the pointer
 // the repair pinned. Healthy binds cost one device Get + one Release, no
-// writes — same healthy-frame cost as the grasssys contract. The repair is
+// writes â same healthy-frame cost as the grasssys contract. The repair is
 // gated on a real extracted d3d target (grasssys `wantD3D` rule): extraction
 // failure means there is nothing provable to pin. Returns true when repaired.
 static bool
@@ -1324,7 +1325,7 @@ bldStage0DevContract(RwTexture *resolved)
 		dev0->Release();	// GetTexture AddRefs
 	if(!diverged || !want)
 		return false;
-	// L1 rw cache — PARK-AND-SET (park on a guaranteed-different raster
+	// L1 rw cache â PARK-AND-SET (park on a guaranteed-different raster
 	// first so the real set is always a transition, never a cache-hit no-op).
 	if(resolved->raster){
 		RwRaster *whiteRas = (gpWhiteTexture && gpWhiteTexture->raster)
@@ -1335,7 +1336,7 @@ bldStage0DevContract(RwTexture *resolved)
 	}
 	// L2 RW driver cache / texture apply.
 	RwD3D9SetTexture(resolved, 0);
-	// L3 raw device — the only layer a cache-hit skip can never hold back.
+	// L3 raw device â the only layer a cache-hit skip can never hold back.
 	// `want` is a BORROWED TexDefsGetD3DTexture pointer (never released).
 	d3d9device->SetTexture(0, want);
 	// Re-arm the elision cache: this write just pinned `want` on the device.
@@ -1343,16 +1344,16 @@ bldStage0DevContract(RwTexture *resolved)
 	s_bldLastBoundD3D0Valid = true;
 	s_bldElideMismatch++;
 	if(dbglog_throttle("bld_bind_repair"))
-		dbglog("[BldBind] stage-0 drift repaired: device held %p, wanted %p tex='%s' (RW cache already named the bind — cache-hit no-op class)",
+		dbglog("[BldBind] stage-0 drift repaired: device held %p, wanted %p tex='%s' (RW cache already named the bind â cache-hit no-op class)",
 		       (void*)dev0, (void*)want,
 		       resolved->name ? resolved->name : "");
 	return true;
 }
 
 // ===========================================================================
-// N9 FAIL-CLOSED MISS POLICY — CONSUMER HONOR (world-geometry consumer).
+// N9 FAIL-CLOSED MISS POLICY â CONSUMER HONOR (world-geometry consumer).
 // Twin of vehiclePipe.cpp vehPolicyTexture (:843-878); the discrimination is
-// by POINTER IDENTITY via TexDefsMissTextureKind (texdefs.h:136-147) — never
+// by POINTER IDENTITY via TexDefsMissTextureKind (texdefs.h:136-147) â never
 // by "is it NULL", never by `tex == TexDefsMissSentinel*()` (those accessors
 // CREATE their raster on demand; TexDefsMissTextureKind never allocates).
 //   NULL                                  -> keep NULL (caller resolves to
@@ -1365,7 +1366,7 @@ bldStage0DevContract(RwTexture *resolved)
 //                                            sample: under the building
 //                                            GREATEREQUAL@1 alpha test every
 //                                            texel fails and the LOD
-//                                            building ERASES — the
+//                                            building ERASES â the
 //                                            world-holing class the policy
 //                                            exists to prevent)
 //   TEXDEFS_MISS_TEX_WORLD / NONE         -> bind AS-IS (grey warrior or a
@@ -1374,7 +1375,7 @@ bldStage0DevContract(RwTexture *resolved)
 static RwTexture *
 bldPolicyTexture(RwTexture *tex)
 {
-	// ONE-SHOT (2026-11-16): what does the FIRST world diffuse bind carry —
+	// ONE-SHOT (2026-11-16): what does the FIRST world diffuse bind carry â
 	// real texture / grey sentinel / NULL? Settles which class the drawn
 	// geometry actually holds.
 	static bool s_bldTexFirst = false;
@@ -1387,7 +1388,7 @@ bldPolicyTexture(RwTexture *tex)
 	if(!tex)
 		return TexDefsMissSentinelWorld();	// A1: NULL from find-CB (miss) -> grey sentinel at draw (game keeps NULL for streaming)
 	// Draw-time resolution (2026-11-16): if this is a policy sentinel whose
-	// parent TXD has since loaded, swap in the REAL texture — this is the
+	// parent TXD has since loaded, swap in the REAL texture â this is the
 	// one chokepoint all four building cbs (PS2/Xbox/PBR/Sphere) bind stage
 	// 0 through, so the untextured-world class dies here.
 	tex = TexDefsResolveAtDraw(tex);
@@ -1395,7 +1396,7 @@ bldPolicyTexture(RwTexture *tex)
 		tex = TexDefsRemapToWorld(tex);	// sprite class -> world action (name kept)
 
 	// =========================================================================
-	// SLAB DISCRIMINATOR (2026-11-27, ADDITIVE; throttle key "bld_slabbind" —
+	// SLAB DISCRIMINATOR (2026-11-27, ADDITIVE; throttle key "bld_slabbind" â
 	// FNV-1a 1024 bucket 125, file-written-collision-checked against every
 	// in-tree tag with the %TEMP% fnv_check_tags script).
 	//
@@ -1405,13 +1406,13 @@ bldPolicyTexture(RwTexture *tex)
 	//            bound into material->texture at DFF load and never recovered;
 	//   class (b) material->texture == NULL at all (no texture reference
 	//            reached the find-CB) -> gpWhiteTexture.
-	// `first-slab` names the (a) class — name + pointer of the FIRST slab
+	// `first-slab` names the (a) class â name + pointer of the FIRST slab
 	// texture that SURVIVED draw-time resolution, i.e. the first flat-grey
 	// wall actually bound. Its ABSENCE next to the existing
 	// `[BldTex-FIRST] tex='(null)'` line (buildingPipe_texDiag, the (b)
 	// observation point) is the (b) signature. The throttled `slab-bind` line
 	// carries the running count so one stuck name reads differently from a
-	// whole city of them. Fires ONLY while a sentinel is still bound — a
+	// whole city of them. Fires ONLY while a sentinel is still bound â a
 	// session where recovery works produces neither line.
 	// =========================================================================
 	static bool  s_bldFirstSlab   = false;
@@ -1421,7 +1422,7 @@ bldPolicyTexture(RwTexture *tex)
 		s_bldSlabCount++;
 		if(!s_bldFirstSlab){
 			s_bldFirstSlab = true;
-			dbglog("[BldTex] first-slab tex=%p kind=%d name='%s' — class (a): the world grey sentinel survived TexDefsResolveAtDraw and is about to be bound",
+			dbglog("[BldTex] first-slab tex=%p kind=%d name='%s' â class (a): the world grey sentinel survived TexDefsResolveAtDraw and is about to be bound",
 			       (void*)tex, TEXDEFS_MISS_TEX_WORLD,
 			       tex->name[0] ? tex->name : "(unnamed)");
 		}
@@ -1430,7 +1431,7 @@ bldPolicyTexture(RwTexture *tex)
 		// nothing at all.
 		if(s_bldSlabCount != s_bldSlabLogged && dbglog_throttle("bld_slabbind")){
 			s_bldSlabLogged = s_bldSlabCount;
-			dbglog("[BldTex] slab-bind world=%u last='%s' ptr=%p — flat grey wall sample still bound after draw-time resolve",
+			dbglog("[BldTex] slab-bind world=%u last='%s' ptr=%p â flat grey wall sample still bound after draw-time resolve",
 			       s_bldSlabCount, tex->name[0] ? tex->name : "(unnamed)",
 			       (void*)tex);
 		}
@@ -1452,7 +1453,7 @@ bldBindDiffuse3L(RwTexture *tex, int stage)
 
 	// [bind-elision] resolve the L3 target FIRST so the elision check can run
 	// before ANY driver call. A NULL extraction leaves the device state
-	// unprovable — the cache must never hit on it (invalidation (b) below).
+	// unprovable â the cache must never hit on it (invalidation (b) below).
 	IDirect3DTexture9 *d3d = NULL;
 	if(d3d9device)
 		d3d = TexDefsGetD3DTexture(resolved);
@@ -1465,16 +1466,16 @@ bldBindDiffuse3L(RwTexture *tex, int stage)
 				dbglog("[bind-elision] bld active");
 		}
 		// Hit: the cache claims the device already holds this exact texture
-		// (L3 was the last stage-0 writer on the previous miss) — a skip is
+		// (L3 was the last stage-0 writer on the previous miss) â a skip is
 		// only safe while that claim is TRUE. The proof only holds while
 		// nothing else wrote device s0 since the arm: any raw stage-0 writer
 		// (postfx/water/text/sprite flush, the TAC classify draw, an FX leg)
 		// breaks it and the skip would leave the leaked raster sampling on a
 		// pavement/world mesh (the N3 blotch class). ALWAYS ground-truth the
-		// device against the intended bind (bldStage0DevContract — the
+		// device against the intended bind (bldStage0DevContract â the
 		// grasssys.cpp:336-394 pattern); a mismatch is repaired in place
 		// (counted in s_bldElideMismatch, receipt [BldBind], throttle
-		// bld_bind_repair) and this call is done — the repair wrote the same
+		// bld_bind_repair) and this call is done â the repair wrote the same
 		// full three-layer state the miss path would.
 		if(d3d && s_bldLastBoundD3D0Valid &&
 		   s_bldLastBoundD3D0 == (IDirect3DBaseTexture9*)d3d){
@@ -1487,7 +1488,7 @@ bldBindDiffuse3L(RwTexture *tex, int stage)
 		}
 	}
 
-	// L1 rw cache — only stage 0 has a rw render-state twin (TEXTURERASTER);
+	// L1 rw cache â only stage 0 has a rw render-state twin (TEXTURERASTER);
 	// stages 1+ are pure D3D9 texture stages with no rw twin to park.
 	if(stage == 0 && resolved->raster){
 		RwRaster *whiteRas = (gpWhiteTexture && gpWhiteTexture->raster)
@@ -1502,7 +1503,7 @@ bldBindDiffuse3L(RwTexture *tex, int stage)
 	RwD3D9SetTexture(resolved, stage);
 
 	// L3 raw device: bypass every cache. Only pin when the guarded extraction
-	// (texdefs.h TexDefsGetD3DTexture) yields a real d3d pointer — never clear
+	// (texdefs.h TexDefsGetD3DTexture) yields a real d3d pointer â never clear
 	// a valid bind on extraction failure (L2 already bound the resolved
 	// texture correctly).
 	if(d3d9device){
@@ -1528,14 +1529,14 @@ bldBindDiffuse3L(RwTexture *tex, int stage)
 // Entry contract (building cbs): flush whatever the previous pass
 // (postfx/water/IBL) left on device stage 0 by binding the neutral
 // gpWhiteTexture through ALL THREE layers BEFORE the first mesh draws. Raw
-// bypass of the per-mesh elision tracker on purpose — the tracker starts
+// bypass of the per-mesh elision tracker on purpose â the tracker starts
 // invalid at callback entry, so the first per-mesh bind still runs full.
 static void
 bldEntryContractTex0(void)
 {
 	// [bind-elision] entry-contract invalidation: foreign passes (postfx/
 	// water/vehicle/ped pipes) may have written device s0 since the last
-	// building cb, so the cache proves nothing — this white repair bind
+	// building cb, so the cache proves nothing â this white repair bind
 	// always runs in full, and the first per-mesh bind of the callback
 	// resolves against a freshly-armed (white) cache.
 	bldBindElideInvalidate();
@@ -1564,7 +1565,7 @@ buildingPipe_bindTexStage(RwTexture *tex, int stage, RwTexture **last, bool *val
 {
 	// N9 policy honor (bldPolicyTexture above, twin vehPolicyTexture): map a
 	// sprite-class MISS sentinel to the grey world sentinel BEFORE the
-	// resolved-pointer elision key below — the tracker then keys on the
+	// resolved-pointer elision key below â the tracker then keys on the
 	// pointer actually bound, and a once-mapped material re-uses the same
 	// resolved pointer on subsequent meshes. NULL still resolves to
 	// gpWhiteTexture exactly as before the policy (legitimate "no diffuse
@@ -1576,15 +1577,15 @@ buildingPipe_bindTexStage(RwTexture *tex, int stage, RwTexture **last, bool *val
 	if(last && valid && *valid && *last == resolved){
 		// Site B ([BldBind] ALWAYS-reached contract, twin of bldBindDiffuse3L's
 		// Site A hit): the same-texture RESOLVED-pointer tracker only proves
-		// THIS callback last bound that texture — not that the DEVICE still
-		// holds it (a mid-callback raw stage-0 writer — postfx
-		// Save/RestoreRawGeomStates, the TAC classify draw, an FX leg — can
+		// THIS callback last bound that texture â not that the DEVICE still
+		// holds it (a mid-callback raw stage-0 writer â postfx
+		// Save/RestoreRawGeomStates, the TAC classify draw, an FX leg â can
 		// leave a leaked/NULL/wrong-family raster behind; proving "I bound it
-		// before" would then SKIP the bind and the mesh samples garbage — the
+		// before" would then SKIP the bind and the mesh samples garbage â the
 		// N3 black-blotch class). Ground-truth the raw device vs the intended
 		// bind exactly like Site A; a diverged device is repaired in place
 		// through all three layers inside bldStage0DevContract (receipt
-		// [BldBind], throttle bld_bind_repair) and this call returns — the
+		// [BldBind], throttle bld_bind_repair) and this call returns â the
 		// repair wrote the full state the miss path would. Only stage 0 (the
 		// diffuse lane, the raster families the leaks land on) pays the read.
 		// Repair counter: s_bldElideMismatch/[bind-elision] bld line owns the
@@ -1599,7 +1600,7 @@ buildingPipe_bindTexStage(RwTexture *tex, int stage, RwTexture **last, bool *val
 		*last = resolved;
 	if(valid)
 		*valid = true;
-	// Stage 0 (diffuse) goes through the THREE-LAYER bind — a plain
+	// Stage 0 (diffuse) goes through the THREE-LAYER bind â a plain
 	// pipeSetTexture (L2 only) can cache-hit NO-OP while the device holds a
 	// leaked screen-family raster (see bldBindDiffuse3L above). Stages 1+
 	// (env / detail lanes) keep the plain L2 bind.
@@ -1612,7 +1613,7 @@ buildingPipe_bindTexStage(RwTexture *tex, int stage, RwTexture **last, bool *val
 // Round-2 one-shot bind audit (R2-01/R2-07): the first 24 meshes of the
 // session print the material texture name, whether the material had no
 // texture, the texture actually bound (the gpWhiteTexture fallback), and the
-// blend/zwrite decision this callback took for that mesh — so the next log
+// blend/zwrite decision this callback took for that mesh â so the next log
 // names a texture-less/leaking mesh instead of guessing. dbglog_throttle
 // keeps it to one line per 2 s window; the counter still stops at 24 so a long
 // session cannot flood the log.
@@ -1621,7 +1622,7 @@ static int s_bldTexLogged = 0;
 // L3 device stage-0 readback shared by the bind receipts (mirror of
 // vehiclePipe.cpp vehTexDiagDev0). GetTexture AddRefs (caller Releases dev0).
 // `want` is a BORROWED TexDefsGetD3DTexture pointer (never released). Returns
-// true when the device disagrees with the intended bind — the exact
+// true when the device disagrees with the intended bind â the exact
 // divergence bldBindDiffuse3L exists to kill.
 static bool
 bldTexDiagDev0(RwTexture *bound, IDirect3DTexture9 **outWant, IDirect3DBaseTexture9 **outDev0)
@@ -1635,7 +1636,7 @@ bldTexDiagDev0(RwTexture *bound, IDirect3DTexture9 **outWant, IDirect3DBaseTextu
 	return dev0 != (IDirect3DBaseTexture9*)want;
 }
 
-// First-hit receipt — fires ONCE for the first mesh whose diffuse texture is
+// First-hit receipt â fires ONCE for the first mesh whose diffuse texture is
 // NULL (mirror of vehiclePipe.cpp vehTexDiagFirstHit): the material with no
 // diffuse map is the class whose bind used to fall through to a leaked screen
 // raster. Prints the intended-vs-device stage-0 readback so the next log tells
@@ -1715,25 +1716,25 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 	if(!frame) return;
 
 	if (RWSRCGLOBAL(curCamera)) { _rwD3D9EnableClippingIfNeeded(object, type); }
-	// NULL curCamera → 0x7FAD4D fault
+	// NULL curCamera â 0x7FAD4D fault
 
 	// ---- IV shader-swap decision (W8-2: hoisted) ----
 	// This block used to live inside the per-mesh loop below; it only
 	// depends on config + the lazily-created IV handles, so it is computed
-	// once per cb now — the WVP upload (and therefore the wind tilt) happens
+	// once per cb now â the WVP upload (and therefore the wind tilt) happens
 	// BEFORE the loop, and the tilt must know which VS branch the whole
 	// atomic will take. Contract (unchanged):
 	//   * wantIVBuilding = iv_mode preset (config->ivMode) OR the
 	//     BUILDING_GTAIV pipe selection itself, matching the vehicle side
-	//     (`ivMode || vehiclePipe == CAR_GTAIV`, vehiclePipe.cpp:690) —
+	//     (`ivMode || vehiclePipe == CAR_GTAIV`, vehiclePipe.cpp:690) â
 	//     without the pipe term, BUILDING_GTAIV with ivMode=0 rendered PS2
 	//     shaders under a "GTA IV" pipe selection.
 	//   * useIVFP: forwardPlusEnable upgrades the IV pair to the
-	//     GTAIVForwardPlus VS/PS pair (gtaivFPVS/gtaivFPPS) — VS and PS
+	//     GTAIVForwardPlus VS/PS pair (gtaivFPVS/gtaivFPPS) â VS and PS
 	//     swap TOGETHER, never a half-swap; lazy ivFPReady() one-shot load.
 	//   * haveIVPair: IV swap happens ONLY when both handles were created
-	//     (commit e21b697 dropped the IDR lines — binding NULL would drop
-	//     every building onto FFP → "floating white squares"; the log at
+	//     (commit e21b697 dropped the IDR lines â binding NULL would drop
+	//     every building onto FFP â "floating white squares"; the log at
 	//     the old site fires while they are missing).
 	bool wantIVBuilding = config->ivMode || config->buildingPipe == BUILDING_GTAIV;
 	bool useIVFP = wantIVBuilding && config->forwardPlusEnable && ivFPReady();
@@ -1741,13 +1742,13 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 
 	pipeGetComposedTransformMatrix(atomic, transform);
 	// W8-2 THE GAP: GTAIV/ivMode draws run the IV VS pair (gtaivBuildingVS /
-	// gtaivFPVS), which contains NO wind math — an atomic flagged
+	// gtaivFPVS), which contains NO wind math â an atomic flagged
 	// DefinedVertexShader::WIND stopped swaying the moment the pipe switched
 	// to GTAIV (or ivMode=1). TreeWind_ApplyToTransform is the CPU-side
 	// object-space tilt for exactly the branches with no wind VS; it self-
 	// guards on the WIND flag, so non-wind atomics pay one plugin read.
 	// NOT applied on the wind-VS branches below (ps2BuildingWindVS already
-	// displaces per-vertex — the two must never stack; ownership rule in
+	// displaces per-vertex â the two must never stack; ownership rule in
 	// treeWind.h).
 	if(wantIVBuilding && haveIVPair){
 		TreeWind_ApplyToTransform(atomic, transform);
@@ -1770,23 +1771,23 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 	pipeUploadLightColorPS(pDirect, REG_directCol);
 	pipeUploadLightDirectionPS(pDirect, REG_directDir);
 
-	// Forward+ clustered lights — LEAK CONTRACT (orc-1 finding #7): a
+	// Forward+ clustered lights â LEAK CONTRACT (orc-1 finding #7): a
 	// NON-consumer cb must not bind c45/s5-s7. This cb serves BOTH
 	// BUILDING_PS2 and BUILDING_GTAIV (switch :2063 "GTAIV = PS2 callback +
 	// IV shader swap"), and neither the PS2/GTAIV building pair nor the IV-FP
 	// pair consumes the cluster state (consumer list at
 	// buildingPipe_consumesForwardPlus; the IV-FP PS reads no PS constants
-	// and samples s0+s1 only — see the bind block below). The old
+	// and samples s0+s1 only â see the bind block below). The old
 	// unconditional call therefore bound s5/s6/s7 and pushed POINT/CLAMP onto
 	// samplers 5-7 with NO restore (forwardplus.cpp "feature-owned" samplers)
-	// on every PS2/GTAIV building draw while forwardPlusEnable=1 — the same
+	// on every PS2/GTAIV building draw while forwardPlusEnable=1 â the same
 	// regression-suspect-#5 leak the Xbox cb gates at :1249. Gate it the same
 	// way, keeping only the callee's disabled-branch cleanup:
-	//   * forwardPlusEnable=1 → SKIP: nothing here consumes the data, so no
+	//   * forwardPlusEnable=1 â SKIP: nothing here consumes the data, so no
 	//     binds/sampler writes may happen (behaviour change is the fix).
-	//   * forwardPlusEnable=0 → CALL (unchanged behaviour): the callee's
-	//     disabled branch (forwardplus.cpp:1021) does cleanup ONLY — c45=0 +
-	//     s5/s6/s7 unbind, no texture binds, no sampler writes — which is the
+	//   * forwardPlusEnable=0 â CALL (unchanged behaviour): the callee's
+	//     disabled branch (forwardplus.cpp:1021) does cleanup ONLY â c45=0 +
+	//     s5/s6/s7 unbind, no texture binds, no sampler writes â which is the
 	//     gate-close path ForwardPlus_CullAndUpload relies on (:842) and which
 	//     must keep running from inside the frame render.
 	// BUILDING_PBR never dispatches here (switch :2071), so the PBR cb's own
@@ -1794,7 +1795,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 	// advanced by ForwardPlus_CullAndUpload, not by this call, so nothing is
 	// lost. NOTE (verified via token disassembly): the currently bound
 	// GTAIVBuilding_ps.cso / GTAIVVehicle_ps.cso are 7-slot blends that do NOT
-	// read c45 — and the GTAIVForwardPlus pair (bound behind
+	// read c45 â and the GTAIVForwardPlus pair (bound behind
 	// config->forwardPlusEnable below) is byte-identical to the frozen
 	// GTAIVVehicle pair and reads no PS constants at all.
 	if(!config->forwardPlusEnable){
@@ -1808,11 +1809,11 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 	int src = rs.src, dst = rs.dst;
 	int fog = rs.fog, zwrite = rs.zwrite;
 
-	// W8-2 tree lane: FF OverrideTreeAlpha — move the FFP alpha-test ref by
+	// W8-2 tree lane: FF OverrideTreeAlpha â move the FFP alpha-test ref by
 	// the profile's alphamul for this cb (tree atomics only; no-ops when the
 	// profile is Off or the atomic is not a tree). Applied AFTER the cb-entry
 	// snapshot above so `rs` keeps the pre-tree base ref, restored before
-	// buildingPipe_restoreRenderState below — the push/restore pair is
+	// buildingPipe_restoreRenderState below â the push/restore pair is
 	// unconditional on every path out of this cb (see treeWind.h).
 	TreeAlpha_ApplyAlphaRef(atomic, rs.alpharef);
 
@@ -1830,7 +1831,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 	float elideAmbientLast[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
 	// ENTRY CONTRACT (test-4 binding fix): same three-layer white-texture
-	// flush as the Xbox/PBR cbs — this cb's stage-0 binds ride the same
+	// flush as the Xbox/PBR cbs â this cb's stage-0 binds ride the same
 	// bldBindDiffuse3L path and the same postfx leak class.
 	bldEntryContractTex0();
 
@@ -1857,13 +1858,13 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 			hasAlpha = (bool)(instancedData->vertexAlpha || instancedData->material->color.alpha != 255);
 		}
 
-		// L1+L2 blend pair — elided only when the previous mesh in THIS callback
+		// L1+L2 blend pair â elided only when the previous mesh in THIS callback
 		// already pushed the same value (sentinel -1 forces the first write).
 		// L2 mirror (Xbox :2215 / PBR :3138 / Sphere :2511 idiom): the rw set
 		// no-ops against an unchanged cache, and D3D9RenderDual's dual-pass
 		// gate reads D3DRS_ALPHABLENDENABLE (layer 2). The Switch entry
 		// (pipeEnterAlphaMode + pipeForceAlphaBlock) aligns L1/L2 today, so
-		// this mirror is redundant on the current paths — it keeps this cb in
+		// this mirror is redundant on the current paths â it keeps this cb in
 		// the same three-layer contract as the other three cbs so a future
 		// L2-only writer in the PS2/IV path cannot strand the gate on a stale
 		// baseline. AAP-PARITY sweep: doctrine uniformity, zero behaviour
@@ -1881,7 +1882,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 
 		pipeUploadMatCol(flags, material, REG_matCol);
 
-		// c4 ambient: invariant for the whole callback — exact-bitwise skip.
+		// c4 ambient: invariant for the whole callback â exact-bitwise skip.
 		if(bpipeElideChanged4(elideAmbientValid, elideAmbientLast,
 		                       (const float*)&buildingAmbient))
 			RwD3D9SetVertexShaderConstant(REG_ambient, &buildingAmbient, 1);
@@ -1896,17 +1897,17 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 		// makeVS/makePS calls from CreateShaders, so the handles stay NULL
 		// forever; binding NULL drops every building onto the fixed-function
 		// path while this cb only uploads WVP to VS constants c0-c3 (which
-		// FFP ignores) and never sets FFP texture-stage/transform state —
+		// FFP ignores) and never sets FFP texture-stage/transform state â
 		// that is the IV-only "floating white squares" artifact. Fall back
 		// to the proven PS2 shader path; the swap resumes automatically once
-		// the loading side (pipelinecommon/Resource.rc — other lane) is
+		// the loading side (pipelinecommon/Resource.rc â other lane) is
 		// repaired.
 		// W8-2: wantIVBuilding / useIVFP / haveIVPair are now hoisted above
 		// the loop (the wind tilt needs them before the WVP upload); the
 		// log below keeps its original position and condition.
 		if(wantIVBuilding && !haveIVPair &&
 		   dbglog_throttle("ivbld_missing"))
-			dbglog("[BUILDING] IV shaders missing (ivMode=%d buildingPipe=%d; VS=%p PS=%p) — using PS2 path",
+			dbglog("[BUILDING] IV shaders missing (ivMode=%d buildingPipe=%d; VS=%p PS=%p) â using PS2 path",
 			       config->ivMode, config->buildingPipe, gtaivBuildingVS, gtaivBuildingPS);
 
 		if(wantIVBuilding && haveIVPair){
@@ -1922,11 +1923,11 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 				bpipeBindPS(bTrace[BTR_PS2], gtaivBuildingPS);
 			}
 			// GTAIVBuilding_ps computes its env UV as `uv = v1*c0.x + c0.x`
-			// (shader-local `def c0, 0.5, 0, 0, 0` — maps [-1,1] -> [0,1]).
+			// (shader-local `def c0, 0.5, 0, 0, 0` â maps [-1,1] -> [0,1]).
 			// The per-mesh loop pushed colorScale (1.0, or 255/128 with
 			// ps2ModulateBuilding) into PS c0 a few lines above, which warps
 			// that remap; re-assert the shader's own constant AFTER the bind.
-			// (Inert for the current GTAIVForwardPlus_ps — it reads no PS
+			// (Inert for the current GTAIVForwardPlus_ps â it reads no PS
 			// constants at all; kept so both IV pairs share one bind block.)
 			float ivPsC0[4] = { 0.5f, 0.0f, 0.0f, 0.0f };
 			RwD3D9SetPixelShaderConstant(0, ivPsC0, 1);
@@ -1938,7 +1939,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 			// (Same need for GTAIVForwardPlus_ps: it samples s0+s1 too.)
 			// NULL material texture: pipeSetTexture binds gpWhiteTexture.
 			// The old `if(material->texture)` skipped the bind entirely and
-			// left the PREVIOUS mesh's stage-1 raster under the IV shader —
+			// left the PREVIOUS mesh's stage-1 raster under the IV shader â
 			// exactly the texture-raster leak class of R2-01.
 			pipeSetTexture(material->texture, 1);
 		}else if (definedVertexShader == DefinedVertexShader::WIND && instancedData->vertexAlpha) {
@@ -1965,7 +1966,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 		if(*(int*)&material->surfaceProps.specular & 1){
 			envData = *RWPLUGINOFFSET(CustomEnvMapPipeMaterialData*, material, CCustomCarEnvMapPipeline__ms_envMapPluginOffset);
 			// NULL-deref / uninitialised-plugin-slot guard (audit): this cb
-			// dereferenced the envmap plugin slot unchecked — the Xbox
+			// dereferenced the envmap plugin slot unchecked â the Xbox
 			// (:2288-2295) and PBR (:3197-3244) cbs gate the same lane on
 			// envData && texture && raster + the RT-class raster check. A
 			// material with the env bit but no allocated plugin crashed on
@@ -1987,7 +1988,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 			// blend/alpha/zwrite/fogcolor through the rw cache (L1) ONLY: an
 			// applied[]-gated no-op could leave the DEVICE on the previous
 			// mesh's blend while the cache claimed ONE/ONE, and the
-			// VERTEXALPHA=TRUE push was never restored at all — the exact
+			// VERTEXALPHA=TRUE push was never restored at all â the exact
 			// failure class the vehicle twin documents. Every state below now
 			// writes L1 (RwRenderStateSet) + L2 (RwD3D9SetRenderState driver
 			// cache) + L3 (raw device), and the per-mesh VERTEXALPHA value is
@@ -2037,12 +2038,12 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 			// ps2EnvSpecFxPS samples envMapTex(s1) * envcolor + maskTex(s2) *
 			// speccolor (backup_original/buildingPipe.cpp:341 used it here);
 			// the env bind above already occupies s1. simplePS samples s0
-			// (diffuse) at env UVs — wrong texture. NULL-guard: resource-load
+			// (diffuse) at env UVs â wrong texture. NULL-guard: resource-load
 			// failure keeps the previous stable behaviour over a NULL PS.
 			RwD3D9SetPixelShader(ps2EnvSpecFxPS ? ps2EnvSpecFxPS : simplePS);
 			bpipeBindPS(bTrace[BTR_PS2], ps2EnvSpecFxPS ? ps2EnvSpecFxPS : simplePS);
 
-			// FX legs MUST keep ALPHAFUNC=ALWAYS + ONE/ONE — RGB=0 soft
+			// FX legs MUST keep ALPHAFUNC=ALWAYS + ONE/ONE â RGB=0 soft
 			// borders are the black-quad payload if drift bypasses
 			// fxAdditiveBlend.
 			RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONALWAYS);
@@ -2069,7 +2070,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 			}
 			D3D9Render(resEntryHeader, instancedData);
 			// Restore: SAME values as before (the cb-entry snapshot locals at
-			// :612-614 — note the vehicle twin hard-codes ZWRITE=TRUE here;
+			// :612-614 â note the vehicle twin hard-codes ZWRITE=TRUE here;
 			// the building branch keeps its snapshot semantics), now pushed
 			// through all three layers.
 			RwRenderStateSet(rwRENDERSTATEFOGCOLOR, (void*)fog);
@@ -2089,7 +2090,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 			// back per mesh; L2 is what D3D9RenderDual's gate reads).
 			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)savedVtxAlpha);
 			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, savedVtxAlpha ? TRUE : FALSE);
-			// TEXTUREADDRESS: no D3DRS counterpart (L2 N/A) — restore the L1
+			// TEXTUREADDRESS: no D3DRS counterpart (L2 N/A) â restore the L1
 			// cache and the L3 device sampler addressing for the stages this
 			// pass samples (0 diffuse, 1 env) to the cb-entry snapshot.
 			RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rs.textureaddress);
@@ -2118,28 +2119,28 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(RwResEntry *repEntry, void *ob
 	buildingPipe_cleanup();
 	bpipeTraceLog("PS2", BTR_PS2, "bpipe_ps2", atomic);	// instrumentation only
 	// Exit contract: this cb also serves BUILDING_GTAIV (IV = PS2 cb + IV
-	// shader swap) — pipe= in the probe line names the mode that fired.
+	// shader swap) â pipe= in the probe line names the mode that fired.
 	bpipeBlendLeakProbe("PS2");	// stale-blend leak probe + repair
 }
 
 // The PC callback cannot be salvaged. Just do it Xbox-style instead
 //
 // ============================================================
-// Forward+ cluster-data consumers — which building pipes sample PS c45
+// Forward+ cluster-data consumers â which building pipes sample PS c45
 // and the s5/s6/s7 atlases that ForwardPlus_SetConstants uploads?
 //
 // Verified consumers: the PBR building PS (main_building, IDR_BUILDINGPBRPS
-// — VehiclePBR_Modern.hlsl), VehiclePBR_Modern main() and the vehicle
+// â VehiclePBR_Modern.hlsl), VehiclePBR_Modern main() and the vehicle
 // glass/rubber passes. NON-consumers: the Xbox simple-PS path
-// (buildingPipePS.hlsl registers s0/s1/s2 only — simplePS, simpleDetailPS,
+// (buildingPipePS.hlsl registers s0/s1/s2 only â simplePS, simpleDetailPS,
 // simpleDetailNoiseDetailPS, xboxBuildingPS, xboxBuildingNoiseDetailPS,
 // simpleFogPS), the PS2/GTAIV building pair and sphereBuildingVS (none of
-// them reads c45 — see the IV-pair note in the PS2 cb).
+// them reads c45 â see the IV-pair note in the PS2 cb).
 //
 // Why it matters: ForwardPlus_SetConstants binds s5-s7 and sets
 // POINT/CLAMP on those samplers WITHOUT restoring them (forwardplus.cpp,
 // "feature-owned" comment). A cb that does not sample the cluster data
-// still leaves that state live for every later pass of the frame — the
+// still leaves that state live for every later pass of the frame â the
 // three-layer doctrine violation behind regression suspect #5.
 // ============================================================
 static bool
@@ -2150,7 +2151,7 @@ buildingPipe_consumesForwardPlus(void)
 	return config->buildingPipe == BUILDING_PBR;
 }
 
-// Black-world lighting audit — one 2s-throttled line with the values the
+// Black-world lighting audit â one 2s-throttled line with the values the
 // Xbox/PS2 building VS actually lights from (VS c4/c30/c31 + day/night
 // prelight balance + camera frame). Instrumentation only: reads game state,
 // writes nothing. Values printed here are exactly what the W-tree uploads
@@ -2165,11 +2166,11 @@ buildingPipe_consumesForwardPlus(void)
 //   dnBalRaw= unclamped CCustomBuildingDNPipeline::m_fDNBalanceParam (0x8D12C0)
 // Vanilla FilterFX_StoreAndSetDayNightBalance (0x7034B0) overwrites
 // m_fDNBalanceParam with vfxBal when !m_bInCutscene and Restore (0x7034D0)
-// re-applies the same guard — a vision-FX/cutscene interleave leaves dnBal
+// re-applies the same guard â a vision-FX/cutscene interleave leaves dnBal
 // stuck at the vision value. If dnBalRaw!=0 while cut=1 nv=0 ir=0 and
 // clock is daytime, that leak (or the 0x5D7F80 writer) is the suspect.
 // The four CPostEffects refs themselves are defined near the top of this
-// file (above setDnParams) — the dnBal repair reads them there.
+// file (above setDnParams) â the dnBal repair reads them there.
 
 static void
 bpipeLightAuditLog(const char *cb, RwUInt32 flags)
@@ -2210,7 +2211,7 @@ bpipeLightAuditLog(const char *cb, RwUInt32 flags)
 
 // Cull mode the building Switch captured at pipe entry (pipeEnterCullMode),
 // re-asserted by the Xbox cb immediately before its mesh draw loop. The saved
-// value — not a hardcoded BACK — is the contract: the mirror pass legitimately
+// value â not a hardcoded BACK â is the contract: the mirror pass legitimately
 // runs with CULLNONE and must survive.
 static RwUInt32 s_bldSwitchSavedCull = (RwUInt32)rwCULLMODECULLBACK;
 
@@ -2252,22 +2253,22 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 	atomic = (RpAtomic*)object;
 	RwMatrixSetIdentity(&ident);
 
-	// TEXTUREADDRESS/sampler/vertex-alpha bundle — mirror of the PS2/GTAIV cb
+	// TEXTUREADDRESS/sampler/vertex-alpha bundle â mirror of the PS2/GTAIV cb
 	// (save :647-648 / restore :835) and the building twin of the vehicle
 	// three-layer doctrine. The Xbox env branch (:952) pushes
 	// rwTEXTUREADDRESSWRAP through the rw cache (L1) ONLY and this cb never
-	// saved/restored anything — the WRAP and the last mesh's
+	// saved/restored anything â the WRAP and the last mesh's
 	// VERTEXALPHAENABLE (:932) leaked into every later draw.
 	// BuildingRenderState covers all three TEXTUREADDRESS layers: L1 (rw
-	// cache), L2 (N/A — addressing has no D3DRS counterpart), L3 (per-stage
+	// cache), L2 (N/A â addressing has no D3DRS counterpart), L3 (per-stage
 	// device sampler addressing, stages 0-2 = the stages this cb samples:
 	// s0 diffuse, s1 env, s2 detail via buildingPipe_selectPS). Saved BEFORE
-	// the frame check so the early return below also restores — save/restore
+	// the frame check so the early return below also restores â save/restore
 	// stay paired on every path.
 
 	// Forward+ clustered lights: the cluster data (PS c45 + s5/s6/s7
 	// atlases) is sampled ONLY by the PBR building PS (main_building) and
-	// the vehicle PBR passes — the Xbox simple-PS path never touches those
+	// the vehicle PBR passes â the Xbox simple-PS path never touches those
 	// registers (buildingPipePS.hlsl declares s0/s1/s2 only). Uploading
 	// here anyway (suspect #5) bound the atlases and pushed POINT/CLAMP
 	// onto samplers 5-7 with no restore (forwardplus.cpp SetConstants), so
@@ -2276,25 +2277,25 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 	// whose shaders actually consume the cluster data; BUILDING_PBR keeps
 	// its own unconditional call in the PBR cb, so PBR default behaviour
 	// is unchanged. g_fpGpuLightCount is advanced by
-	// ForwardPlus_CullAndUpload — not by this call — so nothing is lost.
+	// ForwardPlus_CullAndUpload â not by this call â so nothing is lost.
 	if(buildingPipe_consumesForwardPlus()){
 		ForwardPlus_SetConstants();
 		bTrace[BTR_XBOX].fp = 1;	// instrumentation only: cluster-light upload ran
 	}else if(config && config->forwardPlusEnable){
 		// Fail-safe breadcrumb: "handles fp=00000000/00000000" in the
 		// [BPIPE] Xbox line is BY DESIGN, not a load failure. The Xbox
-		// simple-PS family (xboxBuilding*/simple* — buildingPipePS.hlsl)
+		// simple-PS family (xboxBuilding*/simple* â buildingPipePS.hlsl)
 		// declares s0/s1/s2 and never reads PS c45 or samples s5-s7, so this
 		// cb must not bind cluster state (same leak contract as the PS2 cb's
 		// gated ForwardPlus call). The GTAIVForwardPlus pair
 		// (gtaivFPVS/gtaivFPPS) is created lazily by ivFPReady() ONLY on the
 		// IV-swap paths (PS2/GTAIV cb useIVFP + vehicle IV swap) and is
 		// currently a byte-identical placeholder of the GTAIVVehicle pair
-		// (zero forward+ registers) — creating or binding it here would put
+		// (zero forward+ registers) â creating or binding it here would put
 		// vehicle shaders on Xbox buildings for nothing. One log per process
 		// so the next log dig reads fp=NULL as "no consumer on this pipe".
 		if(dbglog_first("bpipe_xbox_fp"))
-			dbglog("[BPIPE] Xbox building cb: forwardPlusEnable=1 but the Xbox simple-PS family has no cluster consumer — FP constants skipped; GTAIVForwardPlus pair intentionally not created/bound here (handles %p/%p)",
+			dbglog("[BPIPE] Xbox building cb: forwardPlusEnable=1 but the Xbox simple-PS family has no cluster consumer â FP constants skipped; GTAIVForwardPlus pair intentionally not created/bound here (handles %p/%p)",
 			       gtaivFPVS, gtaivFPPS);
 	}
 
@@ -2311,7 +2312,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 	}
 
 	if (RWSRCGLOBAL(curCamera)) { _rwD3D9EnableClippingIfNeeded(object, type); }
-	// NULL curCamera → 0x7FAD4D fault
+	// NULL curCamera â 0x7FAD4D fault
 
 	// W8-2 tree lane: FF OverrideTreeAlpha alpharef move (see the PS2 cb
 	// for the full contract). Placed AFTER the frame-NULL early return so
@@ -2334,15 +2335,15 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 	// Xbox direct-light term (dawn/day black-world fix): the Xbox building
 	// VS family previously lit from ambient + DN prelight ONLY (VS combine
 	// Color=(prelight*surfDiff + ambient*surfAmb)*matCol). With lflags=0x0
-	// (vanilla DeActivateDirectional 0x735C70 — a per-entity transient, NOT
+	// (vanilla DeActivateDirectional 0x735C70 â a per-entity transient, NOT
 	// a light-off signal; log-proven 0x0 even in daylight) ambient is the
 	// only dynamic term, so a crushed ambient at dawn renders the world
 	// near-black. Force-upload the sun like the vehicle slot-0 idiom
 	// (pipeUploadLightColorForce, vehiclePipe uploadLights :555): pDirect's
 	// color is near-black when the timecycle deactivates the sun, so the
-	// term is naturally zero then — no flag gating. Direction = pDirect
+	// term is naturally zero then â no flag gating. Direction = pDirect
 	// frame LTM 'at' (light-travel direction, unit-length from RW
-	// orthonormal frames — NOT re-normalized in the VS; the VS negates it,
+	// orthonormal frames â NOT re-normalized in the VS; the VS negates it,
 	// dot(N,-dir), same convention as buildingPBRVS :112 / mobileVehicleVS
 	// :57). Uploaded once per cb, before the mesh loop; the wind VS
 	// (xboxBuildingWindVS) does not declare c5/c6 and simply ignores them.
@@ -2367,7 +2368,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 	// Cull re-assert at the draw boundary (PBR :1898 idiom): the Switch
 	// forced the sanitized pre-entry cull through L1/L2/L3 and this cb has no
 	// mid-callback Im2D/state-heavy pass, so one assert here is the whole
-	// contract. Re-assert the SAVED value, never a hardcoded BACK — the
+	// contract. Re-assert the SAVED value, never a hardcoded BACK â the
 	// mirror pass legitimately runs CULLNONE. A device that drifted behind an
 	// unchanged cache (the double no-op in pipelinecommon pipeForceCullMode)
 	// is repaired here before any mesh draws.
@@ -2404,80 +2405,47 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 
 		buildingPipe_setUVTransform(material, &ident);
 
-		// Per-texture alpha class + decal policy — the PBR table (:2178-2236)
+		// Per-texture alpha class + decal policy â the PBR table (:2178-2236)
 		// ported into the Xbox cb. The old block wrote ONLY L1
 		// VERTEXALPHAENABLE from vertexAlpha||matA!=255, so D3D9RenderDual's
 		// L2 hasAlpha gate saw the Switch's FALSE baseline and the
 		// material-translucent decal sublayers blended with ZWRITE on.
 		// SA paint marker: color.alpha==16 selects the paint colour, it is
 		// NOT a translucency value (same rule as PBR/vehiclePipe).
-		const bool matPaintMarker = (material->color.alpha == 16);
-		const bool matTranslucent  = (material->color.alpha != 255 && !matPaintMarker);
-		// The wind lane keeps its rule — vertex alpha there is the wind
-		// weight, not opacity, so only material alpha counts (the
-		// !vertexAlphaIsAlpha override below).
+		DrawAlphaPolicy alphaPolicy = ResolveDrawAlphaPolicy(material->texture,
+			(config && config->texAlphaClassify), material->color.alpha, vertexAlphaIsAlpha);
+		const int tac = alphaPolicy.tac;
+		int blendOn = alphaPolicy.blendOn;
 
-		int tac = (config && config->texAlphaClassify) ? TexAlpha_Classify(material->texture) : TAC_UNKNOWN;
-		int blendOn;
-		// Same decision table as the PBR cb. tac=0 is TAC_UNKNOWN, NOT
-		// OPAQUE — a TAC_UNKNOWN texture (classifier INI-off or cached
-		// extraction failure; budget-skip UNKNOWNs no longer exist) takes the
-		// SAFE DEFAULT (matTranslucent-only blend; see the PBR cb's
-		// TAC_UNKNOWN arm for the full rationale — vertex alpha alone must
-		// never blend solid geometry or the mesh blends AND ZWRITE-carves).
-		// The Xbox building PS
-		// family (buildingPipePS.hlsl: main_simple / main_simpleDetail /
-		// main_simpleFog / main_xboxBuilding / main_normMapBuilding) reads no
-		// c48 and outputs the texture alpha unchanged, so there is no
-		// shaderAlpha slot to write — only the CPU blend decision.
-		switch(tac){
-		case TAC_OPAQUE:	// no usable alpha data → alpha test only
-		case TAC_CUTOUT:	// hard 0/255 mask → alpha test, no blending
-			blendOn = matTranslucent ? 1 : 0; break;
-		case TAC_FADED:		// intermediate alpha → blend + texture alpha
-			blendOn = 1; break;
-		case TAC_UNKNOWN:	// tac=0 == UNKNOWN → SAFE DEFAULT (matTranslucent)
-		default:
-			blendOn = matTranslucent ? 1 : 0; break;
-		}
-		// Only a REAL material alpha (never the alpha-16 paint marker) forces
-		// blending.
-		if(matTranslucent)
-			blendOn = 1;
 
-		// FOLIAGE FIX (R2-07): for a WIND atomic vertex alpha is the WIND
-		// WEIGHT, not opacity (vertexAlphaIsAlpha is false above). A TAC_FADED
-		// texture must not switch blending back on for a tree: PS2 already
-		// derives hasAlpha from material alpha only, so this callback used to
-		// draw the same foliage blended while PS2 drew it alpha-tested.
-		// Foliage keeps alpha TEST (Switch GREATERQUAL@ref block) with blend
-		// OFF and ZWRITE ON; only a real MATERIAL alpha may blend.
-		if(!vertexAlphaIsAlpha)
-			blendOn = matTranslucent ? 1 : 0;
-
-		// L1+L2 blend pair — elided only when the previous mesh in THIS
+		// L1+L2 blend pair â elided only when the previous mesh in THIS
 		// callback already pushed the same value. Sentinel -1 forces the
 		// first write; D3D9RenderDual and the PipeChain bracket both restore
 		// this pair balanced, so the tracker cannot go stale.
 		if(blendOn != elideLastBlend){
-			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)blendOn);
+			const DWORD scBlend = stateProfileValue(blendOn ? SP_Faded : SP_Opaque, SC_BlendEnable);
+			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(scBlend ? 1 : 0));
 			// Layer-(2) mirror (PBR :2279-2284): the rw set no-ops against an
 			// unchanged cache and leaves D3DRS_ALPHABLENDENABLE at the Switch's
 			// FALSE baseline, so D3D9RenderDual's hasAlpha gate would read
 			// blend-off and drop the dual pass.
-			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, blendOn ? TRUE : FALSE);
+			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, scBlend);
+			// L3 has no elide: stale raw blend-OFF makes FADED road/ground
+			// decals render opaque even when L1/L2 say blend ON.
+			if(d3d9device)
+				d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, scBlend);
 			elideLastBlend = blendOn;
 		}else
 			s_bpipeElideSkip[BPELIDE_XBOX] += 2;
 
 		// DECAL depth policy (PBR :2208-2236): ANY mesh that blends is an
-		// overlay — TRUE material translucency, a FADED soft decal mask
-		// (texture-alpha decals — material alpha 255), or any future blend
-		// cause the decision table gains — and must not write depth. The
+		// overlay â TRUE material translucency, a FADED soft decal mask
+		// (texture-alpha decals â material alpha 255), or any future blend
+		// cause the decision table gains â and must not write depth. The
 		// old predicate parked ZWRITE only for (matTranslucent || FADED), so
 		// a blended mesh OUTSIDE that pair kept ZWRITE on and CARVED its
 		// depth plane (M2 carve family): every later draw behind it (CJ/peds,
-		// vehicles, markers) depth-rejected — the build-11 "buildings draw
+		// vehicles, markers) depth-rejected â the build-11 "buildings draw
 		// over CJ" victim chain. decalBlend == blendOn (structural coverage
 		// of ALL blended meshes at TAC_UNKNOWN / the fix-34 safe default).
 		// ZTEST stays TRUE (a nearer CJ still depth-rejects the decal). All
@@ -2487,14 +2455,14 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 		// policy before the next non-decal mesh's draw.
 		const bool decalBlend = (blendOn != 0);
 		// Narrowed (2026-11-09 BldZW audit): TAC_OPAQUE textures carry no
-		// usable alpha (unused/all-zero channel) — a matTranslucent flag on
+		// usable alpha (unused/all-zero channel) â a matTranslucent flag on
 		// them is a phantom blend with nothing to blend, so parking ZWRITE
 		// would only carve a draw-over-ped window with no visual gain.
 		// OPAQUE blends keep ZWRITE ON (write depth like any solid mesh).
 		const bool decalPark = decalBlend && tac != TAC_OPAQUE;
 		if(decalPark){
 			// Consecutive decal meshes share the same three-layer FALSE
-			// burst — skip it when THIS callback already pushed it.
+			// burst â skip it when THIS callback already pushed it.
 			if(elideLastZWrite != 0){
 				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 				RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
@@ -2503,7 +2471,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 				elideLastZWrite = 0;
 				// Throttled park receipt naming the carve victims (M2).
 				if(dbglog_throttle("bld_decal_park"))
-					dbglog("[BldZW] Xbox: blended mesh tex='%s' tac=%d matA=%u — ZWRITE parked (3L); carve victims if it wrote depth: CJ/peds, vehicles, markers",
+					dbglog("[BldZW] Xbox: blended mesh tex='%s' tac=%d matA=%u â ZWRITE parked (3L); carve victims if it wrote depth: CJ/peds, vehicles, markers",
 					       (material->texture && material->texture->name[0]) ? material->texture->name : "",
 					       tac, (unsigned)material->color.alpha);
 			}else
@@ -2522,10 +2490,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 				s_bpipeElideSkip[BPELIDE_XBOX] += 3;
 			decalZWriteOff = false;
 		}else if(decalBlend){
-			// OPAQUE-texture blend (tac=1): park SKIPPED — throttled delta
+			// OPAQUE-texture blend (tac=1): park SKIPPED â throttled delta
 			// receipt names the producer class now keeping ZWRITE ON.
 			if(dbglog_throttle("bld_opaque_nopark"))
-				dbglog("[BldZW] Xbox: OPAQUE-texture blend (tac=%d) SKIPPED ZWRITE park — keeps ZWRITE ON; no draw-over-ped carve; tex='%s' matA=%u",
+				dbglog("[BldZW] Xbox: OPAQUE-texture blend (tac=%d) SKIPPED ZWRITE park â keeps ZWRITE ON; no draw-over-ped carve; tex='%s' matA=%u",
 				       tac,
 				       (material->texture && material->texture->name[0]) ? material->texture->name : "",
 				       (unsigned)material->color.alpha);
@@ -2548,7 +2516,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 		// Round-2 bind audit (first 24 meshes, throttled).
 		buildingPipe_texDiag(material, elideLastTex0, blendOn, decalBlend ? 0 : 1);
 
-		// c4 ambient: invariant for the whole callback — exact-bitwise skip.
+		// c4 ambient: invariant for the whole callback â exact-bitwise skip.
 		if(bpipeElideChanged4(elideAmbientValid, elideAmbientLast,
 		                       (const float*)&buildingAmbient))
 			RwD3D9SetVertexShaderConstant(REG_ambient, &buildingAmbient, 1);
@@ -2560,7 +2528,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 			buildingPipe_uploadSurfProps(material, REG_surfProps);
 		}else{
 			static float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-			// float4 with defined .w — a raw RwSurfaceProperties{3 floats}
+			// float4 with defined .w â a raw RwSurfaceProperties{3 floats}
 			// upload would read 4 bytes past the struct (same class as the
 			// c20 surfProps contract above).
 			float surf[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
@@ -2654,7 +2622,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 	}
 	// decalZWriteOff close (M2 carve family / build-11 ordering hole): the
 	// mesh loop can END on a blended mesh with ZWRITE parked on all three
-	// layers — the old exit restored L1 only (buildingPipe_restoreRenderState)
+	// layers â the old exit restored L1 only (buildingPipe_restoreRenderState)
 	// and left L2/L3 parked until the Switch's own ZWRITE restore ran, so
 	// anything drawn in between (probes, the next pipe group) inherited
 	// ZWRITE-off and never carved its depth (later building re-draws then
@@ -2667,16 +2635,16 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *o
 			d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 		decalZWriteOff = false;
 		if(dbglog_throttle("bld_zw_close"))
-			dbglog("[BldZW] Xbox: mesh loop ended on a blended mesh — ZWRITE restored at loop end (3L); victims if leaked: CJ/peds, vehicles, markers (draw-over-CJ)");
+			dbglog("[BldZW] Xbox: mesh loop ended on a blended mesh â ZWRITE restored at loop end (3L); victims if leaked: CJ/peds, vehicles, markers (draw-over-CJ)");
 	}
 	// Close the cb-level leaks. The per-mesh VERTEXALPHAENABLE sets (:932) and
 	// the env branch's TEXTUREADDRESS=WRAP (:952) otherwise survive past this
 	// cb into every later pass. Vertex alpha restored through L1 + its L2/L3
-	// mirror (D3DRS_ALPHABLENDENABLE) — same savedVtxAlpha pattern as the
+	// mirror (D3DRS_ALPHABLENDENABLE) â same savedVtxAlpha pattern as the
 	// PS2/GTAIV reflection branch (:815-816 + :826). TEXTUREADDRESS (L1 + L3
 	// sampler addressing for stages 0-2, L2 N/A) and the alpha/blend/fog/zwrite
 	// bundle come back through buildingPipe_restoreRenderState. TagRenderCB's
-	// `continue` (:968) skips a draw, not the function — it lands here
+	// `continue` (:968) skips a draw, not the function â it lands here
 	// like every other mesh. Same ordering as the PS2 cb exit (:835).
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)savedVtxAlpha);
 	RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, savedVtxAlpha ? TRUE : FALSE);
@@ -2720,14 +2688,14 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(RwResEntry *repEntry, void 
 	RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, &savedVtxAlpha);
 	const DefinedVertexShader definedVertexShader = (DefinedVertexShader)TexDefsGetDefinedShader(atomic);
 
-	// W8-2 tree lane: the sphere env capture runs building atomics — including
-	// vegetation — through this cb too, so the tree alpharef move must be
+	// W8-2 tree lane: the sphere env capture runs building atomics â including
+	// vegetation â through this cb too, so the tree alpharef move must be
 	// pushed and restored here like every other building callback.
 	TreeAlpha_ApplyAlphaRef(atomic, rs.alpharef);
 
 
 	if (RWSRCGLOBAL(curCamera)) { _rwD3D9EnableClippingIfNeeded(object, type); }
-	// NULL curCamera → 0x7FAD4D fault
+	// NULL curCamera â 0x7FAD4D fault
 
 	RwD3D9SetPixelShaderConstant(0, &spheremapfog, 1);
 
@@ -2742,7 +2710,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(RwResEntry *repEntry, void 
 		fog[1] = fog[0] - RwCameraGetFogDistance(cam);
 		RwD3D9SetPixelShaderConstant(2, fog, 1);
 	} else {
-		// NULL curCamera → 0x7FAD4D fault when camera not begun
+		// NULL curCamera â 0x7FAD4D fault when camera not begun
 		float fog[2] = { 1000.0f, 1000.0f };
 		RwD3D9SetPixelShaderConstant(2, fog, 1);
 	}
@@ -2778,7 +2746,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(RwResEntry *repEntry, void 
 	float elideAmbientLast[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
 	// ENTRY CONTRACT (test-4 binding fix): same three-layer white-texture
-	// flush as the Xbox/PBR cbs — this cb's stage-0 binds ride the same
+	// flush as the Xbox/PBR cbs â this cb's stage-0 binds ride the same
 	// bldBindDiffuse3L path and the same postfx leak class.
 	bldEntryContractTex0();
 
@@ -2808,7 +2776,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(RwResEntry *repEntry, void 
 
 		pipeUploadMatCol(flags, material, REG_matCol);
 
-		// c4 ambient: invariant for the whole callback — exact-bitwise skip.
+		// c4 ambient: invariant for the whole callback â exact-bitwise skip.
 		if(bpipeElideChanged4(elideAmbientValid, elideAmbientLast,
 		                       (const float*)&buildingAmbient))
 			RwD3D9SetVertexShaderConstant(REG_ambient, &buildingAmbient, 1);
@@ -2839,7 +2807,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(RwResEntry *repEntry, void 
 }
 
 // ============================================================
-// PipeChain classify SEH fence — POD-only helper (C2712: __try may not
+// PipeChain classify SEH fence â POD-only helper (C2712: __try may not
 // coexist with destructible locals, and the PBR cb below holds PF_SCOPE
 // PfScope objects). Same choke-point idiom as pipelinecommon.cpp:948 /
 // skygfx.h "Class-proof SEH choke-points": the __try body lives in this
@@ -2852,7 +2820,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(RwResEntry *repEntry, void 
 // buffer with no depth write (ghosting) with the classify shader still
 // bound. So End + the pipe-shader restore sit OUTSIDE the __try
 // (neoCarpipe.cpp:273 idiom): they run on the normal path AND the
-// swallowed-fault path — no exit can skip them.
+// swallowed-fault path â no exit can skip them.
 // ============================================================
 static void
 buildingPipe_guardedClassifyDraw(RxD3D9ResEntryHeader *resEntryHeader,
@@ -2863,7 +2831,7 @@ buildingPipe_guardedClassifyDraw(RxD3D9ResEntryHeader *resEntryHeader,
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER){
 		if(dbglog_throttle("classify_fault"))
-			dbglog("[BUILDING] PipeChain classify draw CRASHED exception=0x%08X — closing bracket",
+			dbglog("[BUILDING] PipeChain classify draw CRASHED exception=0x%08X â closing bracket",
 			       GetExceptionCode());
 	}
 	PipeChain_ClassifyEnd();
@@ -2886,15 +2854,15 @@ static const char *TexAlphaClassTag(int cls)
 // 1x1 opaque-white stand-in for the DynamicSky capture (PS s3) on INTERIOR
 // frames (CGame__currArea != 0). pipeEnsureIBLBuffer() never refreshes g_iblTex
 // indoors (pipelinecommon.cpp: indoor early-return), so the stage would
-// otherwise hold the LAST OUTDOOR capture — potentially a night/dusk sky. The
+// otherwise hold the LAST OUTDOOR capture â potentially a night/dusk sky. The
 // shader's sky term is CPU-gated off indoors (bldEnv.z = 0) and its ambient
 // tint weight is 0 (c20.x = 0), but binding a neutral, fully-defined sample
 // makes the indoor path immune by construction: every s3 read is
 // luminance-neutral and no unbound/undefined sampler state can leak. The
 // shader additionally rejects dark captures (BLD_SKY_LUM_FLOOR). D3DPOOL_MANAGED
 // survives a device reset, so the single lazily-created texture never goes
-// stale. Never used outdoors — the real g_iblTex capture is bound there.
-static IDirect3DTexture9 *bldIndoorNeutralTex(IDirect3DDevice9 *dev)
+// stale. Never used outdoors â the real g_iblTex capture is bound there.
+IDirect3DTexture9 *bldIndoorNeutralTex(IDirect3DDevice9 *dev)
 {
 	static IDirect3DTexture9 *tex = NULL;
 	if(tex || !dev)
@@ -2910,12 +2878,12 @@ static IDirect3DTexture9 *bldIndoorNeutralTex(IDirect3DDevice9 *dev)
 }
 
 // -----------------------------------------------------------------------------
-// bldPrelightFactor — N5 baked-prelight strength (the c20.w ambient-split key
+// bldPrelightFactor â N5 baked-prelight strength (the c20.w ambient-split key
 // buildingPBRVS reads as surfPrelight). Class is a STATIC geometry property,
 // never a time-of-day value:
 //   1.0  real baked prelight: the prelight flag is set AND the static prelight
 //        colour stream carries light (pre0 rgb != 0) -> the VS keeps the
-//        trace-scale kAmbientScale (0.10) — pre-lit building appearance is
+//        trace-scale kAmbientScale (0.10) â pre-lit building appearance is
 //        BIT-IDENTICAL to a 0-boost upload (the boost term is exactly 0).
 //   0.0  N5 class: PRELIT flag missing OR pre0 rgb == 0 (missing/black static
 //        prelight buffer, e.g. vegetation). The VS's baked term is then empty
@@ -2924,7 +2892,7 @@ static IDirect3DTexture9 *bldIndoorNeutralTex(IDirect3DDevice9 *dev)
 //        the whole lighting (0.05 floor * 0.10 = 0.005 -> near-black foliage).
 //        The VS gives these the full ambient instead.
 // Pattern = vehiclePipe.cpp:1031 (`->surfaceProps.w = flags &
-// rpGEOMETRYPRELIT`), extended with the pre0 colour probe — the vehicle VSs
+// rpGEOMETRYPRELIT`), extended with the pre0 colour probe â the vehicle VSs
 // guard their ambient behind isPrelit, the PBR building VS scales ambient on
 // it, so the flag alone would boost road/terrain/vegetation ONLY when the
 // stream is actually empty. Surfacing: packed into surfUpload[3]/surfW[3]
@@ -2956,7 +2924,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	// reflections). Buildings render before vehicles, so this is usually the
 	// right time. The frame stamp + camera gate now live in
 	// pipeEnsureIBLBuffer (pipelinecommon.cpp) and are SHARED with the
-	// vehicle Env cb — the only other g_iblTex consumer — so combos with
+	// vehicle Env cb â the only other g_iblTex consumer â so combos with
 	// buildingPipe != PBR (e.g. BUILDING_GTAIV buildings + CAR_MODERN
 	// vehicles) still get a rendered IBL, and neither pipe can render it
 	// twice in one frame.
@@ -2965,7 +2933,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	// RenderIBLBuffer draws a fullscreen Im2D pass (ImmediateMode
 	// Store/Set/ReStore + raw D3DRS writes). Only re-asserting cull left
 	// D3DRS_ALPHATESTENABLE / ALPHAREF / blend on the DEVICE free to drift
-	// from the rw cache Switch already canonicalised — alpha-cutout road
+	// from the rw cache Switch already canonicalised â alpha-cutout road
 	// decals then accept their fully-transparent black texels and paint
 	// ink blots across the road (PS2/Xbox never call RenderIBLBuffer, so
 	// only Building=PBR shows this). Re-force the same dual-layer entry
@@ -2985,7 +2953,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &aref);
 		RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTION, &afn);
 		// ref=0 + GREATEREQUAL accepts every texel (same degenerate the
-		// pipelinecommon entry repairs) — force ref>=1 and ON.
+		// pipelinecommon entry repairs) â force ref>=1 and ON.
 		if(aref == 0){
 			aref = 1;
 			RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)aref);
@@ -2993,7 +2961,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// rw -> D3D conversion is pipeAlphaFuncToD3D's job (pipelinecommon);
 		// its LUT pins rw NA/garbage to D3DCMP_GREATEREQUAL and is the
 		// identity for 1..8 (both enums verified against the headers).
-		// `afn` stays untouched in the RW cache on purpose — the
+		// `afn` stays untouched in the RW cache on purpose â the
 		// pipeForceAlphaBlock() call a few lines below normalises it
 		// rw-side as well, so layers (1)/(2)/(3) converge there.
 		DWORD d3dfn = (DWORD)pipeAlphaFuncToD3D((RwUInt32)afn);
@@ -3004,15 +2972,16 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// Switch forced zwrite TRUE at entry; the IBL pass can leave the
 		// raw DEVICE side off again. Re-assert through the shared contract
 		// (pipeEnforceDepthContract, pipelinecommon.cpp:1456) instead of a
-		// hand-rolled 3-layer burst � REUSE rule, adds ZENABLE/ZFUNC repair
+		// hand-rolled 3-layer burst  REUSE rule, adds ZENABLE/ZFUNC repair
 		// and a [zfix] receipt on drift. (W2 spec 11 item 5.)
 		pipeEnforceDepthContract();
 }
 	// Re-assert the pipe cull (Im2D fullscreen pass may leave CULLNONE):
-	// rw-only was not enough — when the rw cache already said BACK the
+	// rw-only was not enough â when the rw cache already said BACK the
 	// set no-opped while the device kept the pass's leftover value
 	// (double no-op, see pipelinecommon pipeForceCullMode block comment).
-	pipeForceCullMode(rwCULLMODECULLBACK);
+	pipeForceCullMode(TreeWind_IsTreeAtomic((RpAtomic*)object) ?
+	                  rwCULLMODECULLNONE : rwCULLMODECULLBACK);
 	// RenderIBLBuffer's Im2D pass also raw-writes the alpha/blend block, and
 	// the Switch's repair above ran BEFORE it: re-run it so the IBL pass's
 	// leftovers (device alpha test/blend left off, ref left at 0) cannot
@@ -3021,7 +2990,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	// draws.
 	pipeForceAlphaBlock();
 
-	// Debug logging — wall-clock throttle (PERF R1). The old %300 atomic-count
+	// Debug logging â wall-clock throttle (PERF R1). The old %300 atomic-count
 	// gate counted DRAWS, not frames, and produced 25,886 lines (31% of the
 	// log) in a run. Same pattern as vehiclePipe.cpp "vehpbr_env".
 	if(dbglog_throttle("pbrbuilding_frame"))
@@ -3043,10 +3012,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	pipeGetComposedTransformMatrix(atomic, transform);
 	// W8-2 THE GAP: buildingPBRVS contains no wind math, so a WIND-flagged
 	// atomic rendered static here while the PS2/Xbox pipes swayed it. The
-	// CPU-side object-space tilt compensates — applied ONLY when the PBR VS
+	// CPU-side object-space tilt compensates â applied ONLY when the PBR VS
 	// is the one that will bind (the else-branch below falls back to
 	// xboxBuildingWindVS, which displaces per-vertex; stacking the two would
-	// double the sway — ownership rule in treeWind.h). TreeWind_ApplyToTransform
+	// double the sway â ownership rule in treeWind.h). TreeWind_ApplyToTransform
 	// self-guards on the WIND flag: non-wind atomics pay one plugin read.
 	// pipeGetWorldMatrix below is NOT affected (the tilt mutates only this
 	// composed block, leaving world-space normals/lighting as authored).
@@ -3071,10 +3040,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	RwV3d eyePos = buildingPipe_getEyePos();
 	RwD3D9SetVertexShaderConstant(36, &eyePos, 1);
 	RwD3D9SetPixelShaderConstant(2, &eyePos, 1);
-	// PS c25-c27 = view rotation rows (unit rows of the world→view rotation,
+	// PS c25-c27 = view rotation rows (unit rows of the worldâview rotation,
 	// w=0). main_building's ClusterLighting lifts the s6 view-space light
 	// positions back to world via eyePos (c2) + these rows, and gates on
-	// |rowsLen-3|>0.5 — without this upload the rows are garbage/zero and
+	// |rowsLen-3|>0.5 â without this upload the rows are garbage/zero and
 	// building forward+ cluster lighting is silently skipped. Same 3-float
 	// block / register layout the vehicle pipe uploads (vehiclePipe.cpp:1959).
 	{
@@ -3088,13 +3057,13 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		RwD3D9SetPixelShaderConstant(25, viewRot, 3);
 	}
 
-	// Lights — Force variants bypass rpLIGHTLIGHTATOMICS flag gate
+	// Lights â Force variants bypass rpLIGHTLIGHTATOMICS flag gate
 	pipeUploadLightColorForce(pDirect, REG_directCol);
 	pipeUploadLightDirectionForce(pDirect, REG_directDir);
 	pipeUploadLightColorForcePS(pDirect, REG_directCol);
 	pipeUploadLightDirectionForcePS(pDirect, REG_directDir);
 
-	// Clear extra light arrays — D3D9 constants persist across draw calls.
+	// Clear extra light arrays â D3D9 constants persist across draw calls.
 	// Stale values from vehicle pipe or game rendering would be treated as
 	// phantom extra lights by the PBR multi-light loop, creating a bright
 	// halo that follows the camera.
@@ -3140,7 +3109,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	float ambientPS[4] = { buildingAmbient.red, buildingAmbient.green, buildingAmbient.blue, 0.0f };
 	RwD3D9SetPixelShaderConstant(24, ambientPS, 1);
 
-	// Universal dynamic-sky ambient weight (PS c20) — shared with the vehicle path.
+	// Universal dynamic-sky ambient weight (PS c20) â shared with the vehicle path.
 	// Outdoor-only: zero the sky-hemisphere tint weight indoors (no visible sky).
 	float iblAmbient[4] = { (*CGame__currArea == 0) ? config->pbrIblAmbientWeight : 0.0f, 0.0f, 0.0f, 0.0f };
 	RwD3D9SetPixelShaderConstant(20, iblAmbient, 1);
@@ -3151,7 +3120,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	// iblBound feeds the per-mesh bldEnv upload: the sky-reflect term must be
 	// 0 whenever s3 is unbound (an unbound sampler reads undefined).
 	// INDOOR GATE: indoors g_iblTex is never refreshed (stale outdoor capture, or
-	// NULL before the first outdoor frame) — bind the neutral 1x1 white instead
+	// NULL before the first outdoor frame) â bind the neutral 1x1 white instead
 	// so a dark indoor IBL is unreachable. iblBound stays false (bldEnv.z is
 	// already 0 indoors via the currArea gate below).
 	bool iblBound = false;
@@ -3162,7 +3131,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			IDirect3DTexture9 *neutral = bldIndoorNeutralTex(dev);
 			if(neutral){
 				if(dbglog_once("bld_ibl_indoor"))
-					dbglog("[BldIBL] indoor gate active — s3 neutral bind (currArea=%d, g_iblTex=%p not sampled)",
+					dbglog("[BldIBL] indoor gate active â s3 neutral bind (currArea=%d, g_iblTex=%p not sampled)",
 					       *CGame__currArea, (void*)g_iblTex);
 				dev->SetTexture(3, neutral);
 				dev->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
@@ -3181,38 +3150,38 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	}
 
 	// Bind the half-res normal buffer on stage 4 (s4 = normalBufTex in
-	// main_building) — mirrors the vehicle pipe. ambientPS[3] gates the shader
+	// main_building) â mirrors the vehicle pipe. ambientPS[3] gates the shader
 	// via c24.w (1.0 when bound, 0.0 otherwise; old shaders ignore the flag).
-	// Gates: normalBufferEnable — DrawNormalBufferToTexture early-returns when
+	// Gates: normalBufferEnable â DrawNormalBufferToTexture early-returns when
 	// disabled (postfx.cpp:4426), so g_normalBufferTex may hold stale/garbage
 	// content; without the gate main_building lerps N toward random normals
-	// → GGX blowout (white ground patches) + glints (foliage sparkle).
+	// â GGX blowout (white ground patches) + glints (foliage sparkle).
 	// WIND: foliage has no meaningful screen-space normal (cutout/background
-	// shows through), same garbage path — keep c24.w=0 for vegetation.
+	// shows through), same garbage path â keep c24.w=0 for vegetation.
 	// Content: g_normalBufferHasContent is only true after a completed
-	// DrawNormalBufferToTexture write — a fresh D3DPOOL_DEFAULT RT holds
+	// DrawNormalBufferToTexture write â a fresh D3DPOOL_DEFAULT RT holds
 	// driver garbage (now also cleared to the invalid-normal marker), and a
 	// skipped refresh (menu/shader-missing/depth-missing) leaves the buffer
 	// stale. Never bind without real content.
 	// TRANSIENT-camRas FIX (wavy floor): the live RwCameraGetRaster read can
 	// return a NON-SCREEN raster while the scene pass runs (log evidence:
 	// "[FxAlpha] Coronas.Reflections camRas=... 2048x1024 != screen 1920x1080"
-	// ×23 — a reflection-class RT left live as the camera raster). Two
+	// Ã23 â a reflection-class RT left live as the camera raster). Two
 	// consumers downstream were poisoned by it:
 	//  1. c29 (screenSize) built from the 2048x1024 raster scales VPOS by
-	//     1/2048,1/1024 instead of 1/1920,1/1080 → main_building's screenUV
-	//     samples the normal buffer at drifting offsets → the SS-normal blend
-	//     tilts N per-pixel → BOTH the GGX specular AND the env Fresnel gate
-	//     (F_atNdotV) wave → "the whole floor moves like water/lava".
+	//     1/2048,1/1024 instead of 1/1920,1/1080 â main_building's screenUV
+	//     samples the normal buffer at drifting offsets â the SS-normal blend
+	//     tilts N per-pixel â BOTH the GGX specular AND the env Fresnel gate
+	//     (F_atNdotV) wave â "the whole floor moves like water/lava".
 	//  2. s4 itself: a normal buffer bound while the viewport belongs to a
 	//     non-screen raster feeds the same wavy N.
 	// Fix: derive the screen size from the trusted postfx cache (captured at
-	// ColourFilter_switch with the camera provably on the screen — the same
+	// ColourFilter_switch with the camera provably on the screen â the same
 	// source the pipe-chain classify RT and IBL capture use), fall back to the
 	// live read only before the first capture, and SKIP the SS-normal path
 	// entirely whenever the live camera raster disagrees with the cached
-	// screen size (transient window → no stable screenUV → no blend).
-	RwRaster *camRas = Scene.camera ? RwCameraGetRaster(Scene.camera) : NULL; // NULL camera → 0x7FAD4D-class fault
+	// screen size (transient window â no stable screenUV â no blend).
+	RwRaster *camRas = Scene.camera ? RwCameraGetRaster(Scene.camera) : NULL; // NULL camera â 0x7FAD4D-class fault
 	int scrW = 0, scrH = 0;
 	bool screenKnown = GetScreenSize(&scrW, &scrH);
 	bool camRasIsScreen = camRas && (!screenKnown ||
@@ -3222,8 +3191,8 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		extern bool g_normalBufferHasContent;
 		IDirect3DDevice9 *dev = d3d9device;
 		// camRasIsScreen gate: during a transient non-screen-raster window the
-		// viewport no longer matches the normal buffer's screen frame — skip
-		// the bind (c24.w stays 0 → shader skips the SS-normal blend) instead
+		// viewport no longer matches the normal buffer's screen frame â skip
+		// the bind (c24.w stays 0 â shader skips the SS-normal blend) instead
 		// of feeding wavy normals. See the TRANSIENT-camRas FIX comment below.
 		if(dev && g_normalBufferTex && g_normalBufferHasContent
 		   && config->normalBufferEnable
@@ -3252,11 +3221,11 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	BuildingRenderState rs;
 	buildingPipe_saveRenderState(&rs);
 
-	// W8-2 tree lane: FF OverrideTreeAlpha alpharef move — works in EVERY
+	// W8-2 tree lane: FF OverrideTreeAlpha alpharef move â works in EVERY
 	// pipe, PBR included (buildingPBRPS keeps its own alpha output; the CPU
 	// only slides the fixed-function threshold). No tree PS swap here:
 	// buildingPBRPS is the lighting shader and is never replaced (the
-	// console lighting profile is PS2/Xbox-path only — see treeWind.h).
+	// console lighting profile is PS2/Xbox-path only â see treeWind.h).
 	TreeAlpha_ApplyAlphaRef(atomic, rs.alpharef);
 
 	// Per-callback decal depth tracking: set when a material-translucent mesh
@@ -3296,7 +3265,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		float prelightFactor = bldPrelightFactor(flags, atomic);
 		// One-shot receipt naming the first N5-classified geometry the PBR cb
 		// actually draws (the [N5] treeWind receipt fires only when wind is
-		// active — this also surfaces non-trees/static prelit-but-black
+		// active â this also surfaces non-trees/static prelit-but-black
 		// geometry without any extra hot-path cost after frame one).
 		if(prelightFactor == 0.0f && buildingPBRVS){
 			static bool s_n5bldReceiptDone = false;
@@ -3326,110 +3295,40 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// 1 = force output alpha 1, 0 = use the texture alpha).
 		// config->texAlphaClassify=0 disables the classifier (TAC_UNKNOWN,
 		// legacy-hasAlpha decision below); TexAlpha_Classify always scans
-		// first-sight textures (build-11 stability fix — the old 256/frame
+		// first-sight textures (build-11 stability fix â the old 256/frame
 		// self-budget that skipped to TAC_UNKNOWN is gone; 256/tick is now
 		// scan-rate telemetry only, see texalpha.cpp).
 		//
 		// SA paint marker: material->color.alpha == 16 means "this mesh uses
-		// the paint colour" — it is NOT a translucency value (same rule as
+		// the paint colour" â it is NOT a translucency value (same rule as
 		// vehiclePipe's matPaintMarker). Feeding it into the alpha decision
 		// blended painted meshes with empty texture alpha and made them
 		// see-through. Only a real material alpha may force blending.
-		const bool matPaintMarker = (material->color.alpha == 16);
-		const bool matTranslucent  = (material->color.alpha != 255 && !matPaintMarker);
-		// Diagnostic only (reported in [BldOpacity]); excludes the
-		// paint marker so the log does not look like a translucent surface.
-		// No longer feeds the blend decision — the TAC_UNKNOWN arm below
-		// uses the safe matTranslucent default.
+		DrawAlphaPolicy alphaPolicy = ResolveDrawAlphaPolicy(material->texture,
+			(config && config->texAlphaClassify), material->color.alpha, vertexAlphaIsAlpha);
+		const bool matTranslucent = alphaPolicy.matTranslucent;
+		const int tac = alphaPolicy.tac;
+
 		bool hasAlpha;
 		if(vertexAlphaIsAlpha)
 			hasAlpha = (bool)(instancedData->vertexAlpha || matTranslucent);
 		else
 			hasAlpha = matTranslucent;
 
-		int tac = (config && config->texAlphaClassify) ? TexAlpha_Classify(material->texture) : TAC_UNKNOWN;
-		int blendOn;
-		float shaderAlpha;
-		// AUDITED mapping (texalpha.h): TAC_UNKNOWN=0, TAC_OPAQUE=1,
-		// TAC_CUTOUT=2, TAC_FADED=3. tac=0 in a log line is UNKNOWN, NOT
-		// OPAQUE — a TAC_UNKNOWN texture (classifier INI-off or cached
-		// extraction failure — budget-skip UNKNOWNs no longer exist, see
-		// texalpha.cpp) takes the SAFE DEFAULT below (replaces the legacy
-		// hasAlpha fallback / parity item 2, same shape as vehiclePipe).
-		// TAC_OPAQUE MUST still
-		// yield 1.0 or solid meshes with an unused alpha channel (all-zero
-		// DXT3 nibbles, DXT1 with unused transparency) are alpha-tested away.
-		switch(tac){
-		case TAC_OPAQUE:	// no usable alpha data → FORCE output alpha 1
-			blendOn = 0; shaderAlpha = 1.0f; break;
-		case TAC_CUTOUT:	// hard 0/255 mask → alpha test, no blending
-			blendOn = 0; shaderAlpha = 0.0f; break;
-		case TAC_FADED:		// intermediate alpha → blend + texture alpha
-			blendOn = 1; shaderAlpha = 0.0f; break;
-		case TAC_UNKNOWN:	// tac=0 == UNKNOWN → SAFE DEFAULT (see below)
-		default:
-			// SAFE DEFAULT (unconditional — runs when the classifier is
-			// INI-off or the texture resolved TAC_UNKNOWN (extraction
-			// failure): opaque geometry
-			// draws opaque, only real decal/vedecal materials blend.
-			//   blendOn = matTranslucent — vertex alpha alone must never
-			//   blend solid geometry. SA world meshes carry vertex alpha
-			//   (D/N extra-vert-colour data), so the legacy hasAlpha term
-			//   blended terrain/building meshes at texture*vertex alpha
-			//   (see-through terrain) AND left them ZWRITE-on while
-			//   blending: the decal policy below only parks ZWRITE for
-			//   matTranslucent/FADED meshes, so the blended mesh carved
-			//   its depth plane and every later draw behind it (peds,
-			//   vehicles, markers) depth-rejected. build-10 live log:
-			//   [BldTex] green_glass_64 blend=1 zw=1.
-			//   shaderAlpha = 1 for the alpha-16 paint marker — the
-			//   classified path resolves paint markers to TAC_OPAQUE (the
-			//   marker's texture alpha is unused), so c48w=1 is the
-			//   DESIGNED result and the INI-off fallback must match it
-			//   (the legacy shaderAlpha=0 alpha-tested painted meshes
-			//   away with their empty texture alpha). Everything else
-			//   keeps texture alpha (shaderAlpha 0) so cutout masks
-			//   (fences, railings) keep cutting at the GREATER@ref test.
-			//   No per-mesh device reads; the 3-layer blend/ZWRITE writes
-			//   and the decal policy below are untouched.
-			blendOn = matTranslucent ? 1 : 0;
-			shaderAlpha = matPaintMarker ? 1.0f : 0.0f; break;
-		}
-		// Only a REAL material alpha (never the alpha-16 paint marker) forces
-		// blending; shaderAlpha drops to 0 so the blend has texture/vertex
-		// alpha to work with (a forced alpha 1 would draw the decal solid).
-		if(matTranslucent){
-			blendOn = 1;
-			shaderAlpha = 0.0f;
-		}
+		int blendOn = alphaPolicy.blendOn;
+		float shaderAlpha = alphaPolicy.shaderAlpha;
 
-		// Classified textures own the blend decision: solid (OPAQUE) and
-		// alpha-tested (CUTOUT) textures must never blend just because the
-		// mesh carries vertexAlpha — foliage/tree meshes ride this callback
-		// and keep alpha TEST (TreeAlpha_ApplyAlphaRef) with blend OFF and
-		// ZWRITE ON. Only an explicitly translucent MATERIAL may force blend.
-		if(tac == TAC_OPAQUE || tac == TAC_CUTOUT)
-			blendOn = matTranslucent ? 1 : 0;
-
-		// FOLIAGE FIX (R2-07): for a WIND atomic vertex alpha is the WIND
-		// WEIGHT, not opacity (vertexAlphaIsAlpha is false above). No texture
-		// class may switch blending on for a tree unless the MATERIAL itself
-		// is translucent — TAC_FADED would otherwise blend leaf cards here
-		// while PS2 alpha-tests the same foliage. Keeps alpha TEST with blend
-		// OFF and ZWRITE ON on every WIND mesh.
-		if(!vertexAlphaIsAlpha)
-			blendOn = matTranslucent ? 1 : 0;
 
 		// DECAL depth policy (user m0452): ANY mesh that blends is an
-		// overlay — TRUE material translucency, a FADED soft decal mask
-		// (texture-alpha decals — material alpha 255), or any future blend
+		// overlay â TRUE material translucency, a FADED soft decal mask
+		// (texture-alpha decals â material alpha 255), or any future blend
 		// cause the decision table gains: decals, road sublayers, shadows,
-		// glass — and must not write depth or it carves itself into the
-		// depth buffer (M2 carve family — build-11 "buildings draw over CJ":
+		// glass â and must not write depth or it carves itself into the
+		// depth buffer (M2 carve family â build-11 "buildings draw over CJ":
 		// the carved plane depth-rejects every later draw behind it, victims
 		// CJ/peds, vehicles, markers). The old predicate parked ZWRITE only
 		// for (matTranslucent || tac == TAC_FADED); decalBlend == blendOn
-		// makes the park cover ALL blended meshes structurally — including
+		// makes the park cover ALL blended meshes structurally â including
 		// every TAC_UNKNOWN / fix-34 safe-default blend. ZTEST stays TRUE
 		// (never disable it): the uneven depth buffer already holds CJ and
 		// the world, so a nearer CJ depth-rejects the decal (decal over
@@ -3442,14 +3341,14 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// (L1) and the Switch ZWRITE guard (L2/L3 pre-callback values).
 		const bool decalBlend = (blendOn != 0);
 		// Narrowed (2026-11-09 BldZW audit): TAC_OPAQUE textures carry no
-		// usable alpha (unused/all-zero channel) — a matTranslucent flag on
+		// usable alpha (unused/all-zero channel) â a matTranslucent flag on
 		// them is a phantom blend with nothing to blend, so parking ZWRITE
 		// would only carve a draw-over-ped window with no visual gain.
 		// OPAQUE blends keep ZWRITE ON (write depth like any solid mesh).
 		const bool decalPark = decalBlend && tac != TAC_OPAQUE;
 		if(decalPark){
 			// Consecutive decal meshes share the same three-layer FALSE
-			// burst — skip it when THIS callback already pushed it.
+			// burst â skip it when THIS callback already pushed it.
 			if(elideLastZWrite != 0){
 				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 				RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
@@ -3458,7 +3357,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 				elideLastZWrite = 0;
 				// Throttled park receipt naming the carve victims (M2).
 				if(dbglog_throttle("bld_decal_park"))
-					dbglog("[BldZW] PBR: blended mesh tex='%s' tac=%d(%s) matA=%u — ZWRITE parked (3L); carve victims if it wrote depth: CJ/peds, vehicles, markers",
+					dbglog("[BldZW] PBR: blended mesh tex='%s' tac=%d(%s) matA=%u â ZWRITE parked (3L); carve victims if it wrote depth: CJ/peds, vehicles, markers",
 					       (material->texture && material->texture->name[0]) ? material->texture->name : "",
 					       tac, TexAlphaClassTag(tac), (unsigned)material->color.alpha);
 			}else
@@ -3477,10 +3376,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 				s_bpipeElideSkip[BPELIDE_PBR] += 3;
 			decalZWriteOff = false;
 		}else if(decalBlend){
-			// OPAQUE-texture blend (tac=1): park SKIPPED — throttled delta
+			// OPAQUE-texture blend (tac=1): park SKIPPED â throttled delta
 			// receipt names the producer class now keeping ZWRITE ON.
 			if(dbglog_throttle("bld_opaque_nopark"))
-				dbglog("[BldZW] PBR: OPAQUE-texture blend (tac=%d) SKIPPED ZWRITE park — keeps ZWRITE ON; no draw-over-ped carve; tex='%s' matA=%u",
+				dbglog("[BldZW] PBR: OPAQUE-texture blend (tac=%d) SKIPPED ZWRITE park â keeps ZWRITE ON; no draw-over-ped carve; tex='%s' matA=%u",
 				       tac,
 				       (material->texture && material->texture->name[0]) ? material->texture->name : "",
 				       (unsigned)material->color.alpha);
@@ -3489,10 +3388,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// NM lane: bind <diffuse>_n on s8 (raw D3D9) + c48 = {bound, intensity,
 		// glossFromAlpha, shaderAlpha}. Buildings are never player-scoped
 		// (normalMapPlayerOnly gates vehicles only). The explicit else-reset is
-		// REQUIRED — D3D9 constants and textures persist across draws, so a
+		// REQUIRED â D3D9 constants and textures persist across draws, so a
 		// mesh without a pairing must zero c48.x/y/z and unbind s8 or it would
 		// sample the previous mesh's normal map. c48.w must be written on BOTH
-		// paths — the else branch used to write 0.0f, which under
+		// paths â the else branch used to write 0.0f, which under
 		// normalMapEnable=0 would silently force main_building's alpha override
 		// to 0 (texture alpha) for every mesh, leaving solid DXT3 surfaces
 		// hole-prone again (the #1 trap for this fix).
@@ -3504,7 +3403,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			if(nmD3d && d3d9device){
 				d3d9device->SetTexture(8, nmD3d);
 				// s8 sampler block is a CONSTANT (WRAP/LINEAR) for the whole
-				// callback — invariant class: push it on the first NM mesh
+				// callback â invariant class: push it on the first NM mesh
 				// only. The per-mesh SetTexture above stays (it changes).
 				if(!elideNM8SampValid){
 					d3d9device->SetSamplerState(8, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
@@ -3533,18 +3432,23 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// Vertex alpha handling: the per-TEXTURE class owns blendOn for
 		// OPAQUE/CUTOUT/FADED; TAC_UNKNOWN uses the SAFE DEFAULT
 		// (matTranslucent-only blend, same contract as the vehicle Env cb).
-		// L1+L2 blend pair — elided only when the previous mesh in THIS
+		// L1+L2 blend pair â elided only when the previous mesh in THIS
 		// callback already pushed the same value. Sentinel -1 forces the
 		// first write; D3D9RenderDual and the PipeChain bracket both restore
 		// this pair balanced, so the tracker cannot go stale.
 		if(blendOn != elideLastBlend){
-			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)blendOn);
-			// Layer-(2) mirror — same desync as vehiclePipe_setupMaterial: the rw
+			const DWORD scBlend = stateProfileValue(blendOn ? SP_Faded : SP_Opaque, SC_BlendEnable);
+			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(scBlend ? 1 : 0));
+			// Layer-(2) mirror â same desync as vehiclePipe_setupMaterial: the rw
 			// set no-ops against an unchanged cache and leaves D3DRS_ALPHABLENDENABLE
 			// at the Switch's FALSE baseline, so the opaque path's D3D9RenderDual
 			// gate reads blend-off and drops the dual pass. Force L2 so the
 			// per-mesh alpha actually reaches the gate and the device flush.
-			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, blendOn ? TRUE : FALSE);
+			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, scBlend);
+			// L3 has no elide: stale raw blend-OFF makes FADED road/ground
+			// decals render opaque even when L1/L2 say blend ON.
+			if(d3d9device)
+				d3d9device->SetRenderState(D3DRS_ALPHABLENDENABLE, scBlend);
 			elideLastBlend = blendOn;
 		}else
 			s_bpipeElideSkip[BPELIDE_PBR] += 2;
@@ -3570,7 +3474,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// Round-2 bind audit (first 24 meshes, throttled).
 		buildingPipe_texDiag(material, elideLastTex0, blendOn, decalBlend ? 0 : 1);
 
-		// c4 ambient: invariant for the whole callback — exact-bitwise skip.
+		// c4 ambient: invariant for the whole callback â exact-bitwise skip.
 		if(bpipeElideChanged4(elideAmbientValid, elideAmbientLast,
 		                       (const float*)&buildingAmbient))
 			RwD3D9SetVertexShaderConstant(REG_ambient, &buildingAmbient, 1);
@@ -3582,19 +3486,19 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			pipeUploadMatCol(flags, material, REG_matCol);
 			// c20 layout for buildingPBRVS: x=ambient scale, y=dynamic-light
 			// scale, z=prelight scale, w=baked-prelight strength
-			// (bldPrelightFactor — the VS's N5 ambient-split key; float4
-			// upload — the old RwSurfaceProperties{3 floats} upload read 4
+			// (bldPrelightFactor â the VS's N5 ambient-split key; float4
+			// upload â the old RwSurfaceProperties{3 floats} upload read 4
 			// bytes past the struct for the 4th component).
 			//
 			// SA assets commonly ship diffuse=0 (lighting baked into vertex
-			// colours; ps2BuildingVS never uses surfDiff) → surfDiff=0 zeroes
-			// the prelight term → black silhouette trees/palms/decals. The old
-			// blanket fallback (diffuse → 1.0) boosted the prelight AND the
+			// colours; ps2BuildingVS never uses surfDiff) â surfDiff=0 zeroes
+			// the prelight term â black silhouette trees/palms/decals. The old
+			// blanket fallback (diffuse â 1.0) boosted the prelight AND the
 			// 7-direct-light sum to full, stacking live sun ON TOP of the
-			// baked prelight lighting → ~2x energy → white blown-out
+			// baked prelight lighting â ~2x energy â white blown-out
 			// roads/terrain. Fix: boost the PRELIGHT scale only and keep the
 			// dynamic-light scale at the material's original diffuse (~0 for
-			// baked-lighting assets) → prelight + ambient, no double sun —
+			// baked-lighting assets) â prelight + ambient, no double sun â
 			// exactly the fallback's documented "PS2-equivalent" intent
 			// (ps2BuildingVS = prelight + ambient*surfAmb, no light sum).
 			// Materials with a real diffuse value are a complete no-op.
@@ -3606,11 +3510,11 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			RwD3D9SetVertexShaderConstant(REG_surfProps, surfUpload, 1);
 		}else{
 			static float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-			// Same N5 key as the lighting branch above — the white surfW
+			// Same N5 key as the lighting branch above â the white surfW
 			// upload ALSO carries the per-geometry prelight strength so
 			// non-rpGEOMETRYLIGHT / prelit-black geometry gets the same
 			// ambient-split treatment (and pre-lit ones stay bit-identical
-			// at 0 boost). Was a static with .w=0 — the static can no longer
+			// at 0 boost). Was a static with .w=0 â the static can no longer
 			// hold a per-geometry value; rebuilt per mesh (4 floats).
 			float surfW[4] = { 1.0f, 1.0f, 1.0f, prelightFactor };
 			RwD3D9SetVertexShaderConstant(REG_matCol, white, 1);
@@ -3621,11 +3525,11 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		// PS2 :683 and Xbox :809 both branch on the envmap material flag and
 		// run an additive Envcolor = 192/128 * shininess pass; the GTA IV path
 		// inherits that branch (it is the PS2 cb with an IV shader swap), so
-		// IV/PS2/Xbox all reflect and the PBR cb — which had NO branch here —
+		// IV/PS2/Xbox all reflect and the PBR cb â which had NO branch here â
 		// rendered those materials flat. Bind the material env map on s1 and
 		// hand the shader the exact Envcolor weight those paths use.
 		// Non-env materials still get a DEFINED s1 sample (the IV callback's
-		// own trick — GTAIVBuilding bind of the diffuse at :655 — so a
+		// own trick â GTAIVBuilding bind of the diffuse at :655 â so a
 		// speculatively-hoisted tex2D can never read an unbound stage; the
 		// shader additionally rejects empty samples). s1 is released by
 		// buildingPipe_cleanup() on cb exit.
@@ -3635,7 +3539,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 				*RWPLUGINOFFSET(CustomEnvMapPipeMaterialData*, material,
 				                CCustomCarEnvMapPipeline__ms_envMapPluginOffset);
 			// NULL-guard + REAL-texture guard: the PS2/Xbox cbs dereference this
-			// unchecked — an envmap-flagged material whose plugin was never
+			// unchecked â an envmap-flagged material whose plugin was never
 			// allocated, or whose texture slot holds a raster-less entry (an
 			// uninitialised plugin slot), must NOT be bound and sampled. A
 			// garbage s1 texel added at Envcolor weight renders the mesh flat.
@@ -3647,9 +3551,9 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 				// (rwRASTERTYPENORMAL / rwRASTERTYPETEXTURE rasters). A
 				// CAMERATEXTURE/ZBUFFER/CAMERA raster here is a render-target
 				// (envFB sphere-capture, Coronas reflection RT, pipe-chain pack
-				// buffer — anything the envmap/water lanes swap through the
+				// buffer â anything the envmap/water lanes swap through the
 				// plugin slot): sampling it binds ANIMATED screen-space content
-				// into the building reflection → the floor "waves like water".
+				// into the building reflection â the floor "waves like water".
 				// Never bind an RT-class raster on s1; fall through to the
 				// non-env path (envWeight stays 0, s1 gets the diffuse).
 				RwUInt32 envRasType = envMat->texture->raster->cType & rwRASTERTYPEMASK;
@@ -3666,7 +3570,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 				// where the additive IS the only bright term. The PBR base is
 				// ALREADY fully lit (ambient + prelight + live sun + GGX specular
 				// + IBL), so the same full additive double-counts the reflection
-				// energy and saturates env-mapped materials to white — the "all
+				// energy and saturates env-mapped materials to white â the "all
 				// buildings blank/white" regression. Keep the PS2 formula shape
 				// (scaled by shininess) but cap it to a Fresnel-average broad-
 				// reflection level that sits on the lit base without pushing it
@@ -3710,11 +3614,11 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 		}
 
 		// Dual-pass parity with PS2/Xbox (dualPassBuilding=1 in skygfx.ini):
-		// hasAlpha+zwrite road decals need the zwriteThreshold cutout pair —
+		// hasAlpha+zwrite road decals need the zwriteThreshold cutout pair â
 		// plain D3D9Render was the only building pipe without it, so PBR
 		// alone showed black alpha-blend artifacts on road sublayers.
 		// texinfo: per-texture dualPass opt-outs (dualPass=0) and
-		// zwriteThreshold from texdb.txt — both PS2 (:439) and Xbox (:590)
+		// zwriteThreshold from texdb.txt â both PS2 (:439) and Xbox (:590)
 		// already pass it; NULL-safe (falls back to the default/fallback texinfo, dualPass=1).
 		TexInfo *texinfo = TexDefsGetInfo(material->texture);
 		D3D9RenderDual(config->dualPassBuilding, resEntryHeader, instancedData, texinfo);
@@ -3728,7 +3632,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			if(PipeChain_ClassifyBegin((float)surfaceType, brdf->glossiness, brdf->specular, 0.0f)){
 				// SEH-fenced draw; End + pipe-shader restore run inside the
 				// helper on EVERY exit path (normal + swallowed fault), so
-				// the bracket always closes — see
+				// the bracket always closes â see
 				// buildingPipe_guardedClassifyDraw above.
 				buildingPipe_guardedClassifyDraw(resEntryHeader, instancedData);
 			}
@@ -3736,7 +3640,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	}
 	// decalZWriteOff close (M2 carve family / build-11 ordering hole): the
 	// mesh loop can END on a blended mesh with ZWRITE parked on all three
-	// layers — the old exit restored L1 only (buildingPipe_restoreRenderState)
+	// layers â the old exit restored L1 only (buildingPipe_restoreRenderState)
 	// and left L2/L3 parked until the Switch's own ZWRITE restore ran, so
 	// anything drawn in between (probes, the next pipe group) inherited
 	// ZWRITE-off and never carved its depth (later building re-draws then
@@ -3749,7 +3653,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 		decalZWriteOff = false;
 		if(dbglog_throttle("bld_zw_close"))
-			dbglog("[BldZW] PBR: mesh loop ended on a blended mesh — ZWRITE restored at loop end (3L); victims if leaked: CJ/peds, vehicles, markers (draw-over-CJ)");
+			dbglog("[BldZW] PBR: mesh loop ended on a blended mesh â ZWRITE restored at loop end (3L); victims if leaked: CJ/peds, vehicles, markers (draw-over-CJ)");
 	}
 
 	// W8-2: close the tree alpharef push before the cb-entry restore.
@@ -3763,14 +3667,14 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 	// passes must not keep sampling the PBR samplers or a stage1 colour
 	// op the env/Xbox passes may have left enabled from an earlier pipe.
 	buildingPipe_cleanup();          // s1/s2 neutral bind + stage1/2 ops DISABLE
-	// (s2 is owned by cleanup now — a NULL write here would undo the
+	// (s2 is owned by cleanup now â a NULL write here would undo the
 	// gpWhiteTexture handoff and, being applied[]-gated, might not reach the
 	// device anyway.)
 	RwD3D9SetTexture(NULL, 3);
 	RwD3D9SetTexture(NULL, 4);
 	RwD3D9SetTexture(NULL, 5);
 	RwD3D9SetTexture(NULL, 8);	// NM lane: s8 (<diffuse>_n) bound raw per mesh
-	// s3/s4/s5 were bound RAW above (dev->SetTexture — g_iblTex, the normal
+	// s3/s4/s5 were bound RAW above (dev->SetTexture â g_iblTex, the normal
 	// buffer, the forward+ tile), so RW's per-stage texture cache for them can
 	// still be NULL while the DEVICE still holds the texture: the
 	// RwD3D9SetTexture(NULL, n) calls above then no-op (cache already NULL)
@@ -3818,7 +3722,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 void
 CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void *object, RwUInt8 type, RwUInt32 flags)
 {
-	// ONE-SHOT (2026-11-16): proves whether the building cb ever runs —
+	// ONE-SHOT (2026-11-16): proves whether the building cb ever runs â
 	// unthrottled static, immune to the throttle key/bucket budget.
 	static bool s_switchEntered = false;
 	if(!s_switchEntered){
@@ -3828,18 +3732,25 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 	}
 
 	RwUInt32 savedCull = pipeEnterCullMode();
+	// Tree/palm foliage is authored as two-sided alpha cards. The shared
+	// entry policy forces BACK for ordinary world geometry, but for a real
+	// tree atomic the game's CULLNONE is fresh intent, not stale state.
+	if(TreeWind_IsTreeAtomic((RpAtomic*)object)){
+		savedCull = (RwUInt32)rwCULLMODECULLNONE;
+		pipeForceCullMode((RwUInt32)rwCULLMODECULLNONE);
+	}
 	// Hand the raw pre-entry cull to the Xbox cb's draw-boundary re-assert
 	// (pipeForceCullMode sanitizes out-of-domain values itself, so the mirror
 	// pass's CULLNONE reaches the assert intact).
 	s_bldSwitchSavedCull = savedCull;
 	PipeAlphaState savedAlpha = pipeEnterAlphaMode();
-	// ZWRITE three-layer guard — mirrors vehiclePipe.cpp:4423. The alpha guard
+	// ZWRITE three-layer guard â mirrors vehiclePipe.cpp:4423. The alpha guard
 	// above covers blend/alpha-test but NOT zwrite. postfx raw
 	// D3DRS_ZWRITEENABLE writes (postfx.cpp:3451, 3630, 3703, 3741, 3791,
 	// 5140) leave the DEVICE with zwrite off while the rw cache still says
 	// TRUE (its rw-side restore no-ops against an unchanged cache), so the
-	// building cbs — which read rw (buildingPipe_saveRenderState,
-	// D3D9RenderDual) and never force the device side — draw with no depth
+	// building cbs â which read rw (buildingPipe_saveRenderState,
+	// D3D9RenderDual) and never force the device side â draw with no depth
 	// writes: near geometry doesn't occlude far (far drawn later overwrites
 	// it), vegetation/skidmarks drawn after the buildings pass depth-test
 	// against an empty buffer and paint over them. PBR is worst hit because
@@ -3848,7 +3759,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 	// TRUE through ALL THREE layers (rw cache / D3D9 driver cache / raw
 	// device) for the duration of the cb; exit restores the per-layer capture
 	// when the entry was clean, or the canonical TRUE when it was desynced
-	// (postfx manages the raw device side itself with its own save/restore —
+	// (postfx manages the raw device side itself with its own save/restore â
 	// syncing the sides here would fight that contract).
 	RwBool savedZWriteRw = TRUE;
 	DWORD savedZWriteDrv = TRUE;
@@ -3862,7 +3773,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 	// faithfully re-emit the leak and make it permanent. Treat any captured
 	// layer of 0 as desynced and restore the canonical TRUE instead.
 	bool zwriteWasDesync = (!savedZWriteRw || !savedZWriteDrv || !savedZWriteDev);
-	// W2 ZWRITE owner-map: Switch entry force DELETED � redundant with O1
+	// W2 ZWRITE owner-map: Switch entry force DELETED  redundant with O1
 	// (pipeEnforceDepthContract, pipelinecommon.cpp:1456-1501, runs via
 	// pipeEnterCullMode at :3834 before this capture). Capture stays so the
 	// exit restore keeps its desync hardening (O3). See
@@ -3870,10 +3781,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 
 	// ZTEST/ZFUNC depth-test force (build-11 "buildings draw over CJ", root
 	// family "Z-test state leaked into the draw"): the guard above repairs
-	// ZWRITE but nothing ever repaired ZENABLE/ZFUNC — postfx/DepthHook raw
+	// ZWRITE but nothing ever repaired ZENABLE/ZFUNC â postfx/DepthHook raw
 	// writes drift the DEVICE behind unchanged caches (pipelinecommon :1400
-	// evidence "ZFUNC drv=4/dev=8" — device at D3DCMP_ALWAYS) and building
-	// meshes — including the transparent-pass re-draws that run AFTER CJ —
+	// evidence "ZFUNC drv=4/dev=8" â device at D3DCMP_ALWAYS) and building
+	// meshes â including the transparent-pass re-draws that run AFTER CJ â
 	// then depth-test with ALWAYS and paint over the player. Force the
 	// canonical geometry signature through the layers that own it: ZTEST
 	// TRUE has an rw twin (L1+L2+L3 paired); ZFUNC has none (L2+L3 paired,
@@ -3891,10 +3802,10 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 	Transparency_SetZEnabled(true);
 	Transparency_SetZFunc(D3DCMP_LESSEQUAL);
 	if(bldZDepthDue && d3d9device && (bldZen != (DWORD)TRUE || bldZfn != (DWORD)D3DCMP_LESSEQUAL))
-		dbglog("[BldZW] Switch: Z-test drift at entry (zen=%u zfunc=%u) — forced ZTEST=1 ZFUNC=LESSEQUAL (3L-paired); victims if leaked: CJ/peds overdrawn by buildings/props (draw-over-CJ)",
+		dbglog("[BldZW] Switch: Z-test drift at entry (zen=%u zfunc=%u) â forced ZTEST=1 ZFUNC=LESSEQUAL (3L-paired); victims if leaked: CJ/peds overdrawn by buildings/props (draw-over-CJ)",
 		       (unsigned)bldZen, (unsigned)bldZfn);
 
-	// Non-screen-raster probe — geometry half of the blank-world hunt
+	// Non-screen-raster probe â geometry half of the blank-world hunt
 	// (main.cpp:1570 m0170/m0171 documents the failure class: a mid-frame
 	// RwCameraSetRaster swap makes the SCENE render into a non-screen raster
 	// so "the screen never receives the world ... only effects-phase sprites
@@ -3915,18 +3826,18 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 		if(cbRas && RsGlobal && cbRas->width > 0 &&
 		   (cbRas->width != (int)RsGlobal->MaximumWidth ||
 		    cbRas->height != (int)RsGlobal->MaximumHeight))
-			dbglog("[BUILDING] cb camRas=%p %dx%d != screen %dx%d — non-screen raster LIVE during building cb",
+			dbglog("[BUILDING] cb camRas=%p %dx%d != screen %dx%d â non-screen raster LIVE during building cb",
 			       (void*)cbRas, cbRas->width, cbRas->height,
 			       (int)RsGlobal->MaximumWidth, (int)RsGlobal->MaximumHeight);
 	}
 
-	// Three-layer alpha/blend repair — pipeEnterAlphaMode canonicalised the
+	// Three-layer alpha/blend repair â pipeEnterAlphaMode canonicalised the
 	// rw + driver caches above, but its RwD3D9SetRenderState writes are
 	// applied[]-gated and cannot repair a DEVICE that drifted behind an
 	// unchanged cache (postfx raw restores, the Im2D pass). Every building
 	// pipe (PS2/GTAIV/Xbox/PBR/Sphere) draws its alpha-cutout decal
 	// sublayers from this device state for the WHOLE atomic, so repair it
-	// before dispatch — see pipeForceAlphaBlock. savedAlpha (captured at
+	// before dispatch â see pipeForceAlphaBlock. savedAlpha (captured at
 	// entry, BEFORE pipeEnterAlphaMode canonicalised anything) lets the
 	// repair's throttled log tell entry-canonicalisation LAG (device still
 	// holds the pre-entry cache value; the next flush delivers the canonical
@@ -3940,7 +3851,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 	default:
 	case BUILDING_PS2:
 	case BUILDING_GTAIV:  // GTAIV = PS2 callback + IV shader swap
-	                         // (ivMode || buildingPipe==BUILDING_GTAIV —
+	                         // (ivMode || buildingPipe==BUILDING_GTAIV â
 	                         // parity with vehiclePipe.cpp:690)
 		CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(repEntry, object, type, flags);
 		break;
@@ -3952,7 +3863,7 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 		break;
 	}
 	pipeExitAlphaMode(savedAlpha);
-	// Exit-contract hardening — INTEGRATED with the alpha restore above (no
+	// Exit-contract hardening â INTEGRATED with the alpha restore above (no
 	// duplicate restore path): pipeExitAlphaMode writes the saved alpha state
 	// through the caches, and its cache-hit skip can leave the RAW device
 	// holding blend-off+ONE/ONE (the corona-breaking signature) even after
@@ -4306,7 +4217,7 @@ void
 hookBuildingPipe(void)
 {
 	// VANILLA (faithful-descendant doctrine): when the user selects the stock
-	// pipe, do NOT install the CreatePipe hooks — the game's own pipeline
+	// pipe, do NOT install the CreatePipe hooks â the game's own pipeline
 	// stays in place and no custom pipe attaches to any atomic.
 	if(config && config->buildingPipe == BUILDING_VANILLA)
 		return;
@@ -4315,7 +4226,7 @@ hookBuildingPipe(void)
 	InjectHook(0x5D7D90, CCustomBuildingPipeline__CreateCustomObjPipe_PS2);
 	Patch<uint8>(0x5D7200, 0xC3);	// disable interpolation
 
-	// 0x5D7F40 is owned by src/texdefs.cpp (DK22Pac plugin lane) — do not double-hook here.
+	// 0x5D7F40 is owned by src/texdefs.cpp (DK22Pac plugin lane) â do not double-hook here.
 	// Injecting it here overwrote the normalmap plugin's jump (and vice versa),
 	// so exactly one side may install the hook.
 
@@ -4328,7 +4239,7 @@ hookBuildingPipe(void)
 void ReleaseBuildingPipeCaches(void)
 {
 	// [bind-elision] a device reset/recreate invalidates every D3D texture
-	// pointer the static elision cache could hold — never let one survive.
+	// pointer the static elision cache could hold â never let one survive.
 	bldBindElideInvalidate();
 	s_setupEnv_lastobject = NULL;
 	s_setupEnv_lastfrm = NULL;

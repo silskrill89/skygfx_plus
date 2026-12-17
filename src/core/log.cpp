@@ -50,6 +50,7 @@
 // ============================================================
 static char s_logPath[MAX_PATH];
 static int  s_logInit = 0;
+static HANDLE s_logHandle = NULL;
 
 const char* diag_getLogPath(void) { return s_logPath; }
 
@@ -244,24 +245,24 @@ DebugLogFrameMark(const char *tag)
 struct ModLogTag   { const char *tag; unsigned char mod; }; // tag = inside "[ ]"; trailing '*' = prefix
 struct ModLogFile  { const char *suffix; HANDLE h; };       // h lazy-opened, closed at rotate
 
-static ModLogFile s_modLogs[] = {        // index == ModLogTag::mod
-	{ "clouds", NULL },                   // 0 -> skygfx_clouds.log
-	{ "corona", NULL },                   // 1 -> skygfx_corona.log
-	{ "water",  NULL },                   // 2 -> skygfx_water.log
-	{ "tex",    NULL },                   // 3 -> skygfx_tex.log
-	{ "postfx", NULL },                   // 4 -> skygfx_postfx.log
-	{ "pipe",   NULL },                   // 5 -> skygfx_pipe.log
+static ModLogFile s_modLogs[] = {
+	{ "clouds", NULL }, { "corona", NULL }, { "water", NULL }, { "tex", NULL },
+	{ "postfx", NULL }, { "pipe", NULL }, { "ped", NULL }, { "radar", NULL },
+	{ "state", NULL }, { "ui", NULL },
 };
 #define MODLOG_COUNT (sizeof(s_modLogs) / sizeof(s_modLogs[0]))
 
-static const ModLogTag s_modTags[] = {   // leading "[Tag]" of the message -> file
-	{ "cloud*",     0 }, { "CloudShield", 0 },                   // clouds
-	{ "PtLight*",   1 }, { "Corona*",     1 }, { "sprite_*", 1 },// corona
-	{ "water*",     2 },                                         // water
-	{ "texdefs",    3 }, { "texalpha",    3 },                   // tex
-	{ "SSAO",       4 }, { "PF",          4 }, { "PostFX", 4 },  // postfx
-	{ "BPIPE",      5 }, { "Bld*",        5 },                   // pipe
-	{ "VPIPE",      5 }, { "Veh*",        5 },
+static const ModLogTag s_modTags[] = {
+	{ "cloud*", 0 }, { "CloudShield", 0 },
+	{ "PtLight*", 1 }, { "Corona*", 1 }, { "sprite_*", 1 },
+	{ "water*", 2 },
+	{ "texdefs", 3 }, { "texalpha", 3 },
+	{ "SSAO", 4 }, { "PF", 4 }, { "PostFX", 4 },
+	{ "BPIPE", 5 }, { "Bld*", 5 }, { "VPIPE", 5 }, { "Veh*", 5 },
+	{ "Ped*", 6 }, { "Skin*", 6 },
+	{ "radar*", 7 }, { "Radar*", 7 },
+	{ "state_*", 8 }, { "DepthHook", 8 }, { "SpriteDepthFix", 8 }, { "shadow_*", 8 },
+	{ "font*", 9 }, { "Menu", 9 }, { "ovl", 9 },
 };
 #define MODLOG_TAG_COUNT (sizeof(s_modTags) / sizeof(s_modTags[0]))
 
@@ -271,14 +272,27 @@ static const ModLogTag s_modTags[] = {   // leading "[Tag]" of the message -> fi
 static void
 modLogPath(char *out, const char *suffix)
 {
-	if(!s_logPath[0]){ out[0] = '\0'; return; }   // pre-diag_init: nothing to derive from
-	strncpy(out, s_logPath, MAX_PATH - 1);
-	out[MAX_PATH - 1] = '\0';
-	size_t n = strlen(out);
-	if(n > 4 && _stricmp(out + n - 4, ".log") == 0){ out[n - 4] = '\0'; n -= 4; } // skygfx_dbg
-	if(n > 4 && _stricmp(out + n - 4, "_dbg") == 0){ out[n - 4] = '\0'; n -= 4; } // skygfx
-	if(n + strlen(suffix) + 6 > MAX_PATH){ out[0] = '\0'; return; }               // '_'+sfx+".log"+NUL
-	strcat(out, "_"); strcat(out, suffix); strcat(out, ".log");
+	if(!s_logPath[0]){ out[0] = 0; return; }
+	char base[MAX_PATH];
+	strncpy(base, s_logPath, MAX_PATH - 1);
+	base[MAX_PATH - 1] = 0;
+	size_t n = strlen(base);
+	if(n > 4 && _stricmp(base + n - 4, ".log") == 0){ base[n - 4] = 0; n -= 4; }
+	char datePart[24] = "";
+	char *mark = strstr(base, "_dbg_");
+	if(mark){
+		strncpy(datePart, mark + 5, sizeof(datePart) - 1);
+		datePart[sizeof(datePart) - 1] = 0;
+		*mark = 0;
+		n = strlen(base);
+	}else if(n > 4 && _stricmp(base + n - 4, "_dbg") == 0){
+		base[n - 4] = 0;
+		n -= 4;
+	}
+	if(datePart[0])
+		snprintf(out, MAX_PATH, "%s_%s_%s.log", base, suffix, datePart);
+	else
+		snprintf(out, MAX_PATH, "%s_%s.log", base, suffix);
 }
 
 // Leading "[Tag]" token of msg -> s_modLogs index, or -1 (main log only).
@@ -401,24 +415,21 @@ dbglog_internal(LogLevel level, const char *file, int line, const char *func, co
 	ringMsg[RING_MSG_LEN - 1] = 0;
 	diag_ringPut(ringMsg);
 
-	HANDLE h = CreateFileA(s_logPath, FILE_APPEND_DATA, FILE_SHARE_READ,
-		NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	if(h == INVALID_HANDLE_VALUE) return;
+	if(!s_logHandle){
+		if(!s_logPath[0]) return;
+		HANDLE h = CreateFileA(s_logPath, FILE_APPEND_DATA, FILE_SHARE_READ,
+			NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if(h == INVALID_HANDLE_VALUE) return;
+		s_logHandle = h;
+	}
 	DWORD written;
-	WriteFile(h, buf, hlen, &written, NULL);
-	// Flush throttle: WriteFile data survives process death (it lands in
-	// the kernel file cache, not our address space), so the per-line
-	// FlushFileBuffers was pure power-loss insurance at one forced
-	// write-through per line — a measurable stall at ~100 lines/s on a
-	// spinning drive.  Flush at most once per second; crash evidence is
-	// covered by the fatal path's ring dump + receipt regardless.
+	WriteFile(s_logHandle, buf, hlen, &written, NULL);
 	static DWORD s_lastFlushMs = 0;
 	DWORD nowMs = GetTickCount();
 	if(nowMs - s_lastFlushMs >= 1000){
 		s_lastFlushMs = nowMs;
-		FlushFileBuffers(h);
+		FlushFileBuffers(s_logHandle);
 	}
-	CloseHandle(h);
 
 	// Supplementary per-module copy (m2397): routed ONLY by the message's
 	// leading "[Tag]", written AFTER the main line above — the main log is
@@ -458,12 +469,38 @@ void diag_heartbeat(void)
 // Public API
 // ============================================================
 
+static void
+logPathWithDate(char *out, const char *in)
+{
+	if(!out || !in){ if(out) out[0] = 0; return; }
+	strncpy(out, in, MAX_PATH - 1);
+	out[MAX_PATH - 1] = 0;
+	char *slash = strrchr(out, (char)92);
+	if(!slash) slash = strrchr(out, '/');
+	char *dot = strrchr(out, '.');
+	if(!dot || (slash && dot < slash)) return;
+	char tail[MAX_PATH];
+	strncpy(tail, dot, MAX_PATH - 1);
+	tail[MAX_PATH - 1] = 0;
+	*dot = 0;
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	char date[24];
+	snprintf(date, sizeof(date), "_%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+	if(strlen(out) + strlen(date) + strlen(tail) + 1 < MAX_PATH){
+		strcat(out, date);
+		strcat(out, tail);
+	}
+}
+
 void
 diag_init(const char *logPath)
 {
 	if(logPath)
-		strncpy(s_logPath, logPath, MAX_PATH - 1);
-	s_logPath[MAX_PATH - 1] = '\0';
+		logPathWithDate(s_logPath, logPath);
+	else
+		s_logPath[0] = 0;
+	s_logPath[MAX_PATH - 1] = 0;
 	s_logInit = 1;
 
 	// FIX-5 (log-evidence destruction): this used to open the log with
@@ -473,6 +510,7 @@ diag_init(const char *logPath)
 	// the previous rotation, so it stays one boot behind and never
 	// accumulates), then create the fresh one below. Failure is harmless —
 	// an absent/locked source just means nothing to rotate.
+	if(s_logHandle){ CloseHandle(s_logHandle); s_logHandle = NULL; }
 	if(s_logPath[0]){
 		char prevPath[MAX_PATH];
 		strncpy(prevPath, s_logPath, MAX_PATH - 1);
@@ -516,9 +554,13 @@ diag_init(const char *logPath)
 	}
 
 	// Create (now empty) log for this boot
-	HANDLE hLog = CreateFileA(s_logPath, GENERIC_WRITE, FILE_SHARE_READ,
-		NULL, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if(hLog != INVALID_HANDLE_VALUE) CloseHandle(hLog);
+	HANDLE hLog = CreateFileA(s_logPath, FILE_APPEND_DATA, FILE_SHARE_READ,
+		NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if(hLog == INVALID_HANDLE_VALUE){
+		hLog = CreateFileA(s_logPath, GENERIC_WRITE, FILE_SHARE_READ,
+			NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	}
+	if(hLog != INVALID_HANDLE_VALUE) s_logHandle = hLog;
 
 	// Session-start banner (log dissection).  The 64-bit FILETIME id is
 	// monotonic across boots (100 ns ticks since 1601) and makes multiple

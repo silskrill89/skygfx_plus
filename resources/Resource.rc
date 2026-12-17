@@ -80,6 +80,10 @@ IDR_XBOXCARVS           RCDATA "cso/xboxCarVS.cso"
 IDR_LEEDSCARFXVS        RCDATA "cso/leedsCarFxVS.cso"
 IDR_MOBILEVEHICLEVS     RCDATA "cso/mobileVehicleVS.cso"
 IDR_MOBILEVEHICLEPS     RCDATA "cso/mobileVehiclePS.cso"
+IDR_ENVCARVS            RCDATA "cso/envCarVS.cso"
+IDR_ENVCARPS            RCDATA "cso/envCarPS.cso"
+IDR_NEOVEHICLEONEVS     RCDATA "cso/neoVehiclePass1VS.cso"
+IDR_NEOVEHICLETWOVS     RCDATA "cso/neoVehiclePass2VS.cso"
 
 // Building legacy
 IDR_PS2BUILDINGVS       RCDATA "cso/ps2BuildingVS.cso"

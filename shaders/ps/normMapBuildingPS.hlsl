@@ -37,7 +37,7 @@ float4 main(PS_INPUT_SIMPLE IN) : COLOR
 
     float3 normal;
     normal.xy = tex2D(tex1_normmap, IN.texcoord0).wy * 2.0 - 1.0;
-    normal.z = sqrt(1.0 - normal.x * normal.x - normal.y * normal.y);
+    normal.z = sqrt(saturate(1.0 - normal.x * normal.x - normal.y * normal.y));
     normal = normalize(normal);
 
     float3 N = normalize(IN.texcoord0);
