@@ -1,8 +1,10 @@
 #include "skygfx.h"
 #include "neo.h"
 #include <DirectXMath.h>
+#include <assert.h>
 
 extern int renderingWheel;
+extern void RenderReflectionScene(void);
 
 enum {
 	LOC_combined    = 0,
@@ -394,8 +396,7 @@ CarPipe::RenderEnvTex(void)
 	// guard. C2712-safe: every local in this function is POD (no
 	// destructible objects across the __try).
 	__try {
-		gRenderingSpheremap = true;
-		CarPipe::RenderReflectionScene();
+		::RenderReflectionScene();
 		Scene.camera = savedcam;
 		MakeScreenQuad();
 	} __except(EXCEPTION_EXECUTE_HANDLER){
@@ -406,7 +407,6 @@ CarPipe::RenderEnvTex(void)
 	// Unconditional un-swap: idempotent on the normal path, the rescue
 	// on the fault path — Scene.camera can never leave this region on
 	// reflectionCam and gRenderingSpheremap can never leak true.
-	gRenderingSpheremap = false;
 	Scene.camera = savedcam;
 
 	// FIX E (three-layer blend/raster save-before-restore-after around
@@ -470,9 +470,19 @@ CarPipe::Init(void)
 void
 CarPipe::CreateShaders(void)
 {
-	// Neo vehicle shaders removed - using unified PBR pipeline
-	vertexShaderPass1 = nullptr;
-	vertexShaderPass2 = nullptr;
+	HRSRC resource;
+	RwUInt32 *shader;
+	resource = FindResource(dllModule, MAKEINTRESOURCE(IDR_NEOVEHICLEONEVS), RT_RCDATA);
+	shader = (RwUInt32*)LoadResource(dllModule, resource);
+	RwD3D9CreateVertexShader(shader, &vertexShaderPass1);
+	assert(vertexShaderPass1);
+	FreeResource(shader);
+
+	resource = FindResource(dllModule, MAKEINTRESOURCE(IDR_NEOVEHICLETWOVS), RT_RCDATA);
+	shader = (RwUInt32*)LoadResource(dllModule, resource);
+	RwD3D9CreateVertexShader(shader, &vertexShaderPass2);
+	assert(vertexShaderPass2);
+	FreeResource(shader);
 }
 
 void

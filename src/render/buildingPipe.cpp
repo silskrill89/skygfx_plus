@@ -1537,85 +1537,43 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 void
 CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void *object, RwUInt8 type, RwUInt32 flags)
 {
-//	if(GetAsyncKeyState(VK_F4) & 0x8000)
-//		return;
-
-	RwUInt32 savedCull = pipeEnterCullMode();
-	PipeAlphaState savedAlpha = pipeEnterAlphaMode();
-	// ZWRITE three-layer guard — mirrors vehiclePipe.cpp:2570. The alpha guard
-	// above covers blend/alpha-test but NOT zwrite. postfx raw
-	// D3DRS_ZWRITEENABLE writes (postfx.cpp:3451, 3630, 3703, 3741, 3791,
-	// 5140) leave the DEVICE with zwrite off while the rw cache still says
-	// TRUE (its rw-side restore no-ops against an unchanged cache), so the
-	// building cbs — which read rw (buildingPipe_saveRenderState,
-	// D3D9RenderDual) and never force the device side — draw with no depth
-	// writes: near geometry doesn't occlude far (far drawn later overwrites
-	// it), vegetation/skidmarks drawn after the buildings pass depth-test
-	// against an empty buffer and paint over them. PBR is worst hit because
-	// it uses plain D3D9Render (no dual-pass ZWRITE roundtrip to
-	// accidentally repair the device like PS2's hasAlpha path does). Force
-	// TRUE through ALL THREE layers (rw cache / D3D9 driver cache / raw
-	// device) for the duration of the cb; exit restores each layer to its own
-	// pre-entry value (postfx manages the raw device side itself with its own
-	// save/restore — syncing the sides here would fight that contract).
-	RwBool savedZWriteRw = TRUE;
+	bool modernWrap = (config->buildingPipe == BUILDING_PBR);
+	RwUInt32 savedCull = 0;
+	PipeAlphaState savedAlpha;
 	DWORD savedZWriteDrv = TRUE;
 	DWORD savedZWriteDev = TRUE;
-	RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &savedZWriteRw);
-	RwD3D9GetRenderState(D3DRS_ZWRITEENABLE, &savedZWriteDrv);
-	d3d9device->GetRenderState(D3DRS_ZWRITEENABLE, &savedZWriteDev);
-	if(!savedZWriteRw || !savedZWriteDrv || !savedZWriteDev){
-		if(dbglog_throttle("BuildingZWrite"))
-			dbglog("[BUILDING] ZWRITE off/desynced on entry (rw=%d drv=%d dev=%d) — forcing TRUE for cb",
-				(int)savedZWriteRw, (int)savedZWriteDrv, (int)savedZWriteDev);
+	if(modernWrap){
+		savedCull = pipeEnterCullMode();
+		savedAlpha = pipeEnterAlphaMode();
+		RwBool savedZWriteRw = TRUE;
+		RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &savedZWriteRw);
+		RwD3D9GetRenderState(D3DRS_ZWRITEENABLE, &savedZWriteDrv);
+		d3d9device->GetRenderState(D3DRS_ZWRITEENABLE, &savedZWriteDev);
+		if(!savedZWriteRw || !savedZWriteDrv || !savedZWriteDev){
+			if(dbglog_throttle("BuildingZWrite"))
+				dbglog("[BUILDING] ZWRITE off/desynced on entry (rw=%d drv=%d dev=%d) - forcing TRUE for cb",
+					(int)savedZWriteRw, (int)savedZWriteDrv, (int)savedZWriteDev);
+		}
+		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
+		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		if(dbglog_throttle("bld_camras")){
+			RwRaster *cbRas = Scene.camera ? RwCameraGetRaster(Scene.camera) : NULL;
+			if(cbRas && RsGlobal && cbRas->width > 0 &&
+			   (cbRas->width != (int)RsGlobal->MaximumWidth ||
+			    cbRas->height != (int)RsGlobal->MaximumHeight))
+				dbglog("[BUILDING] cb camRas=%p %dx%d != screen %dx%d - non-screen raster LIVE during building cb",
+				       (void*)cbRas, cbRas->width, cbRas->height,
+				       (int)RsGlobal->MaximumWidth, (int)RsGlobal->MaximumHeight);
+		}
+		pipeForceAlphaBlock();
 	}
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-	d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-
-	// Non-screen-raster probe — geometry half of the blank-world hunt
-	// (main.cpp:1570 m0170/m0171 documents the failure class: a mid-frame
-	// RwCameraSetRaster swap makes the SCENE render into a non-screen raster
-	// so "the screen never receives the world ... only effects-phase sprites
-	// on top"). Current skygfx_dbg.log shows camRas is ALWAYS the screen at
-	// scene entry ([RENDER] scene-entry probe: 0 hits) and at postfx copy
-	// (UpdateFrontBuffer SKIP: 0 hits), but a 2048x1024 raster IS live at the
-	// effects phase ([FxAlpha] Coronas.Reflections camRas=... 2048x1024 x23,
-	// pointer recycled 1D59F1A8 -> 1D5B0790 -> 272837A0). The open question
-	// that splits the suspect list is whether GEOMETRY ever sees it too:
-	//   hit here  -> the world really is drawn into the foreign raster (the
-	//                covered-display root cause); correlate this pointer with
-	//                the [FxAlpha] one to name the owning pass;
-	//   no hit    -> the swap is strictly post-geometry and the owner lives
-	//                in the effects phase, not in any pipe.
-	// Mismatch-only + throttled: zero cost when camRas is the screen.
-	if(dbglog_throttle("bld_camras")){
-		RwRaster *cbRas = Scene.camera ? RwCameraGetRaster(Scene.camera) : NULL;
-		if(cbRas && RsGlobal && cbRas->width > 0 &&
-		   (cbRas->width != (int)RsGlobal->MaximumWidth ||
-		    cbRas->height != (int)RsGlobal->MaximumHeight))
-			dbglog("[BUILDING] cb camRas=%p %dx%d != screen %dx%d — non-screen raster LIVE during building cb",
-			       (void*)cbRas, cbRas->width, cbRas->height,
-			       (int)RsGlobal->MaximumWidth, (int)RsGlobal->MaximumHeight);
-	}
-
-	// Three-layer alpha/blend repair — pipeEnterAlphaMode canonicalised the
-	// rw + driver caches above, but its RwD3D9SetRenderState writes are
-	// applied[]-gated and cannot repair a DEVICE that drifted behind an
-	// unchanged cache (postfx raw restores, the Im2D pass). Every building
-	// pipe (PS2/GTAIV/Xbox/PBR/Sphere) draws its alpha-cutout decal
-	// sublayers from this device state for the WHOLE atomic, so repair it
-	// before dispatch — see pipeForceAlphaBlock.
-	pipeForceAlphaBlock();
-
 	if(gRenderingSpheremap)
 		CCustomBuildingDNPipeline__CustomPipeRenderCB_Sphere(repEntry, object, type, flags);
 	else switch(config->buildingPipe){
 	default:
 	case BUILDING_PS2:
-	case BUILDING_GTAIV:  // GTAIV = PS2 callback + IV shader swap
-	                         // (ivMode || buildingPipe==BUILDING_GTAIV —
-	                         // parity with vehiclePipe.cpp:690)
+	case BUILDING_GTAIV:
 		CCustomBuildingDNPipeline__CustomPipeRenderCB_PS2(repEntry, object, type, flags);
 		break;
 	case BUILDING_XBOX:
@@ -1625,12 +1583,13 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_Switch(RwResEntry *repEntry, void 
 		CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(repEntry, object, type, flags);
 		break;
 	}
-	pipeExitAlphaMode(savedAlpha);
-	// Restore each zwrite layer to its own pre-entry value (see entry comment).
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)savedZWriteRw);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, savedZWriteDrv);
-	d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, savedZWriteDev);
-	pipeExitCullMode(savedCull);
+	if(modernWrap){
+		pipeExitAlphaMode(savedAlpha);
+		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
+		RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, savedZWriteDrv);
+		d3d9device->SetRenderState(D3DRS_ZWRITEENABLE, savedZWriteDev);
+		pipeExitCullMode(savedCull);
+	}
 	fixSAMP();
 }
 

@@ -58,6 +58,12 @@
 #define IDR_WATER_IV                241
 #define IDR_WATER_V                 242
 
+// Restored legacy shaders
+#define IDR_ENVCARVS                243
+#define IDR_ENVCARPS                244
+#define IDR_NEOVEHICLEONEVS         245
+#define IDR_NEOVEHICLETWOVS         246
+
 // Vehicle legacy (211-219)
 #define IDR_VEHICLEPBRVS             211
 #define IDR_PS2ENVSPECFXPS           212

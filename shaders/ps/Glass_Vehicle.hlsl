@@ -154,7 +154,7 @@ float4 main(PS_INPUT IN) : COLOR
     // At normal incidence (looking straight through): alpha ~0.3 (very transparent).
     // At grazing angles (edges of windows): alpha ~0.8 (more opaque/reflective).
     // This matches real car glass behavior — transparent from front, reflective from side.
-    float alpha = lerp(0.3, 0.8, fresnel);
+    float alpha = opacity * lerp(0.70, 1.45, fresnel);
 
     return float4(color, saturate(alpha));
 }

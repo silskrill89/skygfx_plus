@@ -12,6 +12,7 @@
 #include <algorithm>
 
 extern bool iCanHasvehiclePipe;
+extern bool cloudRenderFix;
 extern bool iCanHasSunGlare;
 extern bool iCanHasNeoDrops;
 extern char asipath[MAX_PATH];	// game dir with trailing '\', set by readIni
@@ -45,6 +46,7 @@ static void cfEnableRowIntent(void) { cfEnableSetUserIntent(config, config->colo
 	X(envPower)			\
 	X(envFresnel)			\
 	X(vehEnvIntensity)		\
+	X(ambientNightClamp)	\
 	X(vehChromeEnvThreshold)	\
 	X(pbrIblAmbientWeight)		\
 	X(tonemapAutoExposure)	\
@@ -225,6 +227,8 @@ DebugMenuEntrySetWrap(menu.buildingPipe, true);
 		menu.envPower = DebugMenuAddVar("SkyGFX|Misc", "Env Car Power", &config->envPower, nil, 1.0f, 0.0f, 2000.0f);
 		menu.envFresnel = DebugMenuAddVar("SkyGFX|Misc", "Env Car Fresnel", &config->envFresnel, nil, 0.01f, 0.0f, 0.4f);
 		menu.vehEnvIntensity = DebugMenuAddVar("SkyGFX|Misc", "Env Reflection Intensity", &config->vehEnvIntensity, nil, 0.01f, 0.0f, 0.4f);
+		menu.ambientNightClamp = DebugMenuAddVarBool32("SkyGFX|Misc", "Night Ambient Clamp", &config->ambientNightClamp, nil);
+		DebugMenuAddVarBool8("SkyGFX|Misc", "Cloud Render Hygiene", (int8_t*)&cloudRenderFix, nil);
 		menu.vehChromeEnvThreshold = DebugMenuAddVar("SkyGFX|Misc", "Chrome Env Threshold", &config->vehChromeEnvThreshold, nil, 0.1f, 0.0f, 10.0f);
 		menu.pbrIblAmbientWeight = DebugMenuAddVar("SkyGFX|Misc", "IBL Ambient Weight", &config->pbrIblAmbientWeight, nil, 0.05f, 0.0f, 2.0f);
 		menu.tonemapAutoExposure = DebugMenuAddVarBool32("SkyGFX|Misc", "Frame-adaptive Tonemap", (int32*)&config->tonemapAutoExposure, nil);
@@ -533,6 +537,7 @@ LoadNewestCustomConfig(void)
 // globals owned by main.cpp (non-static -> menu writes go through the very
 // same variables readIniFile reads)
 extern bool disableClouds, disableGamma, fixPcCarLight, privateHooks, forceWindShader;
+extern bool cloudRenderFix;
 extern int  transparentLockon, fixShadows;
 extern int  explicitBuildingPipe_tmp;
 // [General] NoiseQuality lives in a TU-static in main.cpp — accessors live
@@ -658,6 +663,8 @@ BuildSettingRows(void)
 		"readIniFile maps this key onto buildingPipe+vehiclePipe+colorFilter;\nthe menu applies the identical mapping, then derivePipelineFromPipes()\nre-derives it from the pipes each frame.");
 	rIo("pipelineOverride", "Pipeline override", &config->pipelineOverride, -1, 4, ApplyPipelineOverrideFromMenu,
 		"-1 = off. 0=PBR 1=PS2 2=Xbox 3=Mobile 4=GTAIV — forces `pipeline` at load;\nhere it applies the same mapping immediately.");
+	rWn("legacyCompat", "Legacy INI parity mode", &config->legacyCompat,
+		"Auto-set when a vanilla/older SkyGFX INI (no pipeline key) is loaded.\n		Skips new-feature defaults and relaxes the envFresnel/envPower clamps.");
 	rN("qualityPreset", "Quality preset",
 		"LOAD-TIME ONLY: seeds feature defaults before individual keys override them.\nreadIniFile reads it into a local — there is no live Config field to edit.");
 	rSn("gamePreset", "Game preset (index)", &config->preset,
@@ -688,6 +695,9 @@ BuildSettingRows(void)
 	// intentional master/detail mirror (same var as waterParallaxEnable's
 	// Effects/Water pair). Tabs render one at a time and the reference view
 	// dedups by key, so a click always writes exactly once.
+	rWn("ambientNightClamp", "Night ambient clamp (sky ceiling)", &config->ambientNightClamp,
+		"ClampAmbientToSky: multiply ambient by skyL/ambL when ambient luminance exceeds the\n		sky (night only). 0 = legacy ambient (vanilla SkyGFX parity).");
+	rW8("cloudRenderFix", "Cloud render-state hygiene", &cloudRenderFix);
 	rW("ssaoEnable", "SSAO", &config->ssaoEnable);
 	rW("smaaEnable", "SMAA", &config->smaaEnable);
 	rW("godRaysEnable", "God rays", &config->godRaysEnable);
@@ -1528,11 +1538,15 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 					ImGui::Combo("Vehicle", &config->vehiclePipe, vehPipeStr, 11);
 					static const char *colFilterStr[] = { "None", "PS2", "PC", "Mobile", "III", "VC", "VCS", "GTAIV" };
 					ImGui::Combo("Colour Filter", &config->colorFilter, colFilterStr, 8);
+					ImGui::Checkbox("Legacy INI parity (vanilla skygfx.ini)", RB(config->legacyCompat));
+					if(ImGui::IsItemHovered()) ImGui::SetTooltip("Auto-enabled when loading an older SkyGFX INI (no pipeline key).\nKeeps legacy defaults and relaxes envFresnel/envPower clamps.\nUntick to re-enable the newer constraints.");
 				}
 
 				// --- Lighting (moved from Advanced > Experimental) ---
 				if(ImGui::CollapsingHeader("Lighting", ImGuiTreeNodeFlags_DefaultOpen)){
 					ImGui::Checkbox("Forward+ Tiled Lighting", RB(config->forwardPlusEnable));
+					ImGui::Checkbox("Night Ambient Clamp", RB(config->ambientNightClamp));
+					if(ImGui::IsItemHovered()) ImGui::SetTooltip("Clamp night ambient to sky luminance. Off = legacy ambient.");
 					extern int g_fpGpuLightCount;
 					extern int g_fpNumLights;
 					ImGui::Text("Active lights: %d (collected %d)", g_fpGpuLightCount, g_fpNumLights);
@@ -1613,6 +1627,8 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 
 				// --- Atmosphere ---
 				if(ImGui::CollapsingHeader("Atmosphere")){
+					ImGui::Checkbox("Cloud Render-State Hygiene", RB(cloudRenderFix));
+					if(ImGui::IsItemHovered()) ImGui::SetTooltip("Force cloud draw render states. Off = vanilla inherited states.");
 					ImGui::Checkbox("Height Fog", RB(config->heightFogEnable));
 					ImGui::Checkbox("God Rays", RB(config->godRaysEnable));
 				}
@@ -1692,7 +1708,7 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 					// mode-apply code) could otherwise leave the slider
 					// DISPLAYING out-of-range (screenshot m0116: 2.700 pinned
 					// at the right end of a 0..0.4 slider).
-					if(config->envFresnel < 0.0f || config->envFresnel > 0.4f){
+					if(!config->legacyCompat && (config->envFresnel < 0.0f || config->envFresnel > 0.4f)){
 						if(dbglog_throttle("envf_clamp"))
 							dbglog("[Menu] envFresnel=%.3f outside [0..0.4], clamping", config->envFresnel);
 						config->envFresnel = (config->envFresnel < 0.0f) ? 0.0f : 0.4f;
@@ -1702,7 +1718,7 @@ void DrawUnifiedDebugMenu(IDirect3DDevice9 *device)
 							dbglog("[Menu] vehEnvIntensity=%.3f outside [0..0.4], clamping", config->vehEnvIntensity);
 						config->vehEnvIntensity = (config->vehEnvIntensity < 0.0f) ? 0.0f : 0.4f;
 					}
-					ImGui::SliderFloat("Env Fresnel", &config->envFresnel, 0.0f, 0.4f);
+					ImGui::SliderFloat("Env Fresnel", &config->envFresnel, 0.0f, config->legacyCompat ? 1.0f : 0.4f);
 					ImGui::SliderFloat("Env Intensity", &config->vehEnvIntensity, 0.0f, 0.4f);
 					ImGui::SliderFloat("Chrome Env Threshold", &config->vehChromeEnvThreshold, 0.0f, 10.0f);
 					// Menu-side re-clamp of the six chrome fields (same pattern as

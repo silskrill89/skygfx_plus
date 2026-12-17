@@ -730,6 +730,9 @@ struct Config {
 	// vertex color) so buildings/vehicles share one ambient PBR timeline with no
 	// double-ambient or global brightening. Set 0 to reproduce the previous look.
 	float pbrIblAmbientWeight;
+	// New global behaviour gates (legacy/vanilla INI parity)
+	int ambientNightClamp;	// 1 = clamp night ambient to sky luminance, 0 = legacy
+	int legacyCompat;		// 1 = loaded legacy/vanilla SkyGFX INI (legacy defaults + relaxed clamps)
 };
 static_assert(offsetof(Config, version) == 0, "pinned: asm reads in main.cpp");
 static_assert(offsetof(Config, fixGrassPlacement) == 8, "pinned: fixSeed asm in main.cpp");
@@ -1059,6 +1062,7 @@ void DepthHook_ReleaseResources(void);
 
 // Vehicle legacy
 extern void *vehiclePipeVS;
+extern void *envCarVS, *envCarPS;
 extern void *vehiclePBRVS;
 extern void *ps2CarFxVS;
 extern void *specCarFxVS, *specCarFxPS;

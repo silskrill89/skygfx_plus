@@ -68,6 +68,8 @@ static float s_lightsMult = 1.0f;                 // CCoronas__LightsMult
 static void
 ClampAmbientToSky(RwRGBAReal &c)
 {
+	if(!config || !config->ambientNightClamp)
+		return;
 	extern CColourSet &CTimeCycle__m_CurrentColours;
 	const CColourSet &tc = CTimeCycle__m_CurrentColours;
 	// Sky luminance the player sees: zenith (skyTop) + horizon (skyBot),
@@ -666,6 +668,10 @@ CreateShaders(void)
 
 	// Vehicle legacy (needed by CAR_ENV/CAR_MODERN _Env path)
 	makeVS(IDR_VEHICLEVS, &vehiclePipeVS);
+	makeVS(IDR_ENVCARVS, &envCarVS);
+	makePS(IDR_ENVCARPS, &envCarPS);
+	if(envCarVS == NULL || envCarPS == NULL)
+		dbglog("  WARNING: envCarVS/PS not created (VS=%p PS=%p)", envCarVS, envCarPS);
 	makeVS(IDR_VEHICLEPBRVS, &vehiclePBRVS);
 	makeVS(IDR_PS2CARFXVS, &ps2CarFxVS);
 	makeVS(IDR_SPECCARFXVS, &specCarFxVS);

@@ -50,7 +50,7 @@ from datetime import datetime
 # Paths
 # ============================================================
 
-PROJECT_DIR = Path(r'E:\dev(dave)\skygfx_plus_expIV')
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 BUILD_DIR = PROJECT_DIR / 'build'
 GAME_DIR = Path(r'E:\games\gtasa_skygfx_plus')
 SHADERS_DIR = PROJECT_DIR / 'shaders'

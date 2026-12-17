@@ -745,7 +745,13 @@ RenderSphereReflectionsSwappedSpan(SphereReflectionGuard *g, RwCamera *cam)
 			// via the CRenderer__ConstructRenderList hook, avoiding the state corruption
 			// that occurred when CarPipe::RenderEnvTex re-rendered the env map mid-frame
 			// from RenderScene_after.
-			CarPipe::RenderReflectionScene();
+			// Legacy CAR_MOBILE/CAR_ENV parity: original SkyGFX rendered
+			// roads+buildings only (global RenderReflectionScene). CAR_MODERN
+			// keeps the newer CarPipe scene that includes vehicles.
+			if(config->vehiclePipe == CAR_MODERN)
+				CarPipe::RenderReflectionScene();
+			else
+				RenderReflectionScene();
 		} __except(EXCEPTION_EXECUTE_HANDLER){
 			// Throttled (per-frame path, AGENTS.md logging doctrine) — the
 			// unthrottled mandate applies to the post-disarm LEAK log only.

@@ -344,7 +344,7 @@ clampEnvSliderRanges(Config *c)
 {
 	if(!c)
 		return;
-	if(c->envFresnel < 0.0f || c->envFresnel > 0.4f){
+	if(!c->legacyCompat && (c->envFresnel < 0.0f || c->envFresnel > 0.4f)){
 		if(dbglog_throttle("envf_clamp"))
 			dbglog("envFresnel=%.4f outside [0..0.4], clamping", c->envFresnel);
 		c->envFresnel = (c->envFresnel < 0.0f) ? 0.0f : 0.4f;
@@ -2551,6 +2551,19 @@ readIniFile(const char *modulePath, Config *c)
 	int tmpint;
 	linb::ini cfg;
 	bool iniExisted = cfg.load_file(modulePath);
+	std::string pipelineRaw = cfg.get("SkyGfx", "pipeline", "");
+	bool legacyFlag = (cfg.get("SkyGfx", "legacyCompat", "") == "1");
+	bool legacyFlagOff = (cfg.get("SkyGfx", "legacyCompat", "") == "0");
+	bool legacyMarkersAbsent =
+		pipelineRaw.empty() &&
+		cfg.get("SkyGfx", "qualityPreset", "").empty() &&
+		cfg.get("SkyGfx", "forwardPlusEnable", "").empty() &&
+		cfg.get("SkyGfx", "vehEnvIntensity", "").empty() &&
+		cfg.get("SkyGfx", "vehPBRLayers", "").empty() &&
+		cfg.get("SkyGfx", "waterParallaxEnable", "").empty() &&
+		cfg.get("SkyGfx", "legacyCompat", "").empty();
+	bool legacyIni = iniExisted && (legacyFlag || (!legacyFlagOff && legacyMarkersAbsent));
+	c->legacyCompat = legacyIni ? 1 : 0;
 
 	// Hotkeys: only overwrite when the INI actually carries them — named
 	// configs (Save as New Config) don't write keySwitch/keyReload, so
@@ -2580,7 +2593,7 @@ readIniFile(const char *modulePath, Config *c)
 		{"GTAIV",  PIPELINE_GTAIV},
 		{"",       PIPELINE_PBR},  // default to PBR
 	};
-	c->pipeline = StrAssoc::get(pipelineMap, cfg.get("SkyGfx", "pipeline", "").c_str());
+	c->pipeline = legacyIni ? -1 : StrAssoc::get(pipelineMap, pipelineRaw.c_str());
 
 	// Pipeline override: force a specific pipeline for debugging (-1=disabled, 0=PBR, 1=PS2, 2=Xbox, 3=Mobile, 4=GTAIV)
 	c->pipelineOverride = readint(cfg.get("SkyGfx", "pipelineOverride", ""), -1);
@@ -2588,6 +2601,7 @@ readIniFile(const char *modulePath, Config *c)
 		c->pipeline = c->pipelineOverride;
 
 	// Map pipeline to internal building/vehicle pipes (locked presets)
+	if(c->pipeline >= 0)
 	switch(c->pipeline){
 	case PIPELINE_PBR:
 		c->buildingPipe = BUILDING_PBR;
@@ -2621,7 +2635,7 @@ readIniFile(const char *modulePath, Config *c)
 
 	// ===== Quality Preset (read second, sets feature defaults) =====
 	// 0=LOW (PS2 classic), 1=MEDIUM (PC classic), 2=HIGH (Enhanced), 3=ULTRA (Full PBR)
-	int preset = readint(cfg.get("SkyGfx", "qualityPreset", ""), 3);  // default to ULTRA
+	int preset = readint(cfg.get("SkyGfx", "qualityPreset", ""), legacyIni ? -1 : 3);  // default to ULTRA (vanilla INI: none)
 
 	// CLASS 1 FIX: After preset block, unconditional reads use c->field as default
 	// so absent keys preserve the preset value instead of clobbering with hardcoded default.
@@ -2779,6 +2793,7 @@ readIniFile(const char *modulePath, Config *c)
 	// Explicit buildingPipe/vehiclePipe INI values override pipeline mapping
 	static StrAssoc buildingPipeMap[] = {
 		{"PS2",    BUILDING_PS2},
+		{"PC",     BUILDING_XBOX},
 		{"Xbox",   BUILDING_XBOX},
 		{"GTAIV",  BUILDING_GTAIV},
 		{"PBR",    BUILDING_PBR},
@@ -2787,6 +2802,10 @@ readIniFile(const char *modulePath, Config *c)
 	int bpOverride = StrAssoc::get(buildingPipeMap, cfg.get("SkyGfx", "buildingPipe", "").c_str());
 	if(bpOverride >= 0)
 		c->buildingPipe = bpOverride;
+	else if(legacyIni){
+		iCanHasbuildingPipe = false;
+		c->buildingPipe = 0;
+	}
 
 	static StrAssoc vehiclePipeMap[] = {
 		{"PS2",     CAR_PS2},
@@ -2796,6 +2815,7 @@ readIniFile(const char *modulePath, Config *c)
 		{"Mobile",  CAR_MOBILE},
 		{"Neo",     CAR_NEO},
 		{"Leeds",   CAR_LCS},
+		{"LCS",     CAR_LCS},
 		{"VCS",     CAR_VCS},
 		{"Env",     CAR_ENV},
 		{"GTAIV",   CAR_GTAIV},
@@ -2805,6 +2825,10 @@ readIniFile(const char *modulePath, Config *c)
 	int vpOverride = StrAssoc::get(vehiclePipeMap, cfg.get("SkyGfx", "vehiclePipe", "").c_str());
 	if(vpOverride >= 0)
 		c->vehiclePipe = vpOverride;
+	else if(legacyIni){
+		iCanHasvehiclePipe = false;
+		c->vehiclePipe = 0;
+	}
 
 	// Pipe-conjunction #4: INI buildingPipe/vehiclePipe overrides (and the
 	// qualityPreset case pipes above) diverge from the `pipeline` key's
@@ -2841,7 +2865,7 @@ readIniFile(const char *modulePath, Config *c)
 	// envPower is a specular exponent: the default is ~20 and the ULTRA preset
 	// uses 128. A hand-edited 380.36 (user report) collapses the highlight to a
 	// pinprick / NaN-prone pow. Clamp to a sane [1..128] with a one-time note.
-	if(c->envPower < 1.0f || c->envPower > 128.0f){
+	if(!legacyIni && (c->envPower < 1.0f || c->envPower > 128.0f)){
 		static bool s_envPowerWarned = false;
 		if(!s_envPowerWarned){
 			s_envPowerWarned = true;
@@ -2852,10 +2876,10 @@ readIniFile(const char *modulePath, Config *c)
 	// HIGH-2: was 0.7 — the [0..0.4] ceiling in clampEnvSliderRanges (called
 	// 7 lines below; comment: "Menu sliders ... 0.0-0.4 (user request)") is
 	// deliberate, so align the absent-key default with it.
-	c->envFresnel = readfloat(cfg.get("SkyGfx", "envFresnel", ""), 0.4f);
+	c->envFresnel = readfloat(cfg.get("SkyGfx", "envFresnel", ""), legacyIni ? 0.7f : 0.4f);
 	// PBR vehicle layer bitmask (bit0=base,1=env,2=spec,3=rim,4=ibl,5=sky,6=clearcoat,7=normbuf)
 	c->vehPBRLayers = readint(cfg.get("SkyGfx", "vehPBRLayers", ""), 255);
-	c->vehEnvIntensity = readfloat(cfg.get("SkyGfx", "vehEnvIntensity", ""), 1.0f);
+	c->vehEnvIntensity = readfloat(cfg.get("SkyGfx", "vehEnvIntensity", ""), legacyIni ? 0.4f : 1.0f);
 	// Menu sliders for these two are 0.0-0.4 (user request; useful values can
 	// be as low as 0.02). Shared helper also re-asserted in refreshIni() and
 	// saveConfigTo() so no load/save/runtime path can exceed the range.
@@ -2870,7 +2894,7 @@ readIniFile(const char *modulePath, Config *c)
 	c->chromeEnvBoost = readfloat(cfg.get("SkyGfx", "chromeEnvBoost", ""), 1.0f);
 	c->chromeClearcoat = readfloat(cfg.get("SkyGfx", "chromeClearcoat", ""), 0.6f);
 	clampChromeParams(c);
-	c->tonemapAutoExposure = readint(cfg.get("SkyGfx", "tonemapAutoExposure", ""), 1);
+	c->tonemapAutoExposure = readint(cfg.get("SkyGfx", "tonemapAutoExposure", ""), legacyIni ? 0 : 1);
 	c->tonemapAdaptSpeed = readfloat(cfg.get("SkyGfx", "tonemapAdaptSpeed", ""), 0.12f);
 	c->tonemapKeyStrength = readfloat(cfg.get("SkyGfx", "tonemapKeyStrength", ""), 1.0f);
 	c->tonemapMinExposure = readfloat(cfg.get("SkyGfx", "tonemapMinExposure", ""), 0.5f);
@@ -2884,11 +2908,11 @@ readIniFile(const char *modulePath, Config *c)
 	// Exposure ranges Min [-0.5..0.5] / Max [-0.5..1.0] + Min<=Max + curve
 	// bounds — clamped here + refreshIni() + saveConfigTo() (env-clamp pattern).
 	clampTonemapExposureRanges(c);
-	c->envMapSize = readint(cfg.get("SkyGfx", "envMapSize", ""), c->envMapSize);
+	c->envMapSize = readint(cfg.get("SkyGfx", "envMapSize", ""), legacyIni ? 256 : c->envMapSize);
 	int i = 1;
 	while(i < c->envMapSize) i *= 2;
 	c->envMapSize = i;
-	c->envMapFarClipMult = readfloat(cfg.get("SkyGfx", "envMapFarClipMult", ""), c->envMapFarClipMult);
+	c->envMapFarClipMult = readfloat(cfg.get("SkyGfx", "envMapFarClipMult", ""), legacyIni ? 1.0f : c->envMapFarClipMult);
 	c->envMapUseLODs = readint(cfg.get("SkyGfx", "envMapUseLODs", ""), 0);
 
 	// Normal mapping
@@ -2947,7 +2971,7 @@ readIniFile(const char *modulePath, Config *c)
 	// Cloud render-state hygiene (CClouds__Render_hygiene): force texture
 	// filter / alpha test / fog to known values for the cloud draw so the
 	// inherited states cannot hard-cut or fog the clouds away. Default ON.
-	cloudRenderFix = readint(cfg.get("SkyGfx", "cloudRenderFix", ""), 1) != 0;
+	cloudRenderFix = readint(cfg.get("SkyGfx", "cloudRenderFix", ""), legacyIni ? 0 : 1) != 0;
 	disableGamma = readint(cfg.get("SkyGfx", "disableGamma", ""), 0);
 	transparentLockon = readint(cfg.get("SkyGfx", "transparentLockon", ""), 0);
 	fixShadows = readint(cfg.get("SkyGfx", "fixShadows", ""), 0);
@@ -3030,7 +3054,10 @@ readIniFile(const char *modulePath, Config *c)
 	fixPcCarLight = readint(cfg.get("SkyGfx", "fixPcCarLight", ""), 0);
 	explicitBuildingPipe_tmp = readint(cfg.get("SkyGfx", "explicitBuildingPipe", ""), -1);
 	// tagsBuildingPipe follows the same pipeline as main building pipe
-	c->tagsBuildingPipe = c->buildingPipe;
+	{
+		int tagBp = StrAssoc::get(buildingPipeMap, cfg.get("SkyGfx", "tagsBuildingPipe", "").c_str());
+		c->tagsBuildingPipe = (tagBp >= 0) ? tagBp : c->buildingPipe;
+	}
 
 	c->zwriteThreshold = readint(cfg.get("SkyGfx", "zwriteThreshold", ""), 128);
 	if(c->zwriteThreshold < 0) c->zwriteThreshold = 0;
@@ -3077,20 +3104,20 @@ readIniFile(const char *modulePath, Config *c)
 	c->smaaEnable = readint(cfg.get("SkyGfx", "smaaEnable", ""), c->smaaEnable);
 
 	// Motion Blur
-	c->motionBlurEnable = readint(cfg.get("SkyGfx", "motionBlurEnable", ""), c->motionBlurEnable);
+	c->motionBlurEnable = readint(cfg.get("SkyGfx", "motionBlurEnable", ""), legacyIni ? 0 : c->motionBlurEnable);
 	c->motionBlurStrength = readfloat(cfg.get("SkyGfx", "motionBlurStrength", ""), c->motionBlurStrength);
 	c->motionBlurRadial = readfloat(cfg.get("SkyGfx", "motionBlurRadial", ""), c->motionBlurRadial);
 	c->motionBlurSpeedFactor = readfloat(cfg.get("SkyGfx", "motionBlurSpeedFactor", ""), c->motionBlurSpeedFactor);
 	c->motionBlurCameraAware = readint(cfg.get("SkyGfx", "motionBlurCameraAware", ""), c->motionBlurCameraAware);
 
 	// Velocity Buffer
-	c->velocityBufferEnable = readint(cfg.get("SkyGfx", "velocityBufferEnable", ""), 1);
+	c->velocityBufferEnable = readint(cfg.get("SkyGfx", "velocityBufferEnable", ""), legacyIni ? 0 : 1);
 
 	// Depth Hook (INTZ direct-binding, DXVK compatibility)
-	c->depthHookEnable = readint(cfg.get("SkyGfx", "depthHookEnable", ""), 1);
+	c->depthHookEnable = readint(cfg.get("SkyGfx", "depthHookEnable", ""), legacyIni ? 0 : 1);
 
 	// Faux Normal Buffer (stereo disparity)
-	c->normalBufferEnable = readint(cfg.get("SkyGfx", "normalBufferEnable", ""), 1);
+	c->normalBufferEnable = readint(cfg.get("SkyGfx", "normalBufferEnable", ""), legacyIni ? 0 : 1);
 	c->normalBufferOffset = readfloat(cfg.get("SkyGfx", "normalBufferOffset", ""), 0.5f);
 	c->normalBufferScale = readfloat(cfg.get("SkyGfx", "normalBufferScale", ""), 1.0f);
 
@@ -3126,12 +3153,13 @@ readIniFile(const char *modulePath, Config *c)
 	if (readint(cfg.get("SkyGfx", "forceWindShader", ""), 0) == 1) forceWindShader = true;
 
 	// Death ragdoll
-	c->ragdollEnable = readint(cfg.get("SkyGfx", "ragdollEnable", ""), 1);
+	c->ragdollEnable = readint(cfg.get("SkyGfx", "ragdollEnable", ""), legacyIni ? 0 : 1);
 	g_ragdollDeathEnable = c->ragdollEnable != 0;
 
 	// PBR ambient floor / tonemap black lift (opt-in; 0.0 = off)
 	c->pbrAmbientFloor = readfloat(cfg.get("SkyGfx", "pbrAmbientFloor", ""), 0.0f);
 	c->pbrIblAmbientWeight = readfloat(cfg.get("SkyGfx", "pbrIblAmbientWeight", ""), 0.5f);
+	c->ambientNightClamp = readint(cfg.get("SkyGfx", "ambientNightClamp", ""), legacyIni ? 0 : 1);
 	c->tonemapBlackLift = readfloat(cfg.get("SkyGfx", "tonemapBlackLift", ""), 0.0f);
 	// Non-prelit prelight fallback (VS c28.x, main_vehiclePBR) — default ON
 	// at 0.15 because SA vehicle geometry is never prelit and the legacy 0
@@ -3153,7 +3181,7 @@ readIniFile(const char *modulePath, Config *c)
 	
 	// CLASS 2: Missing INI reads (write-only keys, never read back)
 	// Height Fog
-	c->heightFogEnable = readint(cfg.get("SkyGfx", "heightFogEnable", ""), c->heightFogEnable);
+	c->heightFogEnable = readint(cfg.get("SkyGfx", "heightFogEnable", ""), legacyIni ? 0 : c->heightFogEnable);
 	c->heightFogDensity = readfloat(cfg.get("SkyGfx", "heightFogDensity", ""), c->heightFogDensity);
 	c->heightFogHeightFalloff = readfloat(cfg.get("SkyGfx", "heightFogHeightFalloff", ""), c->heightFogHeightFalloff);
 	c->heightFogStartHeight = readfloat(cfg.get("SkyGfx", "heightFogStartHeight", ""), c->heightFogStartHeight);
@@ -3163,7 +3191,7 @@ readIniFile(const char *modulePath, Config *c)
 	c->heightFogTimecycleScale = readfloat(cfg.get("SkyGfx", "heightFogTimecycleScale", ""), c->heightFogTimecycleScale);
 	
 	// God Rays
-	c->godRaysEnable = readint(cfg.get("SkyGfx", "godRaysEnable", ""), c->godRaysEnable);
+	c->godRaysEnable = readint(cfg.get("SkyGfx", "godRaysEnable", ""), legacyIni ? 0 : c->godRaysEnable);
 	c->godRaysExposure = readfloat(cfg.get("SkyGfx", "godRaysExposure", ""), c->godRaysExposure);
 	c->godRaysDecay = readfloat(cfg.get("SkyGfx", "godRaysDecay", ""), c->godRaysDecay);
 	c->godRaysDensity = readfloat(cfg.get("SkyGfx", "godRaysDensity", ""), c->godRaysDensity);
@@ -3175,7 +3203,7 @@ readIniFile(const char *modulePath, Config *c)
 	// so self-fallback (`c->field`) inherited 0 whenever the key was missing:
 	// temporal OFF, blurPasses 0 (blur dead), blurRadius 0, depthThreshold 0 —
 	// the exact menu state that produced the unblurred hard AO silhouette.
-	c->ssaoTemporalEnable = readint(cfg.get("SkyGfx", "ssaoTemporalEnable", ""), 1);
+	c->ssaoTemporalEnable = readint(cfg.get("SkyGfx", "ssaoTemporalEnable", ""), legacyIni ? 0 : 1);
 	c->ssaoTemporalBlend = readfloat(cfg.get("SkyGfx", "ssaoTemporalBlend", ""), 0.1f);
 	c->ssaoBlurPasses = readint(cfg.get("SkyGfx", "ssaoBlurPasses", ""), 2);
 	c->ssaoBlurRadius = readfloat(cfg.get("SkyGfx", "ssaoBlurRadius", ""), 3.0f);
@@ -3207,16 +3235,16 @@ readIniFile(const char *modulePath, Config *c)
 
 	// CLASS 3: round-trip fixes — keys saveConfig writes / the menu mutates
 	// but readIni never read back (the preset block used to force them)
-	c->sssPostProcessEnable = readint(cfg.get("SkyGfx", "sssPostProcessEnable", ""), c->sssPostProcessEnable);
-	c->skinEnhanceEnable = readint(cfg.get("SkyGfx", "skinEnhanceEnable", ""), c->skinEnhanceEnable);
-	c->hairEnhanceEnable = readint(cfg.get("SkyGfx", "hairEnhanceEnable", ""), c->hairEnhanceEnable);
-	c->vegetationEnhanceEnable = readint(cfg.get("SkyGfx", "vegetationEnhanceEnable", ""), c->vegetationEnhanceEnable);
+	c->sssPostProcessEnable = readint(cfg.get("SkyGfx", "sssPostProcessEnable", ""), legacyIni ? 0 : c->sssPostProcessEnable);
+	c->skinEnhanceEnable = readint(cfg.get("SkyGfx", "skinEnhanceEnable", ""), legacyIni ? 0 : c->skinEnhanceEnable);
+	c->hairEnhanceEnable = readint(cfg.get("SkyGfx", "hairEnhanceEnable", ""), legacyIni ? 0 : c->hairEnhanceEnable);
+	c->vegetationEnhanceEnable = readint(cfg.get("SkyGfx", "vegetationEnhanceEnable", ""), legacyIni ? 0 : c->vegetationEnhanceEnable);
 
 	// Screen-space SSS (menu-exposed; previously neither saved nor read)
 	// sssEnable is now the master switch consulted by chars_drawSSSBlur —
 	// absent key defaults to ON (1) so a fresh install keeps the previous
 	// behaviour where sssPostProcessEnable alone gated the pass.
-	c->sssEnable = readint(cfg.get("SkyGfx", "sssEnable", ""), 1);
+	c->sssEnable = readint(cfg.get("SkyGfx", "sssEnable", ""), legacyIni ? 0 : 1);
 	c->sssIntensity = readfloat(cfg.get("SkyGfx", "sssIntensity", ""), c->sssIntensity);
 	c->sssVegIntensity = readfloat(cfg.get("SkyGfx", "sssVegIntensity", ""), c->sssVegIntensity);
 	c->sssSkinIntensity = readfloat(cfg.get("SkyGfx", "sssSkinIntensity", ""), c->sssSkinIntensity);
@@ -3226,7 +3254,7 @@ readIniFile(const char *modulePath, Config *c)
 	c->preset = readint(cfg.get("SkyGfx", "gamePreset", ""), PRESET_CUSTOM);
 	
 	// Forward+ tiled lighting
-	c->forwardPlusEnable = readint(cfg.get("SkyGfx", "forwardPlusEnable", ""), 1);
+	c->forwardPlusEnable = readint(cfg.get("SkyGfx", "forwardPlusEnable", ""), legacyIni ? 0 : 1);
 	
 	// Sun corona
 	c->sunCoronaIntensity = readfloat(cfg.get("SkyGfx", "sunCoronaIntensity", ""), c->sunCoronaIntensity);
@@ -3245,7 +3273,7 @@ readIniFile(const char *modulePath, Config *c)
 	// Never wired before: configs[] zero-init left waterParallaxEnable=0, so the
 	// gate in waterPipe_setRenderState() always failed while the hook still
 	// replaced the game's water draw (stale PBR shaders = garbage water).
-	c->waterParallaxEnable = readint(cfg.get("SkyGfx", "waterParallaxEnable", ""), 1);
+	c->waterParallaxEnable = readint(cfg.get("SkyGfx", "waterParallaxEnable", ""), legacyIni ? 0 : 1);
 	c->waterParallaxScale = readfloat(cfg.get("SkyGfx", "waterParallaxScale", ""), 1.0f);
 	c->waterNormalStrength = readfloat(cfg.get("SkyGfx", "waterNormalStrength", ""), 1.0f);
 	c->waterFresnelPower = readfloat(cfg.get("SkyGfx", "waterFresnelPower", ""), 5.0f);
@@ -3395,11 +3423,13 @@ readIniFile(const char *modulePath, Config *c)
 		cfg.set("SkyGfx", "; waterFresnelSplit: 1=fresnel split (default), 0=legacy composite", "");
 		cfg.set("SkyGfx", "waterFresnelSplit", "1");
 		cfg.set("SkyGfx", "; cloudRenderFix: 1=cloud render-state hygiene (default), 0=vanilla inherited states", "");
+		cfg.set("SkyGfx", "; ambientNightClamp: 1=clamp night ambient to sky luminance (new default), 0=legacy", "");
+		cfg.set("SkyGfx", "ambientNightClamp", "1");
 		cfg.set("SkyGfx", "cloudRenderFix", "1");
 
 		// ===== Utility Noise Texture (global) =====
 		cfg.set("General", "NoiseQuality", "0");	// 0=32, 1=128, 2=512, >=3=1024
-	} else {
+	} else if(!legacyIni) {
 		// ===== Existing INI - only add missing keys (preserve user settings) =====
 		dbglog("skygfx: INI exists, adding any missing keys");
 		
@@ -3490,6 +3520,7 @@ readIniFile(const char *modulePath, Config *c)
 		ADD_IF_MISSING("SkyGfx", "waterStyle", "Xbox");   // Xbox / IV / V
 		ADD_IF_MISSING("SkyGfx", "waterQuality", "3");    // 0-3 Low..Ultra
 		ADD_IF_MISSING("SkyGfx", "waterFresnelSplit", "1"); // 1=split (default), 0=legacy
+		ADD_IF_MISSING("SkyGfx", "ambientNightClamp", "1");
 		ADD_IF_MISSING("SkyGfx", "cloudRenderFix", "1");    // cloud render-state hygiene
 
 		// ===== Utility Noise Texture (global) =====
@@ -3499,7 +3530,8 @@ readIniFile(const char *modulePath, Config *c)
 	}
 	
 	// Write back only if we made changes (always safe since linb::ini preserves existing keys)
-	cfg.write_file(modulePath);
+	if(!legacyIni || !iniExisted)
+		cfg.write_file(modulePath);
 	return iniExisted;
 }
 
@@ -3844,6 +3876,9 @@ saveConfigTo(const char *path)
 	cfg.set("SkyGfx", "vehEnvMask", std::to_string(c->vehEnvMask));
 	cfg.set("SkyGfx", "vehWetEnv", std::to_string(c->vehWetEnv));
 	cfg.set("SkyGfx", "vehEnvGlint", std::to_string(c->vehEnvGlint));
+	cfg.set("SkyGfx", "ambientNightClamp", std::to_string(c->ambientNightClamp));
+	cfg.set("SkyGfx", "legacyCompat", std::to_string(c->legacyCompat));
+	cfg.set("SkyGfx", "cloudRenderFix", cloudRenderFix ? "1" : "0");
 
 	// Round-trip additions: menu-mutated keys that were previously never saved
 	cfg.set("SkyGfx", "infraredVision", std::to_string(c->infraredVision));
