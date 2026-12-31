@@ -1,0 +1,18 @@
+# champ_rc_town_ptp.race - 4-city championship: Red County leg point-to-point
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_rc_town_ptp
+title=Championship Red County Town Run
+mode=pointtopoint
+territory=countryside
+class_mask=D|C|B
+laps=0
+route=routes/champ_rc_town_ptp.route
+entry=237.5,-140.0,30.0,3.0
+entry=242.5,-140.0,30.0,3.0
+entry=237.5,-145.0,30.0,3.0
+entry=242.5,-145.0,30.0,3.0
+reward_cash=10000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

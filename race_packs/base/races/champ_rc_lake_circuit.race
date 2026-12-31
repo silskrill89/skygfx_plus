@@ -1,0 +1,18 @@
+# champ_rc_lake_circuit.race - 4-city championship: Red County leg lake circuit (2 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_rc_lake_circuit
+title=Championship Red County Lake Circuit
+mode=circuit
+territory=countryside
+class_mask=D|C|B
+laps=2
+route=routes/champ_rc_lake_circuit.route
+entry=517.5,300.0,34.0,3.0
+entry=522.5,300.0,34.0,3.0
+entry=517.5,295.0,34.0,3.0
+entry=522.5,295.0,34.0,3.0
+reward_cash=12000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

@@ -24,93 +24,132 @@
     <ClInclude Include="..\resources\resource.h">
       <Filter>resources</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\HLSL_hook.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\LinkList.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\MemoryMgr.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\ModuleList.hpp">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\Pools.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\SMAA.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\debugmenu_public.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\gta.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\neo.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\postfx.h">
-      <Filter>src</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\skygfx.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\core\menu_core.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_data.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_internal.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_state.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_core.h">
+      <Filter>src</Filter>
+    </ClInclude>
+<ClInclude Include="..\src\race\race_results.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_hooks.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_checkpoints.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_markers.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_route.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_hud.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_modes.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_opponents.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_ai.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_rubberband.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_progress.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_rewards.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\race\race_gate.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\world\world_assets.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\world\world_zones.h">
       <Filter>src</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\src\HLSL_hook.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\SMAA.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\buildingPipe.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\defaultFuncs.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\envmap.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\extendedplg.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\gta.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\main.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\neo.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\neoCarpipe.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\neoWaterdrops.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\pipelinecommon.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\pipeplg.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\postfx.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\test.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\texdb.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\render\utilitynoise.cpp">
       <Filter>src</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\vehiclePipe.cpp">
+    <ClCompile Include="..\src\core\menu_core.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\core\radar_hooks.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_data.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_state.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_core.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+<ClCompile Include="..\src\race\race_results.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_hooks.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_checkpoints.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_markers.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_route.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_hud.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_modes.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_opponents.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_ai.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_rubberband.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_progress.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_rewards.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\race\race_gate.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\world\world_assets.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\world\world_zones.cpp">
       <Filter>src</Filter>
     </ClCompile>
   </ItemGroup>

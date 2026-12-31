@@ -1,0 +1,26 @@
+# freeway_loops.ide - W07 original-authored LS east freeway loop IDE rows (text, SA IDE-compatible)
+# Format: objs section, 5 fields: id, modelname, txdname, drawdistance, flags
+# Scope: one closed freeway loop (north/east/south/west sides + ramps + merges).
+# IDs: 19940-19955 (reserved project range 19900-19999; see manifest.ini / README.md).
+# STATUS: DATA ONLY - original-authored definitions. No DFF/TXD/COL payloads exist in this repo.
+# Coordinates/placement live in freeway_loops.ipl (ILLUSTRATIVE, UNVERIFIED; not road-accurate).
+# No Rockstar/MCLA/beta assets. Rollback: worldAssetPackEnable=0.
+
+objs
+19940, ls_ext_fw_straight_a, ls_ext_fw, 400, 0
+19941, ls_ext_fw_straight_b, ls_ext_fw, 400, 0
+19942, ls_ext_fw_straight_c, ls_ext_fw, 400, 0
+19943, ls_ext_fw_straight_d, ls_ext_fw, 400, 0
+19944, ls_ext_fw_curve_a, ls_ext_fw, 400, 0
+19945, ls_ext_fw_curve_b, ls_ext_fw, 400, 0
+19946, ls_ext_fw_curve_c, ls_ext_fw, 400, 0
+19947, ls_ext_fw_curve_d, ls_ext_fw, 400, 0
+19948, ls_ext_fw_overpass_a, ls_ext_fw, 400, 0
+19949, ls_ext_fw_overpass_b, ls_ext_fw, 400, 0
+19950, ls_ext_fw_overpass_c, ls_ext_fw, 400, 0
+19951, ls_ext_fw_ramp_a, ls_ext_fw, 350, 0
+19952, ls_ext_fw_ramp_b, ls_ext_fw, 350, 0
+19953, ls_ext_fw_ramp_c, ls_ext_fw, 350, 0
+19954, ls_ext_fw_merge_a, ls_ext_fw, 350, 0
+19955, ls_ext_fw_merge_b, ls_ext_fw, 350, 0
+end

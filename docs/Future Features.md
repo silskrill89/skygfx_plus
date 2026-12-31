@@ -85,6 +85,8 @@ Most features are already implemented (see [[Implemented Features]]). Remaining:
 - **Reason:** Requires DK22Pac normalmap SDK, complex dependencies
 - **Notes:** Code exists in `src/rw/normalmap.cpp` but excluded from build
 
+> [!NOTE] 2026-12-20 (L67): the status above is stale. `src/rw/normalmap.cpp` and `src/rw/normalmap_plugin.cpp` are in the build (`build/skygfx.vcxproj:396-397`), and `normalmap_tryAttach()` runs every frame from `src/core/main.cpp:2632` (`normalmap_init()` at `main.cpp:4883`). Whether the DK22Pac SDK dependency is fully resolved is tracked as the open normal-map regression family in `docs/MASTER-TODO.md` §2.
+
 ### Multi-pass Vehicle Glass with Parallax
 - **Status:** Partially implemented
 - **Notes:** Glass shader exists, needs POM integration for lens details

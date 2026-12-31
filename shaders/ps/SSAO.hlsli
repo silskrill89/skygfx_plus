@@ -1,82 +1,204 @@
-// SSAO.hlsli - D3D9 ps_3_0 compatible SSAO include
-// Based on Alex Tardif's SSAO (https://alextardif.com/SSAO.html)
-// Converted from DX10+ to D3D9 ps_3_0 syntax for skygfx
+// ============================================================================
+// SSAO.hlsli - ONE home for the view-space maths shared by every SSAO pass:
+//   shaders/ps/SSAO.hlsl          (full-res AO, noise-grain rotation)
+//   shaders/ps/SSAO_Temporal.hlsl (quarter-res AO + temporal resolve)
+//   shaders/ps/SSAO_VertexDepth.hlsl (AO + vertex-baked AO)
+// ----------------------------------------------------------------------------
+// These helpers were byte-for-byte duplicated in each shader (and the old
+// copy here was stale - it still built a TBN from the retired 4x4 noise
+// texture and was included by nobody). This header is the single source.
 //
-// Usage: #include this from your pixel shader, call SSAO_Compute()
-// Requires: depthTex (s0), noiseTex (s1), normalTex (s2), ssaoParams (c0), screenSize (c1), projInfo (c2)
-
+// Design rules (mirror Noise.hlsl / TemporalCommon.hlsli):
+//   * NO sampler / uniform declarations here. Every consumer has a different
+//     register layout (SSAO s0/s2, SSAO_Temporal s0-s6, SSAO_VertexDepth
+//     s0-s2), so every helper takes its inputs - including the depth sampler -
+//     explicitly.
+//   * SM3.0 only (ps_3_0): inline helpers, no dynamic loops, no SM4+ ops.
+//   * Every divide / length is guarded: a NaN written to the AO target reads
+//     BLACK through the C++ multiply composite on ps_3_0.
+//   * Pass-specific POLICY stays in the shader: history gating and the grain
+//     frame contract (SSAO_Temporal), the kernel, and how a degenerate normal
+//     fails open (SSAO.hlsl -> white, SSAO_Temporal -> view normal).
+//
+// INCLUDE PATH
+//   shaders/ps/*.hlsl -> #include "SSAO.hlsli"
+//   FXC resolves quoted includes relative to the including file.
+// ============================================================================
 #ifndef SSAO_HLSLI_INCLUDED
 #define SSAO_HLSLI_INCLUDED
 
-float3 SSAO_ViewPosFromDepth(float2 uv, float depth, float4 projInfo)
+// Length / normalize / divide guards (was kZeroLenEps in SSAO.hlsl).
+#define SSAO_ZERO_EPS  1e-7
+// View-Z denominator guard - see GetViewPos (was kDenomEps in SSAO.hlsl).
+// MUST stay >= 1e-7 (project SM3.0 NaN-safety minimum): 1e-9 was below the
+// rule and could let projInfo.z / denom reach fp32 overflow range.
+#define SSAO_DENOM_EPS 1e-7
+// Valid hardware depth window for neighbour taps: > never-written INTZ rows
+// (~0) and < cleared sky (1.0). NaN fails both comparisons -> rejected.
+#define SSAO_DEPTH_MIN 1e-6
+#define SSAO_DEPTH_MAX 1.0
+
+// ---------------------------------------------------------------------------
+// Depth buffer value -> view-space position
+// ---------------------------------------------------------------------------
+// CONTRACT
+//   in : texCoord  screen UV in [0,1]^2 (D3D convention, y down)
+//        depth     hardware depth in [0,1]
+//        projInfo  (recipViewWindow.x, recipViewWindow.y, -n*f/(f-n), f/(f-n))
+//   out: view-space position; x right, y up, z forward-positive (|z| grows
+//        with distance)
+//   guard: the denominator (depth - projInfo.w) is ALWAYS negative for
+//        on-screen depths, so clamp its MAGNITUDE only and keep the sign.
+//        max(denom, eps) would flip it to +eps and yield ~1e9 garbage - that
+//        garbage used to poison every reconstructed position and the AO went
+//        black.
+float3 GetViewPos(float2 texCoord, float depth, float4 projInfo)
 {
-    float2 ndc = uv * 2.0 - 1.0;
+    float2 ndc = texCoord * 2.0 - 1.0;
     ndc.y = -ndc.y;
-    float viewZ = projInfo.z / (depth - projInfo.w);
-    float2 viewXY = ndc * viewZ * projInfo.xy;
-    return float3(viewXY, viewZ);
+    float depthDenom = depth - projInfo.w;
+    if (abs(depthDenom) < SSAO_DENOM_EPS)
+        depthDenom = depthDenom < 0.0 ? -SSAO_DENOM_EPS : SSAO_DENOM_EPS;
+    float viewSpaceZ = projInfo.z / depthDenom;
+    float2 viewSpaceXY = ndc * viewSpaceZ * projInfo.xy;
+    return float3(viewSpaceXY, viewSpaceZ);
 }
 
-float3x3 SSAO_BuildTBN(float3 normal, float2 uv, sampler2D noiseTex, float noiseScale)
+// ---------------------------------------------------------------------------
+// View-space position -> screen UV (the exact inverse of GetViewPos)
+// ---------------------------------------------------------------------------
+// CONTRACT
+//   in : viewPos   view-space position from GetViewPos
+//        projInfo  same vector GetViewPos consumed
+//   out: screen UV in [0,1]^2, y down (ready for tex2D)
+//   The reverse of `ndc = uv*2-1; ndc.y = -ndc.y; viewXY = ndc*viewZ*projInfo.xy`
+//   MUST divide by projInfo.xy AND un-flip y. The old code did neither
+//   (samplePos.xy / samplePos.z), so every occlusion sample was fetched from a
+//   mirrored, projection-scaled wrong texel.
+float2 ProjectToUV(float3 viewPos, float4 projInfo)
 {
-    float3 randVec = tex2D(noiseTex, uv * noiseScale).xyz * 2.0 - 1.0;
-    float3 tangent = normalize(randVec - normal * dot(randVec, normal));
+    float invZ = 1.0 / max(viewPos.z, SSAO_ZERO_EPS);
+    float2 ndc = float2(viewPos.x * invZ / max(projInfo.x, SSAO_ZERO_EPS),
+                       viewPos.y * invZ / max(projInfo.y, SSAO_ZERO_EPS));
+    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+// ---------------------------------------------------------------------------
+// Tangent frame (tangent, bitangent, normal) around `normal`
+// ---------------------------------------------------------------------------
+// CONTRACT
+//   in : normal       normalized view-space surface normal
+//        noiseVector  per-pixel random vector in [-1,1] (already fetched -
+//                     the kernel loop usually needs the same value, so this
+//                     helper never samples a texture itself)
+//   out: orthonormal float3x3; rows are tangent, bitangent, normal, so
+//        mul(v, BuildTBN(...)) expresses v in that frame
+//   guard: a noise vector parallel to the normal leaves a zero-length
+//        tangent; normalize() of that is NaN on SM3.0. The fallback MUST be
+//        orthogonal to `normal`: a fixed (1,0,0) was degenerate whenever the
+//        normal itself was (1,0,0) (cross(n,n) = 0 -> zero bitangent -> NaN
+//        through the kernel rotate). Pick the axis with the smallest
+//        |component| (never parallel to a unit normal) and project it.
+float3x3 BuildTBN(float3 normal, float3 noiseVector)
+{
+    float3 tangentProjected = noiseVector - normal * dot(noiseVector, normal);
+    float tangentLen = length(tangentProjected);
+    float3 tangent;
+    if (tangentLen > SSAO_ZERO_EPS)
+    {
+        tangent = tangentProjected / tangentLen;
+    }
+    else
+    {
+        float3 fallbackAxis = abs(normal.z) < 0.99 ? float3(0.0, 0.0, 1.0)
+                                                   : float3(1.0, 0.0, 0.0);
+        float3 fallbackProjected = fallbackAxis - normal * dot(fallbackAxis, normal);
+        float fallbackLen = length(fallbackProjected);
+        tangent = fallbackLen > SSAO_ZERO_EPS
+                ? fallbackProjected / fallbackLen
+                : float3(1.0, 0.0, 0.0);
+    }
     float3 bitangent = cross(normal, tangent);
     return float3x3(tangent, bitangent, normal);
 }
 
-// Hemisphere-oriented SSAO for ps_3_0
-// depthTex:   depth buffer (s0)
-// noiseTex:   random noise texture (s1)
-// normalTex:  normal buffer (s2), rgb in [0,1] decoded to [-1,1]
-// ssaoParams: x=radius, y=power, z=noiseScale, w=unused
-// screenSize: x=width, y=height, z=1/width, w=1/height
-// projInfo:   x=1/proj11, y=1/proj22, z=proj43, w=proj33
-float4 SSAO_Compute(float2 uv,
-                    sampler2D depthTex,
-                    sampler2D noiseTex,
-                    sampler2D normalTex,
-                    float4 ssaoParams,
-                    float4 screenSize,
-                    float4 projInfo)
+// ---------------------------------------------------------------------------
+// Unit-normal validity window
+// ---------------------------------------------------------------------------
+// CONTRACT
+//   in : normalLen  length of a normal decoded from [0,1] to [-1,1]
+//   out: true when the vector is plausibly a unit normal
+//   Valid data is unit-length (NormalBuffer.hlsl writes n*0.5+0.5 of a
+//   normalized view-space normal; sky = (0,0,1)). A NULL/unbound texture
+//   samples black -> decodes to (-1,-1,-1), length 1.73. The old `len < 0.5`
+//   check ACCEPTED that garbage; the window [0.5, 1.5] rejects it (and zero)
+//   while tolerating 8-bit quantization of a real normal.
+bool NormalLengthInWindow(float normalLen)
 {
-    float centerDepth = tex2D(depthTex, uv).r;
-    if (centerDepth >= 0.999)
-        return float4(1, 1, 1, 1);
-
-    float3 centerPos = SSAO_ViewPosFromDepth(uv, centerDepth, projInfo);
-
-    float3 normal = tex2D(normalTex, uv).rgb * 2.0 - 1.0;
-    if (length(normal) < 0.5)
-        normal = float3(0, 0, 1);
-
-    float radius = ssaoParams.x;
-    float power = ssaoParams.y;
-    float noiseScale = ssaoParams.z;
-
-    float3x3 TBN = SSAO_BuildTBN(normal, uv, noiseTex, noiseScale);
-
-    float occlusion = 0.0;
-
-    float2 offsets[4] = {
-        float2( 1,  0), float2(-1,  0),
-        float2( 0,  1), float2( 0, -1)
-    };
-
-    for (int i = 0; i < 4; i++)
-    {
-        float2 sampleUV = uv + offsets[i] * radius * screenSize.zw;
-        float sd = tex2D(depthTex, sampleUV).r;
-        float3 sv = SSAO_ViewPosFromDepth(sampleUV, sd, projInfo);
-
-        float diff = centerPos.z - sv.z;
-        float3 sampleDir = normalize(sv - centerPos);
-        float nDotS = max(dot(normal, sampleDir), 0.0);
-        occlusion += step(0.0, diff) * (1.0 - saturate(length(sv - centerPos) / radius)) * nDotS;
-    }
-
-    occlusion = 1.0 - occlusion * 0.25;
-    return float4(pow(occlusion, power).xxx, 1.0);
+    return normalLen >= 0.5 && normalLen <= 1.5;
 }
 
-#endif
+// ---------------------------------------------------------------------------
+// Bilateral 5-tap face normal from depth derivatives
+// ---------------------------------------------------------------------------
+// CONTRACT
+//   in : texCoord   center UV
+//        centerPos  view-space position of the center pixel (GetViewPos of
+//                   the depth the caller already sampled - never re-sampled
+//                   here)
+//        depthTex   depth sampler (s0 in every SSAO pass)
+//        projInfo   projection info for GetViewPos
+//        texelSize  1/resolution (screenSize.zw)
+//   out: UNNORMALIZED cross product of the bilateral deltas
+//        faceLen    its length; the caller applies its own degeneracy policy
+//                   (SSAO.hlsl fails open to white, SSAO_Temporal falls back
+//                   to the view normal) - that policy is pass-specific and
+//                   deliberately NOT in this header.
+//   On each axis the tap with the smaller |view-Z delta| wins, so an edge tap
+//   does not tilt the reconstructed normal.
+//   guard: each neighbour depth is validated against the valid hardware
+//        window (SSAO_DEPTH_MIN..SSAO_DEPTH_MAX). Sky (1.0) / never-written
+//        (~0) / NaN taps are marked invalid (valid = 0); the bilateral pair
+//        selection prefers a valid tap and an axis with no valid tap yields
+//        a zero delta, so faceLen = 0 and the caller's own degeneracy policy
+//        applies. Previously a sky/garbage tap could win the pair and feed a
+//        far-plane position into the cross.
+float3 ReconstructFaceNormal(float2 texCoord, float3 centerPos,
+                             sampler2D depthTex, float4 projInfo,
+                             float2 texelSize, out float faceLen)
+{
+    float2 texelX = float2(texelSize.x, 0.0);
+    float2 texelY = float2(0.0, texelSize.y);
+    float depthLeft  = tex2D(depthTex, texCoord - texelX).r;
+    float depthRight = tex2D(depthTex, texCoord + texelX).r;
+    float depthUp    = tex2D(depthTex, texCoord - texelY).r;
+    float depthDown  = tex2D(depthTex, texCoord + texelY).r;
+    // Valid-tap flags (NaN fails both comparisons). GetViewPos is safe for
+    // every hardware depth in [0,1] (its denominator guard keeps it finite),
+    // so no per-tap branch is needed - only the selection below is masked.
+    float validLeft  = (depthLeft  > SSAO_DEPTH_MIN && depthLeft  < SSAO_DEPTH_MAX) ? 1.0 : 0.0;
+    float validRight = (depthRight > SSAO_DEPTH_MIN && depthRight < SSAO_DEPTH_MAX) ? 1.0 : 0.0;
+    float validUp    = (depthUp    > SSAO_DEPTH_MIN && depthUp    < SSAO_DEPTH_MAX) ? 1.0 : 0.0;
+    float validDown  = (depthDown  > SSAO_DEPTH_MIN && depthDown  < SSAO_DEPTH_MAX) ? 1.0 : 0.0;
+    float3 posLeft  = GetViewPos(texCoord - texelX, depthLeft, projInfo);
+    float3 posRight = GetViewPos(texCoord + texelX, depthRight, projInfo);
+    float3 posUp    = GetViewPos(texCoord - texelY, depthUp, projInfo);
+    float3 posDown  = GetViewPos(texCoord + texelY, depthDown, projInfo);
+    float3 deltaXRight = posRight - centerPos;
+    float3 deltaXLeft  = centerPos - posLeft;
+    float3 deltaYDown  = posDown - centerPos;
+    float3 deltaYUp    = centerPos - posUp;
+    // Bilateral pair selection: prefer a valid tap, then the smaller |z|.
+    float3 bestDeltaX = (validRight > 0.5 && (validLeft < 0.5 ||
+                        abs(deltaXRight.z) < abs(deltaXLeft.z))) ? deltaXRight : deltaXLeft;
+    float3 bestDeltaY = (validDown > 0.5 && (validUp < 0.5 ||
+                        abs(deltaYDown.z) < abs(deltaYUp.z))) ? deltaYDown : deltaYUp;
+    // No valid tap on an axis -> zero delta -> faceLen 0 (degenerate).
+    bestDeltaX *= step(0.5, validLeft + validRight);
+    bestDeltaY *= step(0.5, validUp + validDown);
+    float3 faceNormal = cross(bestDeltaX, bestDeltaY);
+    faceLen = length(faceNormal);
+    return faceNormal;
+}
+
+#endif // SSAO_HLSLI_INCLUDED

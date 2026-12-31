@@ -1,15 +1,16 @@
-#include "skygfx.h"
-#include "render/postfx.h"
-#include <d3d9.h>
-#include <math.h>
+// waterPipe.cpp - water pipe core (split: see water_shared.h role map).
+#include "water_shared.h"
+
 
 // ============================================================
 // Water Pipe - Xbox/IV/V water styles (shading-only waves)
 // VS: Water_VS.hlsl  (shared by all styles)
-// PS: Water_Parallax.hlsl — three style entry points, one CSO each:
+// PS: Water_Parallax.hlsl — four style entry points, one CSO each:
 //     main_xbox -> Water_Parallax.cso (Xbox/PS2-style core, default)
 //     main_iv   -> Water_IV.cso       (GTA IV look)
 //     main_v    -> Water_V.cso        (GTA V / RAGE look)
+//     main_gta5 -> Water_GTA5.cso      (dedicated RAGE port of the GTA V water
+//                                      shader sources)
 // INI waterStyle selects the shader entry + constant preset (NOT a separate
 // draw path); INI waterQuality 0-3 gates cost inside every style (0 = one
 // normal layer + timecyc colour + vertex-alpha only, 1 = + dual normals +
@@ -27,7 +28,54 @@
 // ============================================================
 
 bool g_waterParallaxActive = false;
-static float g_waterTime = 0.0f;
+float g_waterTime = 0.0f;
+
+// Depth source for water s2 sampling. Normally g_depthTexture (full-res INTZ
+// copy). Falls back to g_ssaoDepthTex (depth-prepass R32F alias, may be
+// quarter-res) when INTZ copy is unavailable but prepass depth exists.
+extern IDirect3DTexture9 *g_ssaoDepthTex;
+IDirect3DTexture9 *g_waterDepthSampleTex = NULL;
+
+// Depth-source SEMANTICS for the s2 sample (Water_Parallax c8.z):
+//   0 = none    — no depth; the shader uses its distance-graded fallback column
+//   1 = intz    — full-res INTZ window-z, FULL scene coverage (terrain, sky
+//                 far-clear = genuinely open/deep water)
+//   2 = prepass — quarter-res depth-prepass alias or a PostFX copy sourced
+//                 from it: PBR building/vehicle meshes ONLY, clear = 1.0 =
+//                 far. PARTIAL coverage: the shader clamps it per-pixel
+//                 (WaterColumnSetup trust ramp) or uncovered far-clear pixels
+//                 would read as a kilometres-deep ocean (flat navy wedge) and
+//                 coverage edges as quarter-res speckle / crisp polygon
+//                 patches. postfx_depth.cpp's copy helper silently sources
+//                 the prepass when INTZ is gone, so a "successful" copy is
+//                 NOT proof of full coverage — classify the actual source.
+int g_waterDepthSrc = 0;
+
+// Classify the depth source behind this frame's g_depthTexture content with
+// the exact rule PostFX_CopyDepthToTexture picks its source by: full INTZ
+// only when INTZ exists AND is the live depth-stencil; anything else is the
+// partial prepass (or unverifiable -> conservative partial). Cheap pointer
+// compares + one Get/Release; runs only when a depth source is assigned.
+static int WaterClassifyDepthSrc(void)
+{
+    if(!g_intzTex || !g_intzSurf) return 2;
+    if(!g_d3dDevice) return 2;
+    IDirect3DSurface9 *ds = NULL;
+    if(FAILED(g_d3dDevice->GetDepthStencilSurface(&ds)) || !ds) return 2;
+    int src = (ds == g_intzSurf) ? 1 : 2;
+    ds->Release();
+    return src;
+}
+
+// legacyFaithful master switch (docs/reports/legacy-faithful-plan.md §2.2,
+// F20-F25): true => the whole custom water pipeline is skipped and vanilla
+// CWaterLevel::RenderWater (0x6EF650) draws the water with its own waves,
+// colour/alpha and rasters. Reads the effective config only; legacyFaithful=0
+// makes every gate in the water TU a no-op (bit-identical default behaviour).
+static inline bool waterLegacyFaithful(void)
+{
+	return config && config->legacyFaithful != 0;
+}
 
 // INI `SkyGfx/waterFresnelSplit` (read in main.cpp next to the other water
 // keys, default 1): 1 = fresnel-split composite (reflection + refraction both
@@ -36,19 +84,41 @@ static float g_waterTime = 0.0f;
 // it is a water-pipe-local switch, not a shared setting.
 int g_waterFresnelSplit = 1;
 
-extern void *Water_Parallax;
-extern void *Water_IV;
-extern void *Water_V;
-extern void *Water_VS;
+// ---- GTA5 style CSO bind ----
+// main_gta5 compiles to Water_GTA5.cso (fast_build.py multi_entry) and is
+// embedded as IDR_WATER_GTA5 by the resource lane. The guarded define keeps
+// this TU correct the moment resources/resource.h gains the ID (skygfx.h
+// includes it); while the .rc row is absent FindResource fails once, the
+// handle stays NULL and waterPipe_pixelShader falls back to the V entry.
+#ifndef IDR_WATER_GTA5
+#define IDR_WATER_GTA5 247
+#endif
+extern void makePS(int res, void **sh);   // pipelinecommon.cpp
+static void *s_waterGTA5 = nullptr;
+static bool s_waterGTA5Tried = false;
 
 // Style-selecting pixel shader lookup. Missing entries fall back to the
 // Xbox core so the draw never binds a stale shader; the hook gate calls this
 // too so a style whose CSO failed to load degrades instead of garbage-draws.
 void *waterPipe_pixelShader(void)
 {
-	switch(config->waterStyle){
-	case 1:  if(Water_IV) return Water_IV; break;
-	case 2:  if(Water_V)  return Water_V;  break;
+	// F24 (legacyFaithful): no style selection and no lazy style CSO load.
+	// Returning NULL makes main_scene's hook gate treat the water pipe as
+	// unavailable (vanilla draw), same as a missing style shader.
+	if(waterLegacyFaithful()) return nullptr;
+	switch(config ? config->waterStyle : WATER_STYLE_XBOX){
+	case WATER_STYLE_IV:  if(Water_IV) return Water_IV; break;
+	case WATER_STYLE_V:   if(Water_V)  return Water_V;  break;
+	case WATER_STYLE_GTA5:
+		// Lazy one-shot load of the dedicated RAGE entry (makePS caches in the
+		// handle). Until the CSO is embedded the V entry is the closest look.
+		if(!s_waterGTA5 && !s_waterGTA5Tried){
+			s_waterGTA5Tried = true;
+			makePS(IDR_WATER_GTA5, &s_waterGTA5);
+		}
+		if(s_waterGTA5) return s_waterGTA5;
+		if(Water_V) return Water_V;
+		break;
 	default: if(Water_Parallax) return Water_Parallax; break;
 	}
 	if(Water_Parallax) return Water_Parallax;
@@ -56,260 +126,334 @@ void *waterPipe_pixelShader(void)
 	return Water_V;
 }
 
-// Naked thunk defined in main.cpp. rwcore.h's declaration sits behind the
-// inline-driver guard (#ifdef _D3D9_H_ block, skipped in this TU) and the
-// definition in main.cpp is a bare one — plain C++ linkage, matched here.
-void _rwD3D9RenderStateFlushCache(void);
-
-static RwCamera *&ccamera = *(RwCamera**)0xC170C4;
-static IDirect3DDevice9 *g_d3dDevice = nullptr;
-static IDirect3DTexture9 *g_sceneTexture = nullptr;
-static int g_sceneWidth = 0, g_sceneHeight = 0;
-
-// Scene depth copy (raw window-space z, R32F) for shore blending.
-static IDirect3DTexture9 *g_depthTexture = nullptr;
-static int g_depthWidth = 0, g_depthHeight = 0;
-
-// Detail normal map (RGB = tangent-space normal, A = height). A real texture
-// with a hardware mip chain — the old procedural hash noise had no mips,
-// which is exactly what aliased into the sub-pixel sparkle at distance.
-static IDirect3DTexture9 *g_detailTex = nullptr;
-static bool g_detailTexHasMips = false;
-
-// 0xC170C4 normally holds NULL or a real RwCamera*. Corrupted runs leave float
-
-// 0.0004f bits there (pointer value 0x39D1B717, (p & 3) == 3) which passes a
-// plain null check and AVs on the first field read (mov eax,[eax+4] ->
-// [0x39D1B71B], symbolized waterPipe_setRenderState+0x432). A real RwCamera*
-// is always 4-byte aligned and never inside the first page; no module
-// range-check — the camera lives in game/heap memory.
-static bool waterCamUsable(const RwCamera *p)
+// Style of the shader entry that will ACTUALLY run this draw. waterStyle
+// selects the entry, but waterPipe_pixelShader() falls back to any available
+// CSO when the selected one failed to load; the constant preset and the
+// c19-c22 profile must follow the ENTRY, not the INI, or a fallback draw
+// mixes one style's body with another style's constants (e.g. IV's 0.0512/
+// 0.256 normal amplitudes in the Xbox normal sum, or Xbox's 1.0 layer scale
+// in the IV world-space UV mapping). Pointer identity is exact: each style
+// owns its own embedded CSO.
+int WaterShaderStyle(const void *ps)
 {
-    return p != NULL && ((uintptr_t)p & 3) == 0 && (uintptr_t)p >= 0x10000;
+	if(ps == Water_IV) return WATER_STYLE_IV;
+	if(ps == Water_V)  return WATER_STYLE_V;
+	if(s_waterGTA5 && ps == s_waterGTA5) return WATER_STYLE_GTA5;
+	return WATER_STYLE_XBOX;
 }
 
-// Cull mode in effect before the water draw — the water plane renders
-// double-sided (single unified pass, no front/backface split), and whatever
-// the frame had set goes back afterwards. Pre-initialised so a failed Get can
-// never leave it as garbage (grassRenderCallback gotcha).
-static RwUInt32 s_savedCull = rwCULLMODECULLBACK;
+RwCamera *&ccamera = *(RwCamera**)0xC170C4;
+IDirect3DDevice9 *g_d3dDevice = nullptr;
+
+// Frame state in effect before the water draw. The water plane renders
+// double-sided (single unified pass, no front/backface split) and re-authors
+// the alpha/blend/fog/depth block, so every value it touches is snapshotted
+// into this POD and put back by RestoreWaterDrawState.
+//
+// One struct, not loose statics: waterPipe_setRenderState captures it on the
+// STACK and fences the whole state-owning section with __try/__finally, so a
+// fault mid-setup restores from the stack copy immediately instead of leaking.
+// Only a fully configured draw publishes it to s_pendingWater for the
+// post-draw waterPipe_restoreRenderState. s_pendingWaterValid is the pairing
+// token: restore runs exactly when a snapshot was published -- never gated on
+// g_waterParallaxActive, which a config/debug-menu change mid-draw can flip.
+//
+// THREE LAYERS (same doctrine as pipeDeviceStateSet, pipelinecommon.cpp):
+// the rw fields below are L1; drv/dev carry L2 (RW D3D9 driver cache) and L3
+// (raw device) for the alpha/blend/depth block the draw forces. An
+// L1-only restore cannot repair a device that drifted behind the cache:
+// RwRenderStateSet no-ops when L1 already holds the value, and the pre-draw
+// flush is applied[]-gated, so the forced values survived a faulted or
+// interleaved draw. RestoreWaterDrawState replays the block through
+// pipeDeviceStateSet, which writes all three layers.
+struct WaterStateLeg {
+    DWORD alphaBlend;   // D3DRS_ALPHABLENDENABLE
+    DWORD srcBlend;     // D3DRS_SRCBLEND
+    DWORD destBlend;    // D3DRS_DESTBLEND
+    DWORD zWrite;       // D3DRS_ZWRITEENABLE
+    DWORD alphaTest;    // D3DRS_ALPHATESTENABLE
+    DWORD alphaFunc;    // D3DRS_ALPHAFUNC
+    DWORD alphaRef;     // D3DRS_ALPHAREF
+    DWORD zEnable;      // D3DRS_ZENABLE (rwRENDERSTATEZTESTENABLE)
+    DWORD fogEnable;    // D3DRS_FOGENABLE — the draw forces it off through
+                        // all three layers (water_upload.cpp); an L1-only
+                        // restore would leave the device fogged while the
+                        // rw cache claims fog-off (the [WaterDraw] fog=
+                        // receipt exposed exactly that drift).
+};
+
+struct WaterDrawState {
+    RwUInt32 cull;
+    int srcBlend;
+    int destBlend;
+    int vtxAlpha;
+    int fog;
+    int zTest;
+    int zWrite;
+    WaterStateLeg drv;   // L2: RW driver cache before the draw
+    WaterStateLeg dev;   // L3: raw device before the draw
+    // Sampler stages this draw actually binds (bit n = stage n; stage 3 is
+    // another lane's and never set). RestoreWaterDrawState unbinds/resets
+    // exactly these -- a tier 0/1 or depth-less draw must not pay the raw
+    // SetTexture + 5 sampler calls for stages it never touched.
+    unsigned char stages;
+    // Vertex format in effect before the draw. WaterSetDrawState now binds
+    // the water FVF (XYZ|NORMAL|DIFFUSE|TEX1 = the 36-byte RwIm3DVertex
+    // layout Water_VS expects) because the direct DrawIndexedPrimitiveUP no
+    // longer goes through RwIm3DTransform; the incoming FVF (or vertex
+    // declaration, FVF==0 case) is captured here and replayed by
+    // RestoreWaterDrawState. vdecl holds one AddRef'd reference released by
+    // the restore (never by shutdown -- the device may already be gone).
+    DWORD fvf;
+    IDirect3DVertexDeclaration9 *vdecl;
+};
+
+// Pre-seeded with the game's SA/re3 defaults so a failed Get can never leave
+// one as garbage (grassRenderCallback gotcha); each Get is also preceded by
+// its default in CaptureWaterDrawState.
+static WaterDrawState s_pendingWater = {
+    rwCULLMODECULLBACK, rwBLENDSRCALPHA, rwBLENDINVSRCALPHA, 0, 1, 1, 1,
+    { TRUE, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, TRUE, TRUE, D3DCMP_GREATEREQUAL, 1, TRUE, TRUE },
+    { TRUE, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, TRUE, TRUE, D3DCMP_GREATEREQUAL, 1, TRUE, TRUE },
+    (unsigned char)((1u<<0)|(1u<<1)|(1u<<2)|(1u<<4)),
+    0, NULL
+};
+bool s_pendingWaterValid = false;
+
+// The nine states of the alpha/blend/depth/fog block, in WaterStateLeg field
+// order.
+static const D3DRENDERSTATETYPE s_waterAlphaStates[9] = {
+    D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND, D3DRS_DESTBLEND,
+    D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHAFUNC,
+    D3DRS_ALPHAREF, D3DRS_ZENABLE, D3DRS_FOGENABLE
+};
+
+// Snapshot ONE layer of the alpha block. Pre-seeded with the game's SA/re3
+// defaults so a failed Get can never hand garbage to the restore (same
+// grassRenderCallback gotcha as the rw capture below). layer3 reads the raw
+// device (IDirect3DDevice9); otherwise the RW D3D9 driver cache is read.
+static void CaptureWaterStateLeg(WaterStateLeg *leg, bool layer3)
+{
+    leg->alphaBlend = TRUE;
+    leg->srcBlend   = D3DBLEND_SRCALPHA;
+    leg->destBlend  = D3DBLEND_INVSRCALPHA;
+    leg->zWrite     = TRUE;
+    leg->alphaTest  = TRUE;
+    leg->alphaFunc  = D3DCMP_GREATEREQUAL;
+    leg->alphaRef   = 1;
+    leg->zEnable    = TRUE;
+    leg->fogEnable  = TRUE;
+    DWORD *out[9] = {
+        &leg->alphaBlend, &leg->srcBlend, &leg->destBlend, &leg->zWrite,
+        &leg->alphaTest, &leg->alphaFunc, &leg->alphaRef, &leg->zEnable,
+        &leg->fogEnable
+    };
+    if(layer3){
+        if(!g_d3dDevice) return;
+        for(int i = 0; i < 9; i++){
+            DWORD v = *out[i];
+            if(FAILED(g_d3dDevice->GetRenderState(s_waterAlphaStates[i], &v)))
+                v = *out[i];   // failed Get: keep the pre-seeded default
+            *out[i] = v;
+        }
+    }else{
+        for(int i = 0; i < 9; i++){
+            RwUInt32 v = *out[i];
+            RwD3D9GetRenderState((RwUInt32)s_waterAlphaStates[i], &v);
+            *out[i] = (DWORD)v;
+        }
+    }
+}
+
+// Pick the value the restore replays for one state. L2 (RW driver cache) is
+// what the pre-draw flush pushes to the device, so it wins when it holds a
+// real value for the state. The raw L3 leg covers a driver slot still holding
+// the 0xFFFFFFFF "never applied" sentinel (or an out-of-domain value), and the
+// L1-derived fallback is last. pipeDeviceStateSet then writes ALL THREE layers
+// to this value, so a drifted device cannot survive the restore.
+static DWORD ResolveWaterRestore(DWORD l2, DWORD l3, DWORD l1, DWORD lo, DWORD hi)
+{
+    if(l2 >= lo && l2 <= hi) return l2;
+    if(l3 >= lo && l3 <= hi) return l3;
+    if(l1 >= lo && l1 <= hi) return l1;
+    return lo;
+}
+
+// Snapshot the frame's state before the water draw mutates any of it.
+static void CaptureWaterDrawState(WaterDrawState *s)
+{
+    s->srcBlend = rwBLENDSRCALPHA;
+    s->destBlend = rwBLENDINVSRCALPHA;
+    s->vtxAlpha = 0;
+    s->fog = 1;
+    s->cull = rwCULLMODECULLBACK;
+    s->zTest = 1;
+    s->zWrite = 1;
+    s->stages = 0;   // filled by the caller once it knows what the draw binds
+    // Vertex format before the draw (WaterSetDrawState binds the water FVF so
+    // the direct DrawIndexedPrimitiveUP reads the 36-byte RwIm3DVertex layout
+    // the VS expects). Pre-seed, then read the raw device: GetVertexDeclaration
+    // AddRefs (released by the restore); a failed Get leaves the pair empty.
+    s->fvf = 0;
+    s->vdecl = nullptr;
+    if(g_d3dDevice){
+        DWORD fvf = 0;
+        if(SUCCEEDED(g_d3dDevice->GetFVF(&fvf))) s->fvf = fvf;
+        IDirect3DVertexDeclaration9 *vd = nullptr;
+        if(SUCCEEDED(g_d3dDevice->GetVertexDeclaration(&vd)) && vd) s->vdecl = vd;
+    }
+    RwRenderStateGet(rwRENDERSTATESRCBLEND, (void*)&s->srcBlend);
+    RwRenderStateGet(rwRENDERSTATEDESTBLEND, (void*)&s->destBlend);
+    RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)&s->vtxAlpha);
+    RwRenderStateGet(rwRENDERSTATEFOGENABLE, (void*)&s->fog);
+    RwRenderStateGet(rwRENDERSTATECULLMODE, (void*)&s->cull);
+    RwRenderStateGet(rwRENDERSTATEZTESTENABLE, (void*)&s->zTest);
+    RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, (void*)&s->zWrite);
+    s->vtxAlpha = s->vtxAlpha ? 1 : 0;
+    s->fog = s->fog ? 1 : 0;
+    s->zTest = s->zTest ? 1 : 0;
+    s->zWrite = s->zWrite ? 1 : 0;
+    // cull keeps the RAW enum the frame had (CULLNONE / CULLBACK / CULLFRONT
+    // / ...): RestoreWaterDrawState puts back exactly what was read instead
+    // of a normalised BACK/NONE guess.
+    // L2 + L3 legs of the alpha/blend/depth block (see WaterStateLeg): captured after the
+    // rw reads, still before the draw mutates anything.
+    CaptureWaterStateLeg(&s->drv, false);
+    CaptureWaterStateLeg(&s->dev, true);
+}
+
+// Put a snapshot back. Shared by the __finally fence in
+// waterPipe_setRenderState (fault path, stack copy) and
+// waterPipe_restoreRenderState (normal path, published copy) so both exits are
+// identical. Textures are unbound through the same raw-device API the bind
+// used (SetTexture), and every sampler stage the draw touched is reset.
+static void RestoreWaterDrawState(const WaterDrawState *s)
+{
+    RwD3D9SetPixelShader(nullptr);
+    RwD3D9SetVertexShader(nullptr);
+    // Vertex format back to what the frame had before the draw. WaterSetDrawState
+    // bound the water FVF (0x152); replay the captured vertex declaration when
+    // one was live (FVF==0 case) or the captured FVF otherwise, through both
+    // RW's API (updates its FVF/declaration shadow used by the pre-draw flush)
+    // and the raw device. The captured declaration reference is released here
+    // exactly once (the snapshot is restored once per draw: fault path OR the
+    // post-draw path, never both).
+    if(s->vdecl){
+        RwD3D9SetVertexDeclaration(s->vdecl);
+        if(g_d3dDevice) g_d3dDevice->SetVertexDeclaration(s->vdecl);
+        s->vdecl->Release();
+    }else if(s->fvf){
+        RwD3D9SetFVF(s->fvf);
+        if(g_d3dDevice) g_d3dDevice->SetFVF(s->fvf);
+    }
+    // Unbind and reset ONLY the sampler stages this draw bound (s->stages,
+    // bit n = stage n). Stage 1 (detail normals) is always bound; stages 0/2/4
+    // only when the draw actually used them, so a tier 0/1 or depth-less draw
+    // skips the raw calls it never made.
+    if(g_d3dDevice){
+        for(int stage = 0; stage <= 4; stage++){
+            if(stage == 3) continue;   // s3 belongs to another lane's bind
+            if(!(s->stages & (1u << stage))) continue;
+            g_d3dDevice->SetTexture(stage, nullptr);
+            g_d3dDevice->SetSamplerState(stage, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            g_d3dDevice->SetSamplerState(stage, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            g_d3dDevice->SetSamplerState(stage, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+            g_d3dDevice->SetSamplerState(stage, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+            g_d3dDevice->SetSamplerState(stage, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+        }
+    }
+    // Only a raw stage-0 bind desyncs RW's raster cache.
+    if(s->stages & (1u << 0))
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)NULL);
+    // Stage 0 was set to CLAMP + MIPFILTER NONE for the scene copy; leaving
+    // that leaked into the next stage-0 consumer bound through the RW cache
+    // (tiling building/floor textures then edge-smear instead of wrapping -- a
+    // three-layer doctrine violation: restore every state you modify). RW
+    // re-applies a texture's own filter/addressing bits on the next bind, so
+    // the linear/wrap default above is safe for every consumer.
+    // Blend/alpha/fog/cull/depth back to the frame's own values.
+    // The alpha/blend/depth block replays through pipeDeviceStateSet so L1 (rw cache),
+    // L2 (RW driver cache) and L3 (raw device) move together: the old
+    // L1-only RwRenderStateSet no-ops when the cache already holds the value
+    // -- exactly what the draw (or a foreign raw writer in between) leaves
+    // behind -- and the applied[]-gated flush then skips the device write, so
+    // the forced values survived. Values resolve L2 -> L3 -> L1 (see
+    // ResolveWaterRestore), so a sentinel or out-of-domain capture can never
+    // reach the device.
+    pipeDeviceStateSet(D3DRS_SRCBLEND,
+        ResolveWaterRestore(s->drv.srcBlend, s->dev.srcBlend,
+                            (DWORD)s->srcBlend, 1, 15));
+    pipeDeviceStateSet(D3DRS_DESTBLEND,
+        ResolveWaterRestore(s->drv.destBlend, s->dev.destBlend,
+                            (DWORD)s->destBlend, 1, 15));
+    pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE,
+        ResolveWaterRestore(s->drv.alphaBlend, s->dev.alphaBlend,
+                            s->vtxAlpha ? TRUE : FALSE, 0, 1));
+    RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)s->cull);
+    // Fog: put back EXACTLY the device's pre-draw value (L3 first), through
+    // all three layers. The draw forces FOGENABLE off via pipeDeviceStateSet
+    // (water_upload.cpp); an L1-only restore cannot repair the device — the
+    // L1-no-op/device-drift pair is what left [WaterDraw] ... fog=1 while the
+    // code intended fog-off. L3 (raw device capture) is the ground truth for
+    // "what the frame had"; L2 then L1 only cover a failed device Get.
+    DWORD fogBack;
+    if(s->dev.fogEnable == 0 || s->dev.fogEnable == 1)
+        fogBack = s->dev.fogEnable;
+    else if(s->drv.fogEnable == 0 || s->drv.fogEnable == 1)
+        fogBack = s->drv.fogEnable;
+    else
+        fogBack = s->fog ? 1u : 0u;
+    pipeDeviceStateSet(D3DRS_FOGENABLE, fogBack);
+    pipeDeviceStateSet(D3DRS_ZENABLE,
+        ResolveWaterRestore(s->drv.zEnable, s->dev.zEnable,
+                            s->zTest ? TRUE : FALSE, 0, 1));
+    pipeDeviceStateSet(D3DRS_ZWRITEENABLE,
+        ResolveWaterRestore(s->drv.zWrite, s->dev.zWrite,
+                            s->zWrite ? TRUE : FALSE, 0, 1));
+    // Alpha-test trio: the draw does not author it, but the scene/depth copies
+    // that run just before it juggle raw state, so an L1-only restore could
+    // leave the device on a copy's values and poison every later alpha cutout.
+    pipeDeviceStateSet(D3DRS_ALPHATESTENABLE,
+        ResolveWaterRestore(s->drv.alphaTest, s->dev.alphaTest, TRUE, 0, 1));
+    pipeDeviceStateSet(D3DRS_ALPHAFUNC,
+        ResolveWaterRestore(s->drv.alphaFunc, s->dev.alphaFunc,
+                            (DWORD)D3DCMP_GREATEREQUAL, 1, 8));
+    pipeDeviceStateSet(D3DRS_ALPHAREF,
+        ResolveWaterRestore(s->drv.alphaRef, s->dev.alphaRef, 1, 0, 255));
+}
 
 void waterPipe_init(void)
 {
     g_waterParallaxActive = false;
+    s_pendingWaterValid = false;
     g_waterTime = 0.0f;
+    if(waterLegacyFaithful() && dbglog_first("LegacyFaithful_water"))
+        dbglog("[LegacyFaithful] water gates active");
 }
 
-void waterPipe_shutdown(void)
+// [Water] shoreline/water depth-copy receipt (issue-ranking §2 #9: no sky/sun
+// reflection, hard horizon). Reads the ACTUAL bound PS constants after
+// WaterSetDrawState — c8.z = clipPlanes.z (depth copy live/presented) and
+// c16.w = reflMix (global reflection lobe weight). Caller gates on
+// dbglog_throttle (2s window, first draw emits) so the slow raw-device Gets
+// never run per flush.
+static void WaterLogDepthReceipt(bool depthValid)
 {
-    g_waterParallaxActive = false;
-    // D3DPOOL_DEFAULT resource — caller (DLL_PROCESS_DETACH) wraps this in
-    // __try/__except since the device may already be torn down.
-    if(g_sceneTexture){ g_sceneTexture->Release(); g_sceneTexture = nullptr; }
-    g_sceneWidth = g_sceneHeight = 0;
-    if(g_depthTexture){ g_depthTexture->Release(); g_depthTexture = nullptr; }
-    g_depthWidth = g_depthHeight = 0;
-    if(g_detailTex){ g_detailTex->Release(); g_detailTex = nullptr; }
-    g_detailTexHasMips = false;
-}
-
-// Re-acquire the D3D9 device and drop stale D3DPOOL_DEFAULT refraction RTs.
-// Water-local device-loss handling (postfx OnDeviceReset/ReleaseDefaultPoolResources
-// is a separate lane) — recreate lazily when the device is lost or replaced.
-static void SyncDevice(void)
-{
-    IDirect3DDevice9 *dev = *(IDirect3DDevice9**)0xC97C28;
-    if(!dev) return;
-    if(dev != g_d3dDevice){
-        // Device was recreated — the old DEFAULT-pool textures died with the
-        // old device; do NOT Release() the dangling pointers, just forget them.
-        g_sceneTexture = nullptr;
-        g_sceneWidth = g_sceneHeight = 0;
-        g_depthTexture = nullptr;
-        g_depthWidth = g_depthHeight = 0;
-        g_detailTex = nullptr;
-        g_detailTexHasMips = false;
-        g_d3dDevice = dev;
-        return;
-    }
-    // Device lost (alt-tab / mode switch before Reset): drop our RTs now so the
-    // game's upcoming Reset() can succeed, and skip custom water this frame.
-    if(g_sceneTexture && g_d3dDevice->TestCooperativeLevel() != D3D_OK){
-        g_sceneTexture->Release();
-        g_sceneTexture = nullptr;
-        g_sceneWidth = g_sceneHeight = 0;
-        if(g_depthTexture){ g_depthTexture->Release(); g_depthTexture = nullptr; }
-        g_depthWidth = g_depthHeight = 0;
-        if(dbglog_throttle("water_lost"))
-            dbglog("[water] device lost, released refraction/depth RTs");
-    }
-}
-
-static void EnsureSceneTexture(int w, int h)
-{
-    if(g_sceneTexture && g_sceneWidth == w && g_sceneHeight == h) return;
-    if(g_sceneTexture){ g_sceneTexture->Release(); g_sceneTexture = nullptr; }
-    if(w < 1 || h < 1) return;
-    HRESULT hr = g_d3dDevice->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET,
-        D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &g_sceneTexture, nullptr);
-    if(FAILED(hr) || !g_sceneTexture){ g_sceneTexture = nullptr; return; }
-    g_sceneWidth = w; g_sceneHeight = h;
-}
-
-// R32F depth-copy RT (raw window-space z copied from the INTZ depth-stencil).
-static void EnsureDepthTexture(int w, int h)
-{
-    if(g_depthTexture && g_depthWidth == w && g_depthHeight == h) return;
-    if(g_depthTexture){ g_depthTexture->Release(); g_depthTexture = nullptr; }
-    g_depthWidth = g_depthHeight = 0;
-    if(w < 1 || h < 1) return;
-    HRESULT hr = g_d3dDevice->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET,
-        D3DFMT_R32F, D3DPOOL_DEFAULT, &g_depthTexture, nullptr);
-    if(FAILED(hr) || !g_depthTexture){
-        g_depthTexture = nullptr;
-        if(dbglog_throttle("water_nodepthrt"))
-            dbglog("[water] R32F depth RT unavailable (%dx%d hr=0x%08X)", w, h, hr);
-        return;
-    }
-    g_depthWidth = w; g_depthHeight = h;
-}
-
-static void CopySceneToTexture(void)
-{
-    if(!g_d3dDevice || !g_sceneTexture) return;
-    IDirect3DSurface9 *backBuf = nullptr, *sceneSurf = nullptr;
-    g_d3dDevice->GetRenderTarget(0, &backBuf);
-    g_sceneTexture->GetSurfaceLevel(0, &sceneSurf);
-    if(backBuf && sceneSurf)
-        g_d3dDevice->StretchRect(backBuf, nullptr, sceneSurf, nullptr, D3DTEXF_POINT);
-    if(backBuf) backBuf->Release();
-    if(sceneSurf) sceneSurf->Release();
-}
-
-// ============================================================
-// Detail normal map generation (CPU, tileable; GPU builds the mip chain).
-// Periodic value noise + two seam-free directional ripple trains -> looks
-// like capillary wave detail; central-difference normals with wraparound.
-// ============================================================
-static inline float DetailHash(int x, int y)
-{
-    unsigned int n = (unsigned int)(x * 374761393 + y * 668265263);
-    n = (n ^ (n >> 13)) * 1274126177u;
-    n ^= n >> 16;
-    return (float)(n & 0xFFFFFF) / 16777215.0f;
-}
-
-// Periodic value noise: lattice wraps at `period` cells so the tile is seamless.
-static float DetailValueNoise(float x, float y, int period)
-{
-    int xi = (int)floorf(x), yi = (int)floorf(y);
-    float fx = x - (float)xi, fy = y - (float)yi;
-    int x0 = ((xi % period) + period) % period;
-    int y0 = ((yi % period) + period) % period;
-    int x1 = (x0 + 1) % period, y1 = (y0 + 1) % period;
-    float sx = fx * fx * (3.0f - 2.0f * fx);
-    float sy = fy * fy * (3.0f - 2.0f * fy);
-    float a = DetailHash(x0, y0), b = DetailHash(x1, y0);
-    float c = DetailHash(x0, y1), d = DetailHash(x1, y1);
-    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
-}
-
-#define DETAIL_TEX_N 256
-
-static void EnsureDetailNormalTex(void)
-{
-    if(g_detailTex) return;
     if(!g_d3dDevice) return;
-
-    // AUTOGENMIPMAP gives a real hardware mip chain (req: mip-correct LOD).
-    HRESULT hr = g_d3dDevice->CreateTexture(DETAIL_TEX_N, DETAIL_TEX_N, 0,
-        D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
-        &g_detailTex, nullptr);
-    g_detailTexHasMips = SUCCEEDED(hr) && g_detailTex != nullptr;
-    if(!g_detailTex){
-        // Fallback: single-level texture (MIPFILTER off at bind time).
-        hr = g_d3dDevice->CreateTexture(DETAIL_TEX_N, DETAIL_TEX_N, 1,
-            0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &g_detailTex, nullptr);
-        g_detailTexHasMips = false;
-        if(FAILED(hr) || !g_detailTex){
-            g_detailTex = nullptr;
-            if(dbglog_throttle("water_nodetail"))
-                dbglog("[water] detail normal texture create failed hr=0x%08X", hr);
-            return;
-        }
-    }
-
-    // ---- tileable heightfield ----
-    static float s_h[DETAIL_TEX_N * DETAIL_TEX_N];
-    const float hNorm = 1.0f / (0.500f + 0.250f + 0.125f + 0.16f + 0.10f);
-    for(int y = 0; y < DETAIL_TEX_N; y++){
-        for(int x = 0; x < DETAIL_TEX_N; x++){
-            float u = (float)x / (float)DETAIL_TEX_N;
-            float v = (float)y / (float)DETAIL_TEX_N;
-            float h = 0.0f;
-            h += 0.500f * DetailValueNoise(u *  8.0f, v *  8.0f,  8);
-            h += 0.250f * DetailValueNoise(u * 16.0f, v * 16.0f, 16);
-            h += 0.125f * DetailValueNoise(u * 32.0f, v * 32.0f, 32);
-            // Directional ripple trains; integer frequencies over the tile
-            // keep them seamless (phase noise is periodic too).
-            float ph1 = 6.2831853f * DetailValueNoise(u * 4.0f, v * 4.0f, 4);
-            float ph2 = 6.2831853f * DetailValueNoise(u * 6.0f, v * 6.0f, 6);
-            h += 0.16f * (0.5f + 0.5f * sinf(6.2831853f * ( 3.0f * u + 1.0f * v) + ph1));
-            h += 0.10f * (0.5f + 0.5f * sinf(6.2831853f * (-2.0f * u + 3.0f * v) + ph2));
-            s_h[y * DETAIL_TEX_N + x] = h * hNorm;
-        }
-    }
-
-    D3DLOCKED_RECT lr;
-    if(FAILED(g_detailTex->LockRect(0, &lr, nullptr, 0))){
-        g_detailTex->Release();
-        g_detailTex = nullptr;
-        return;
-    }
-    for(int y = 0; y < DETAIL_TEX_N; y++){
-        DWORD *dst = (DWORD*)((BYTE*)lr.pBits + y * lr.Pitch);
-        int ym = (y + DETAIL_TEX_N - 1) & (DETAIL_TEX_N - 1);
-        int yp = (y + 1) & (DETAIL_TEX_N - 1);
-        for(int x = 0; x < DETAIL_TEX_N; x++){
-            int xm = (x + DETAIL_TEX_N - 1) & (DETAIL_TEX_N - 1);
-            int xp = (x + 1) & (DETAIL_TEX_N - 1);
-            float hC = s_h[y * DETAIL_TEX_N + x];
-            float nx = (s_h[y  * DETAIL_TEX_N + xm] - s_h[y  * DETAIL_TEX_N + xp]) * 3.0f;
-            float ny = (s_h[ym * DETAIL_TEX_N + x ] - s_h[yp * DETAIL_TEX_N + x ]) * 3.0f;
-            float nz = 1.0f;
-            float invLen = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
-            nx *= invLen; ny *= invLen; nz *= invLen;
-            int r = (int)((nx * 0.5f + 0.5f) * 255.0f + 0.5f);
-            int g = (int)((ny * 0.5f + 0.5f) * 255.0f + 0.5f);
-            int b = (int)((nz * 0.5f + 0.5f) * 255.0f + 0.5f);
-            int a = (int)(hC * 255.0f + 0.5f);
-            if(r < 0) r = 0; if(r > 255) r = 255;
-            if(g < 0) g = 0; if(g > 255) g = 255;
-            if(b < 0) b = 0; if(b > 255) b = 255;
-            if(a < 0) a = 0; if(a > 255) a = 255;
-            dst[x] = ((DWORD)a << 24) | ((DWORD)r << 16) | ((DWORD)g << 8) | (DWORD)b;
-        }
-    }
-    g_detailTex->UnlockRect(0);
-    if(g_detailTexHasMips)
-        g_detailTex->GenerateMipSubLevels();
-    dbglog("[water] detail normal tex %dx%d mips=%d", DETAIL_TEX_N, DETAIL_TEX_N,
-           g_detailTexHasMips ? 1 : 0);
-}
-
-// Timecycle values are stored as floats but come from 0-255 DAT columns;
-// accept either scale. (Sky colours are shorts 0-255.)
-static inline float tc01(float v)
-{
-    float s = v > 1.5f ? v * (1.0f / 255.0f) : v;
-    if(s < 0.0f) s = 0.0f;
-    if(s > 1.0f) s = 1.0f;
-    return s;
-}
-
-static inline float satf(float v)
-{
-    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    float clip[4] = {0.0f, 0.0f, depthValid ? 1.0f : 0.0f, 0.0f};
+    float fx[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // Keep the pre-seeded fallbacks if either Get fails (no garbage read).
+    if(FAILED(g_d3dDevice->GetPixelShaderConstantF(8, clip, 1)))
+        clip[2] = depthValid ? 1.0f : 0.0f;
+    if(FAILED(g_d3dDevice->GetPixelShaderConstantF(16, fx, 1)))
+        fx[3] = 0.0f;
+    // src= is the depth-source semantics behind c8.z (0/1/2, see
+    // g_waterDepthSrc): "prepass" = PARTIAL coverage (the shader clamps it).
+    static const char *const srcName[3] = { "none", "intz", "prepass" };
+    int src = g_waterDepthSrc;
+    if(src < 0 || src > 2) src = 0;
+    dbglog("[Water] depthValid=%d src=%s clipZ=%.0f reflMix=%.2f",
+           depthValid ? 1 : 0, srcName[src], clip[2], fx[3]);
 }
 
 void waterPipe_setRenderState(void)
@@ -318,10 +462,32 @@ void waterPipe_setRenderState(void)
     // can trust the flag as "water pipe fully bound this draw".
     g_waterParallaxActive = false;
 
+    // F20-F25 (legacyFaithful): skip the whole replacement water pipeline
+    // (state snapshot, scene/depth copies, procedural detail/foam textures,
+    // body classification, our VS/PS shading). The flag stays false so the
+    // caller falls through to the game's original water draw.
+    if(waterLegacyFaithful()) return;
+
+    // Nothing to draw (PERF8 visibility gate): an empty flush emits no
+    // primitives, so every pass below (device sync, scene/depth copies,
+    // texture ensures, classify) would run for nothing. Bail before touching
+    // the device; main.cpp then hands the empty buffer to the vanilla draw.
+    if(TempBufferVerticesStored == 0 || TempBufferIndicesStored == 0) return;
+
     SyncDevice();
+    // Heal a snapshot left pending by an aborted previous draw (fault between
+    // set and the post-draw restore, or a re-entrant call) before capturing a
+    // new one. Runs after SyncDevice so the device pointer is current; no-op
+    // when nothing is pending.
+    if(s_pendingWaterValid){
+        if(g_d3dDevice)
+            waterPipe_restoreRenderState();
+        else
+            s_pendingWaterValid = false;   // device gone: nothing to put back
+    }
     if(!g_d3dDevice) return;
     void *ps = waterPipe_pixelShader();
-    if(!config->waterParallaxEnable || !ps || !Water_VS) return;
+    if(!config || !config->waterParallaxEnable || !ps || !Water_VS) return;
     if(g_d3dDevice->TestCooperativeLevel() != D3D_OK){
         if(dbglog_throttle("water_lost"))
             dbglog("[water] device not OK, falling back to original draw");
@@ -330,14 +496,27 @@ void waterPipe_setRenderState(void)
 
     // Quality tier 0-3: gates cost inside the shader (uniform branch on
     // c11.x) AND the scene/depth copies here — those only run at tier >= 2.
-    int tier = config->waterQuality;
+    // F24 (legacyFaithful): no quality tier selection (head gate already
+    // returns; defence in depth keeps the tier at 0).
+    int tier = waterLegacyFaithful() ? 0 : config->waterQuality;
     if(tier < 0) tier = 0;
     if(tier > 3) tier = 3;
     bool needRT = (tier >= 2);
 
-    D3DVIEWPORT9 vp;
-    g_d3dDevice->GetViewport(&vp);
+    D3DVIEWPORT9 vp = {0};
+    if(FAILED(g_d3dDevice->GetViewport(&vp))) return;
     if(vp.Width < 1 || vp.Height < 1) return;
+
+    // The copies below capture the bound RT. Only do that for the real screen
+    // pass: under a reflection / sub-render viewport the RT is a small
+    // off-screen surface, and copying it would both refract the wrong image
+    // and key the RT pool to those dims. Tier 0/1 copies nothing, so the
+    // shading-only path is left alone.
+    if(needRT && !ScreenSizedTarget(vp)){
+        if(dbglog_throttle("water_offscreen"))
+            dbglog("[water] skip copies: viewport %ux%u / RT0 is not the screen", vp.Width, vp.Height);
+        return;
+    }
 
     // Copy scene for refraction (tier >= 2 only)
     if(needRT){
@@ -349,382 +528,185 @@ void waterPipe_setRenderState(void)
                 dbglog("[water] refraction RT unavailable (%ux%u)", vp.Width, vp.Height);
             return;
         }
-        CopySceneToTexture();
+        CopySceneToTexture(vp);
     }
 
     // Copy scene depth (INTZ -> R32F) for depth-based shore blending /
-    // translucency (tier >= 2 only — this is the expensive helper). Runs per
-    // water draw so a second buffer flush sees the first flush's water
-    // surface and blends into it instead of popping.
+    // translucency (tier >= 2 only — this is the expensive helper). Deduped
+    // per render frame: see the cadence key comment at the statics.
     bool depthValid = false;
+    g_waterDepthSampleTex = NULL;
+    g_waterDepthSrc = 0;
     if(needRT){
         EnsureDepthTexture(vp.Width, vp.Height);
         if(g_depthTexture){
-            depthValid = PostFX_CopyDepthToTexture(g_depthTexture, g_depthWidth, g_depthHeight);
-            // The depth-copy helper juggles RT/DS/raw states — flush RW's render
-            // state cache so every RwRenderStateSet below re-applies from scratch.
-            _rwD3D9RenderStateFlushCache();
+            // The helper owns its RT/DS surfaces on every path (exact incoming
+            // DS re-bound at the end) and unbinds INTZ from s0 before that
+            // rebind, so no DepthHook_Suspend/Restore bracket is needed here:
+            // Suspend unbinds the DS first, which would make the helper's
+            // oldDS check fail and disable depth shading, and Restore would
+            // put back the cached game DS instead of the live INTZ one.
+            //
+            // Per-frame cadence (PERF8): the water draw never writes depth
+            // (ZWRITEENABLE false below), so the INTZ contents behind the same
+            // screen RT / DS / viewport are identical for every water flush in
+            // one render frame -- a repeated copy would be a fullscreen pass
+            // plus an RT switch for byte-identical data. Only a SUCCESSFUL copy
+            // arms the key; any change of frame, target or viewport (and device
+            // loss / RT release, via InvalidateDepthCopy) re-copies. This
+            // replaces the old per-flush copy: its "second flush sees the
+            // first flush's water" rationale cannot hold because water never
+            // writes depth.
+            RwUInt32 frame = RWSRCGLOBAL(renderFrame);
+            IDirect3DSurface9 *rt0 = nullptr, *ds = nullptr;
+            g_d3dDevice->GetRenderTarget(0, &rt0);
+            g_d3dDevice->GetDepthStencilSurface(&ds);
+            bool sameCopy = frame == s_depthCopyFrame &&
+                            vp.Width == s_depthCopyW && vp.Height == s_depthCopyH &&
+                            rt0 == s_depthCopyRT && ds == s_depthCopyDS &&
+                            g_depthTexture == s_depthCopyTex;
+            if(sameCopy){
+                depthValid = true;   // this frame's copy is still live
+            }else{
+                depthValid = PostFX_CopyDepthToTexture(g_depthTexture, g_depthWidth, g_depthHeight);
+                if(depthValid){
+                    s_depthCopyFrame = frame;
+                    s_depthCopyW = vp.Width; s_depthCopyH = vp.Height;
+                    s_depthCopyRT = rt0; s_depthCopyDS = ds;
+                    s_depthCopyTex = g_depthTexture;
+                }else{
+                    InvalidateDepthCopy();
+                }
+                // The depth-copy helper juggles RT/DS/raw states — flush RW's
+                // render state cache so every RwRenderStateSet below re-applies
+                // from scratch.
+                _rwD3D9RenderStateFlushCache();
+            }
+            if(rt0) rt0->Release();
+            if(ds) ds->Release();
+        }
+        if(depthValid){
+            g_waterDepthSampleTex = g_depthTexture;
+            // Source semantics (receipt src=, shader c8.z): the copy helper
+            // silently sources the PARTIAL prepass when INTZ is gone — a
+            // successful copy is not proof of full coverage.
+            g_waterDepthSrc = WaterClassifyDepthSrc();
+        }else if(g_ssaoDepthTex){
+            // Fallback: the depth-prepass R32F alias (quarter-res, PARTIAL
+            // coverage - PBR meshes only) or an INTZ alias published by
+            // postfx. Better than no depth for shore/thickness; UV is
+            // screen-space so size mismatch is acceptable (soft). Only a
+            // literal INTZ alias is full coverage; anything else is partial
+            // and the shader clamps it (WaterColumnSetup trust ramp).
+            g_waterDepthSampleTex = g_ssaoDepthTex;
+            g_waterDepthSrc = (g_ssaoDepthTex == g_intzTex)
+                ? WaterClassifyDepthSrc() : 2;
+            depthValid = true;
+            if(dbglog_throttle("water_depth_fallback"))
+                dbglog("[Water] depth fallback -> g_ssaoDepthTex %p src=%s (no INTZ copy)",
+                       g_ssaoDepthTex, g_waterDepthSrc == 1 ? "intz" : "prepass");
         }
     }
 
     // Detail normal texture (procedurally generated once, mip-mapped)
     EnsureDetailNormalTex();
+    // Caustic/foam tile (procedurally generated once, mip-mapped). Only the
+    // M5 caustics consumer exists in this tree, so the CPU bake is gated on
+    // its key: OFF = no texture, no cost (the PS caustics block is gated to 0
+    // by c17.y as well).
+    if(needRT && waterM5CausticsGate())
+        EnsureFoamTex();
+
+    // Sampler stages this draw can actually read (bit n = stage n): s0/s2 only
+    // exist at the RT tier, s2 only with a live depth copy, s4 only when the
+    // foam/caustic tile exists (tier >= 2 + caustics key). s1 (detail normals)
+    // is always live. Binds and the matching restore are keyed off this mask.
+    unsigned char stages = (unsigned char)((1u << 1) |
+        (needRT ? (1u << 0) : 0) |
+        ((needRT && depthValid) ? (1u << 2) : 0) |
+        ((needRT && g_foamTex && waterM5CausticsGate()) ? (1u << 4) : 0));
+
+    // ---- Water body classification (waterBodyClassify) ----
+    // Every early-out above has passed, so this draw WILL run with our
+    // shaders. Writing bodyType/blend into the Im3D vertex NORMAL channel any
+    // earlier could reach the vanilla fall-through draw in main.cpp, which
+    // must see pristine normals. OFF: the classify is skipped, VS c10.x = 0
+    // zeroes TEXCOORD5 and c14/c15 upload all-zero -> WaterBodyContract's
+    // all-zero mag gate pins every body scale to 1.0 (vanilla identity).
+    //
+    // Tier 0 is NOT a second skip case (PA5 #14 tier-0 premise REJECTED after
+    // verification): the body contract changes the PS output at EVERY tier
+    // in all three style entry points. B.norm scales the normal strength
+    // ("strength = waterParams.x * B.norm * ..." in WaterXbox/WaterIV/WaterV),
+    // B.opac is handed to WaterSplitLobes, and B.interior runs through
+    // WaterApplyInterior (gated only by the volume key, not by tier). Only
+    // foam / SSS / sun pierce are tier-gated. Skipping the pass at tier 0
+    // would silently drop the body look, so only the INI key disables it
+    // (correctness beats the per-vertex saving).
+    // F25 (legacyFaithful): never classify/mutate the game's vertex NORMAL
+    // lane (defence in depth; the head gate already returned).
+    bool bodyOn = (config->waterBodyClassify && !waterLegacyFaithful()) ? WbClassifyFlush() : false;
 
     // Delta time
-    LARGE_INTEGER now;
+    LARGE_INTEGER now = {0};
     QueryPerformanceCounter(&now);
     static LARGE_INTEGER lastTime = {0};
     static double perfFreqInv = 0.0;
     if(perfFreqInv == 0.0){
-        LARGE_INTEGER freq; QueryPerformanceFrequency(&freq);
-        perfFreqInv = 1.0 / (double)freq.QuadPart;
+        LARGE_INTEGER freq = {0}; QueryPerformanceFrequency(&freq);
+        // Guard the division: a zero/unsupported counter would give inf and
+        // re-enter this init every frame. 1e-7 (~10 MHz) keeps it finite.
+        perfFreqInv = freq.QuadPart > 0 ? 1.0 / (double)freq.QuadPart : 1e-7;
     }
     if(lastTime.QuadPart == 0) lastTime = now;
     g_waterTime += (float)((double)(now.QuadPart - lastTime.QuadPart) * perfFreqInv);
     lastTime = now;
 
-    // Set shaders
-    RwD3D9SetVertexShader(Water_VS);
-    RwD3D9SetPixelShader(ps);
-
-    // VS constants
-    float wvp[16];
-    // Water TempBuffer verts are world-space (identity world uploaded at VS c4
-    // below), but _rwD3D9VSGetComposedTransformMatrix composes with
-    // D3D9ActiveTransform — the world matrix left set by the last building/
-    // vehicle atomic draw (rpworld.h: "Call SetActiveWorldMatrix before...
-    //"). That stale world displaces the water quads by a random object's
-    // transform (quads land over land/props) and disagrees with the identity
-    // world used for worldPos/viewDir. Null it for the compose only, then
-    // restore — D3D9Transform itself is untouched on the NULL path.
-    extern RwMatrix *&D3D9ActiveTransform;
-    RwMatrix *savedWorldM = D3D9ActiveTransform;
-    D3D9ActiveTransform = NULL;
-    _rwD3D9VSGetComposedTransformMatrix(wvp);
-    D3D9ActiveTransform = savedWorldM;
-    RwD3D9SetVertexShaderConstant(0, wvp, 4);
-
-    float world[16] = {0};
-    world[0] = world[5] = world[10] = world[15] = 1.0f;
-    RwD3D9SetVertexShaderConstant(4, world, 4);
-
-    RwV3d camPos = {0, 0, 0};
-    // Hardened: alignment/wild check first, then SEH around the FIRST deref
-    // chain (camera -> frame -> LTM -> pos) so a corrupted-but-aligned camera
-    // object fails open to {0,0,0} instead of AVing. POD locals only (C2712).
-    // 0xC170C4 is unreliable (docs: "normally holds NULL"; corrupted runs leave
-    // float bits there) — second source: Scene.camera, the camera RW is
-    // actually rendering the scene with (gta.h GlobalScene).
-    RwCamera *wcam = ccamera;
-    if(!waterCamUsable(wcam))
-        wcam = Scene.camera;
-    if(waterCamUsable(wcam)){
-        InterlockedIncrement(&g_guardDepth);
-        __try {
-            RwFrame *camFrame = RwCameraGetFrame(wcam);
-            if(camFrame){
-                RwMatrix *camLTM = RwFrameGetLTM(camFrame);
-                if(camLTM)
-                    camPos = camLTM->pos;
-            }
-        } __except(EXCEPTION_EXECUTE_HANDLER){
-            if(dbglog_throttle("water_camav"))
-                dbglog("[water] camera frame/LTM fault code=0x%08X p=%p -> pos=0",
-                       GetExceptionCode(), wcam);
-            camPos.x = camPos.y = camPos.z = 0.0f;
-        }
-        InterlockedDecrement(&g_guardDepth);
+    // ---- state-owning section: snapshot on the stack, fence with SEH ----
+    // Capture BEFORE the first mutation. POD locals only (C2712); `committed`
+    // is volatile because it is written in __try and read in __finally (MSVC
+    // SEH register-caching rule). On success the snapshot is published for the
+    // post-draw waterPipe_restoreRenderState; on any fault (or a future early
+    // bail) the __finally puts the stack copy back here, immediately.
+    WaterDrawState saved;
+    CaptureWaterDrawState(&saved);
+    saved.stages = stages;   // publish what the draw will bind before mutating
+    volatile bool committed = false;
+    __try {
+        WaterSetDrawState(vp, ps, needRT, depthValid, tier, bodyOn, stages);
+        s_pendingWater = saved;
+        g_waterParallaxActive = true;   // main.cpp only draws when this is set
+        s_pendingWaterValid = true;     // pairing token: published last
+        committed = true;
+    } __finally {
+        // Runs on EVERY exit, fault included: a failed setup restores the
+        // frame's state instead of leaking half-configured state forever.
+        if(!committed)
+            RestoreWaterDrawState(&saved);
     }
-    float camTime[4] = {camPos.x, camPos.y, camPos.z, g_waterTime};
-    RwD3D9SetVertexShaderConstant(8, camTime, 1);
-
-    // Sun direction from pDirect (directional light), matching vehiclePipe pattern
-    extern RpLight *&pDirect;
-    RwV3d sunDirVec = {0, 0, 0};
-    if(pDirect){
-        RwFrame *sunFrame = RpLightGetFrame(pDirect);
-        if(sunFrame){
-            RwMatrix *sunLTM = RwFrameGetLTM(sunFrame);
-            if(sunLTM)
-                sunDirVec = *RwMatrixGetAt(sunLTM);
-        }
+    // Shoreline/water receipt: only after a committed bind, throttled 2s
+    // (first draw emits), reading the device's actual bound state.
+    if(committed && dbglog_throttle("water_receipt"))
+        WaterLogDepthReceipt(depthValid);
+    if(committed && dbglog_throttle("water_draw")){
+        int style = WaterShaderStyle(ps);
+        DWORD fogDev = 0;
+        if(g_d3dDevice) g_d3dDevice->GetRenderState(D3DRS_FOGENABLE, &fogDev);
+        dbglog("[WaterDraw] vp=%ux%u v=%u i=%u tier=%d depth=%d dsrc=%d body=%d style=%d stages=0x%02X rt=%d fog=%lu",
+               (unsigned)vp.Width, (unsigned)vp.Height,
+               (unsigned)TempBufferVerticesStored, (unsigned)TempBufferIndicesStored,
+               tier, depthValid ? 1 : 0, g_waterDepthSrc, bodyOn ? 1 : 0, style,
+               (unsigned)stages, needRT ? 1 : 0, (unsigned long)fogDev);
     }
-    float sunDirNeg[4] = {-sunDirVec.x, -sunDirVec.y, -sunDirVec.z, 1.0f};
-    RwD3D9SetVertexShaderConstant(9, sunDirNeg, 1);
-
-    // ---- Timecycle water colour / alpha + sky reflection tint ----
-    // SA's CTimeCycle::m_CurrentColours carries the interpolated timecyc
-    // values (timecyc per-hour/weather waterR/G/B/A + sky columns). The INI
-    // waterDeep*/waterShallow* keys become optional overrides (req 4).
-    float shR, shG, shB, dpR, dpG, dpB, waterAlpha;
-    float skyTopP[4] = {0, 0, 0, 0};
-    float skyBotP[4] = {0, 0, 0, 0};
-    float lightP[4] = {0, 0, 0, 0};    // c12 = timecycle ambient rgb + sky luma
-    float directP[4] = {0, 0, 0, 0};   // c13 = timecycle directional rgb + day
-    {
-        CColourSet &tc = CTimeCycle__m_CurrentColours;
-        // Reflection tint — always timecycle: sky bottom = horizon colour
-        // (grazing), sky top = zenith colour.
-        skyTopP[0] = satf((float)tc.skyTopR / 255.0f);
-        skyTopP[1] = satf((float)tc.skyTopG / 255.0f);
-        skyTopP[2] = satf((float)tc.skyTopB / 255.0f);
-        skyBotP[0] = satf((float)tc.skyBotR / 255.0f);
-        skyBotP[1] = satf((float)tc.skyBotG / 255.0f);
-        skyBotP[2] = satf((float)tc.skyBotB / 255.0f);
-
-        // ---- Timecycle light (defect: night water glowed white) ----
-        // Ambient/directional are ALREADY 0-1 in CColourSet (the game divides
-        // the timecyc.dat columns by 255, weather.cpp blends the same way) —
-        // do NOT divide again. Neither can separate day from night here: the
-        // custom timecycle pins ambient near 0 and ships Dir=255 in EVERY
-        // slot, so the day/night gate rides the sky luminance instead — the
-        // same "sky the player sees" signal pipelinecommon's night ceiling
-        // uses (gta.h CColourSet has no fog colour column; skyBot IS the
-        // horizon/fog colour distant water fades into).
-        lightP[0] = satf(tc.ambientR);
-        lightP[1] = satf(tc.ambientG);
-        lightP[2] = satf(tc.ambientB);
-        float topL = 0.2126f*skyTopP[0] + 0.7152f*skyTopP[1] + 0.0722f*skyTopP[2];
-        float botL = 0.2126f*skyBotP[0] + 0.7152f*skyBotP[1] + 0.0722f*skyBotP[2];
-        float skyL = 0.5f * (topL + botL);
-        lightP[3] = skyL;
-
-        directP[0] = satf(tc.directionalR);
-        directP[1] = satf(tc.directionalG);
-        directP[2] = satf(tc.directionalB);
-        // 0 = full night (sky luma < 0.12), 1 = day (>= 0.22). Dusk/dawn ramp
-        // in between and the timecycle lerp smooths it hour to hour.
-        // skyL < 0.003 = timecycle not populated yet (startup frame) — same
-        // no-data test pipelinecommon's night ceiling uses; treat as daylight
-        // so the first frames render the authored colour instead of black.
-        float dayF = (skyL - 0.12f) * (1.0f / 0.10f);
-        if(skyL < 0.003f) dayF = 1.0f;
-        if(dayF < 0.0f) dayF = 0.0f;
-        if(dayF > 1.0f) dayF = 1.0f;
-        directP[3] = dayF;
-
-        if(config->waterUseTimecycle){
-            dpR = tc01(tc.waterR);
-            dpG = tc01(tc.waterG);
-            dpB = tc01(tc.waterB);
-            // SA's OWN water colour quirk from CWaterLevel (col = col*0.65 +
-            // 0.27, water-refs.md "HD-water color quirk" 0x6E716B): lifts AND
-            // desaturates the authored colour — this is what vanilla renders.
-            // It replaces the old dp*2.4+0.08 boost, which over-saturated the
-            // day colour into turquoise AND blew the 85/85/65 night colour out
-            // to near-white ("toxic sludge"). Derived from the timecyc colour,
-            // so it tracks time of day for free.
-            float bR = satf(dpR * 0.65f + 0.27f);
-            float bG = satf(dpG * 0.65f + 0.27f);
-            float bB = satf(dpB * 0.65f + 0.27f);
-            // Shallow = same body over a bright bottom: a small desaturating
-            // lift off the base (NOT a second hardcoded brightness ramp), so
-            // the shallow->deep step stays small enough to read as a ramp.
-            shR = satf(bR + (1.0f - bR) * 0.18f);
-            shG = satf(bG + (1.0f - bG) * 0.18f);
-            shB = satf(bB + (1.0f - bB) * 0.18f);
-            dpR = bR;
-            dpG = bG;
-            dpB = bB;
-            waterAlpha = tc01(tc.waterA);
-            if(waterAlpha < 0.05f) waterAlpha = 0.05f;
-        }else{
-            shR = config->waterShallowR;
-            shG = config->waterShallowG;
-            shB = config->waterShallowB;
-            dpR = config->waterDeepR;
-            dpG = config->waterDeepG;
-            dpB = config->waterDeepB;
-            waterAlpha = 1.0f;
-        }
-    }
-
-    // ---- Style constant presets (waterStyle switches the entry + preset) ----
-    // Xbox: the INI knobs verbatim (the rewritten core is user-tunable).
-    // IV:   tighter Blinn glints, stronger capped reflection, distance normal
-    //       fade 1 - d^2*4e-4 (water-refs.md IV section).
-    // V:    watertune SpecularFalloff 1118 at low intensity, damped/flattened
-    //       reflection baked in-shader (5/6 + lerp(NdotV,1,0.3)), stronger
-    //       reflection preset (water-refs.md V section).
-    float specPow = config->waterSpecularPower;
-    float specInt = config->waterSpecularIntensity;
-    float reflStr = config->waterReflectionStrength;
-    float distFadeK = 0.0f;     // c11.y — IV distance normal fade coefficient
-    float pierceScale = 0.35f;  // c11.z — tier-3 sun pierce intensity
-    if(config->waterStyle == 1){          // GTA IV preset
-        specPow = 250.0f;
-        specInt = config->waterSpecularIntensity * 0.6f;
-        reflStr = satf(config->waterReflectionStrength * 1.6f);
-        distFadeK = 4e-4f;
-    }else if(config->waterStyle == 2){    // GTA V preset (watertune)
-        specPow = 1118.0f;
-        specInt = config->waterSpecularIntensity * 0.3f;
-        reflStr = satf(config->waterReflectionStrength * 1.55f);
-        pierceScale = 0.5f;
-    }
-
-    // PS constants — INI-driven knobs + timecycle colours
-    float timeP[4] = {g_waterTime, 1.0f, config->waterFoamThreshold, config->waterFoamSoftness};
-    RwD3D9SetPixelShaderConstant(0, timeP, 1);
-
-    // c1 = (normalStrength, tileScale, fresnelPower, reflectionStrength)
-    float waterP[4] = {config->waterNormalStrength, config->waterTileScale,
-                       config->waterFresnelPower, reflStr};
-    RwD3D9SetPixelShaderConstant(1, waterP, 1);
-
-    // c2 = (specularPower, specularIntensity, translucency, shoreFadeRange)
-    float specP[4] = {specPow, specInt,
-                      config->waterTranslucency, config->waterShoreFade};
-    RwD3D9SetPixelShaderConstant(2, specP, 1);
-
-    // c3 = shallow rgb + deepRange (metres of shallow->deep ramp)
-    float shallow[4] = {shR, shG, shB, 20.0f};
-    RwD3D9SetPixelShaderConstant(3, shallow, 1);
-
-    // c4 = deep rgb + base water alpha (timecycle waterA)
-    float deep[4] = {dpR, dpG, dpB, waterAlpha};
-    RwD3D9SetPixelShaderConstant(4, deep, 1);
-
-    float invW = 1.0f / (float)(vp.Width  > 0 ? vp.Width  : 1);
-    float invH = 1.0f / (float)(vp.Height > 0 ? vp.Height : 1);
-    float screenP[4] = {(float)vp.Width, (float)vp.Height, invW, invH};
-    RwD3D9SetPixelShaderConstant(5, screenP, 1);
-    RwD3D9SetPixelShaderConstant(6, sunDirNeg, 1);
-    float camPosPS[4] = {camPos.x, camPos.y, camPos.z, 0.0f};
-    RwD3D9SetPixelShaderConstant(7, camPosPS, 1);
-
-    float nearClip = 0.5f, farClip = 1000.0f;
-    // Hardened: same usability check + SEH for the clip-plane deref chain
-    // (fresh load of 0xC170C4, matching the original double-read semantics).
-    RwCamera *wcamClip = ccamera;
-    if(!waterCamUsable(wcamClip))
-        wcamClip = Scene.camera;
-    if(waterCamUsable(wcamClip)){
-        InterlockedIncrement(&g_guardDepth);
-        __try {
-            nearClip = RwCameraGetNearClipPlane(wcamClip);
-            farClip = RwCameraGetFarClipPlane(wcamClip);
-        } __except(EXCEPTION_EXECUTE_HANDLER){
-            if(dbglog_throttle("water_camav"))
-                dbglog("[water] camera clip fault code=0x%08X p=%p -> defaults",
-                       GetExceptionCode(), wcamClip);
-            nearClip = 0.5f;
-            farClip = 1000.0f;
-        }
-        InterlockedDecrement(&g_guardDepth);
-    }
-    // c8 = (nearClip, farClip, depthValid, refractScale)
-    float clipP[4] = {nearClip, farClip, depthValid ? 1.0f : 0.0f, config->waterParallaxScale};
-    RwD3D9SetPixelShaderConstant(8, clipP, 1);
-
-    RwD3D9SetPixelShaderConstant(9, skyTopP, 1);
-    RwD3D9SetPixelShaderConstant(10, skyBotP, 1);
-
-    // c11 = (qualityTier, distFadeK, sunPierceScale, fresnelSplitFlag)
-    // The flag drives the composite form in Water_Parallax.hlsl: 1 = the
-    // fresnel split (reflection AND refraction live per view direction),
-    // 0 = the legacy lerp(scene, surf, bodyOpacity) rollback. Default 1 —
-    // it MUST be uploaded, c11.w == 0 selects the legacy path.
-    float qualP[4] = {(float)tier, distFadeK, pierceScale,
-                      (float)(g_waterFresnelSplit ? 1 : 0)};
-    RwD3D9SetPixelShaderConstant(11, qualP, 1);
-
-    // c12/c13 = timecycle light (ambient rgb + sky luma, directional rgb + day
-    // factor) — the water body/highlights follow it exactly like the other
-    // lighting models instead of an unlit hardcoded brightness (night glow fix).
-    RwD3D9SetPixelShaderConstant(12, lightP, 1);
-    RwD3D9SetPixelShaderConstant(13, directP, 1);
-
-    // ---- Textures + sampler states ----
-    // s0 = scene colour copy (refraction), s1 = mip-mapped detail normals,
-    // s2 = raw scene depth copy. Raw SetTexture bypasses RW's state cache —
-    // clear the cached stage-0 raster first (RenderLumaPass idiom). Tier 0/1
-    // never fetch s0/s2 (no copies exist), so leave them unbound.
-    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)NULL);
-    g_d3dDevice->SetTexture(0, needRT ? g_sceneTexture : nullptr);
-    g_d3dDevice->SetTexture(1, g_detailTex);
-    g_d3dDevice->SetTexture(2, (needRT && depthValid) ? g_depthTexture : nullptr);
-
-    g_d3dDevice->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-    g_d3dDevice->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    g_d3dDevice->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-    g_d3dDevice->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    g_d3dDevice->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-
-    g_d3dDevice->SetSamplerState(1, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-    g_d3dDevice->SetSamplerState(1, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    // Mip-correct LOD: trilinear on the detail texture (req 3).
-    g_d3dDevice->SetSamplerState(1, D3DSAMP_MIPFILTER,
-        g_detailTexHasMips ? D3DTEXF_LINEAR : D3DTEXF_NONE);
-    g_d3dDevice->SetSamplerState(1, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
-    g_d3dDevice->SetSamplerState(1, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
-
-    g_d3dDevice->SetSamplerState(2, D3DSAMP_MINFILTER, D3DTEXF_POINT);
-    g_d3dDevice->SetSamplerState(2, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
-    g_d3dDevice->SetSamplerState(2, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-    g_d3dDevice->SetSamplerState(2, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    g_d3dDevice->SetSamplerState(2, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-
-    // Tier >= 2: opaque replace — translucency is composited in-shader (lerp
-    // with the refracted scene), so no alpha blending is wanted at the draw.
-    // Tier 0/1: no scene copy exists — the shader returns an opacity alpha
-    // and the classic SRCALPHA/INVSRCALPHA blend (SA/re3 water convention)
-    // composites it live against the framebuffer for free.
-    if(tier >= 2){
-        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)false);
-    }else{
-        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
-        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)true);
-    }
-    // Double-sided single pass: the sheet must render from BELOW as well
-    // (underwater view of the surface). A backface-culled draw split the
-    // plane into front/back halves and showed as seams along the surface
-    // edges from under the water. The value is saved pre-Get (a failed Get
-    // leaves the out-param untouched) and restored in
-    // waterPipe_restoreRenderState.
-    s_savedCull = rwCULLMODECULLBACK;
-    RwRenderStateGet(rwRENDERSTATECULLMODE, (void*)&s_savedCull);
-    if(s_savedCull != rwCULLMODECULLNONE && s_savedCull != rwCULLMODECULLBACK)
-        s_savedCull = rwCULLMODECULLBACK;
-    RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
-
-    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)false);
-
-    g_waterParallaxActive = true;
 }
 
 void waterPipe_restoreRenderState(void)
 {
-    if(!g_waterParallaxActive) return;
-    RwD3D9SetPixelShader(nullptr);
-    RwD3D9SetVertexShader(nullptr);
-    g_d3dDevice->SetTexture(0, nullptr);
-    g_d3dDevice->SetTexture(1, nullptr);
-    g_d3dDevice->SetTexture(2, nullptr);
-    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)NULL);
-    // Sampler states back to the RW-ish linear/wrap default for ALL stages the
-    // water pipe touched (0-2). Stage 0 was set to CLAMP + MIPFILTER NONE for
-    // the scene copy; leaving it leaked into the next stage-0 consumer bound
-    // through the RW cache (tiling building/floor textures then edge-smear
-    // instead of wrapping — a three-layer doctrine violation: restore every
-    // state you modify). RW re-applies a texture's own filter/addressing bits
-    // on the next bind, so this default is safe for every consumer.
-    for(int s = 0; s <= 2; s++){
-        g_d3dDevice->SetSamplerState(s, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-        g_d3dDevice->SetSamplerState(s, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-        g_d3dDevice->SetSamplerState(s, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
-        g_d3dDevice->SetSamplerState(s, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
-        g_d3dDevice->SetSamplerState(s, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
-    }
-    // Blend states back to the SA/re3 convention (SRCALPHA/INVSRCALPHA) —
-    // tier 0/1 left them explicitly set, and everything after the water draw
-    // expects the game defaults.
-    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)false);
-    // Back to the frame's own cull mode (double-sided was water-only).
-    RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)s_savedCull);
-    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)true);
+    // Restore exactly what was saved: the validity token is the pairing, NOT
+    // g_waterParallaxActive (a config/debug-menu change mid-draw could flip
+    // that flag and strand the snapshot forever).
+    if(!s_pendingWaterValid) return;
+    RestoreWaterDrawState(&s_pendingWater);
+    s_pendingWaterValid = false;
     g_waterParallaxActive = false;
 }

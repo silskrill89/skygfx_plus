@@ -1,0 +1,18 @@
+# bone_desert_offroad_circuit.race - Off-road pack: Bone County desert off-road circuit (2 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=bone_desert_offroad_circuit
+title=Bone County Desert Off-Road Circuit
+mode=circuit
+territory=desert
+class_mask=D|C|B
+laps=2
+route=routes/bone_desert_offroad_circuit.route
+entry=-182.5,1150.0,28.0,3.0
+entry=-177.5,1150.0,28.0,3.0
+entry=-182.5,1145.0,28.0,3.0
+entry=-177.5,1145.0,28.0,3.0
+reward_cash=6000
+reward_car=
+series=offroad_club
+unlock=tier:1

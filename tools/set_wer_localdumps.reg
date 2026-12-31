@@ -1,0 +1,48 @@
+Windows Registry Editor Version 5.00
+
+; ---------------------------------------------------------------------------
+; WER LocalDumps for gta_sa.exe - per-user (HKCU), no admin rights needed.
+; ---------------------------------------------------------------------------
+; What: tells Windows Error Reporting (WER) to write a dump of gta_sa.exe
+;       into a folder we actually look at, whenever WER handles the death.
+;
+; Why:  The machine-wide key
+;         HKLM\...\Windows Error Reporting\LocalDumps\gta_sa.exe
+;       currently points at an unrelated MTA install
+;         (C:\games\MTA San Andreas 1.6)
+;       so WER's dumps for our crashes land somewhere we never check.
+;       The per-user key below applies to this user's gta_sa.exe processes
+;       and takes precedence over the machine-wide one, and it needs no
+;       elevation (the HKLM write in src/core/crashhandler.cpp silently
+;       fails without admin).
+;
+; Values:
+;   DumpFolder  REG_EXPAND_SZ
+;       Folder WER writes "<image>.<pid>.dmp" into.
+;       E:\games\gtasa_skygfx_plus\dumps - create it first; WER does not
+;       create missing folders for you.
+;   DumpType    REG_DWORD = 2
+;       0 = custom, 1 = mini, 2 = full memory dump.
+;       Full keeps heap/globals/GPU-side state, not just stacks - needed to
+;       chase null-global and device-reset crashes. Full dumps are large
+;       (hundreds of MB up to the 32-bit address-space size).
+;   DumpCount   REG_DWORD = 20 (0x14)
+;       Keep the newest 20 dumps for gta_sa.exe; older ones are deleted.
+;
+; Apply:
+;   Double-click this file and confirm the merge prompt, or:
+;     reg import tools\set_wer_localdumps.reg
+;
+; Revert (delete the key - WER falls back to the machine-wide settings):
+;   reg delete "HKCU\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\gta_sa.exe" /f
+;   (or delete the whole per-user LocalDumps key if nothing else needs it:
+;    reg delete "HKCU\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps" /f)
+;
+; Note: this only affects WER. Hangs, and kills by another module via
+; TerminateProcess, produce no WER dump at all.
+; ---------------------------------------------------------------------------
+
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\gta_sa.exe]
+"DumpFolder"=hex(2):45,00,3a,00,5c,00,67,00,61,00,6d,00,65,00,73,00,5c,00,67,00,74,00,61,00,73,00,61,00,5f,00,73,00,6b,00,79,00,67,00,66,00,78,00,5f,00,70,00,6c,00,75,00,73,00,5c,00,64,00,75,00,6d,00,70,00,73,00,00,00
+"DumpType"=dword:00000002
+"DumpCount"=dword:00000014

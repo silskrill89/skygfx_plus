@@ -1,0 +1,18 @@
+# ls_stadium_infield_sprint.race - Stadium pack: LS stadium infield cone sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=ls_stadium_infield_sprint
+title=LS Stadium Infield Sprint
+mode=sprint
+territory=stadium
+class_mask=D|C
+laps=0
+route=routes/ls_stadium_infield_sprint.route
+entry=2857.5,-1870.0,10.8,3.0
+entry=2862.5,-1870.0,10.8,3.0
+entry=2857.5,-1875.0,10.8,3.0
+entry=2862.5,-1875.0,10.8,3.0
+reward_cash=3500
+reward_car=
+series=stadium_club
+unlock=ls_done

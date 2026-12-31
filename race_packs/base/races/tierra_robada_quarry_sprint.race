@@ -1,0 +1,17 @@
+# tierra_robada_quarry_sprint.race - Off-road pack: Tierra Robada quarry dirt sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=tierra_robada_quarry_sprint
+title=Tierra Robada Quarry Sprint
+mode=sprint
+territory=desert
+class_mask=D|C|B
+laps=0
+route=routes/tierra_robada_quarry_sprint.route
+entry=-462.5,1700.0,40.0,3.0
+entry=-457.5,1700.0,40.0,3.0
+entry=-462.5,1695.0,40.0,3.0
+reward_cash=5000
+reward_car=
+series=offroad_club
+unlock=tier:1

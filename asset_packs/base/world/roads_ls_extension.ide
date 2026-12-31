@@ -1,0 +1,34 @@
+# roads_ls_extension.ide - W07 original-authored LS district extension IDE rows (text, SA IDE-compatible)
+# Format: objs section, 5 fields: id, modelname, txdname, drawdistance, flags
+# Scope: downtown extension, underground connectors, airport + port access, race markers.
+# IDs: 19900-19923 (reserved project range 19900-19999; see manifest.ini / README.md).
+# STATUS: DATA ONLY - original-authored definitions. No DFF/TXD/COL payloads exist in this repo.
+# Coordinates/placement live in roads_ls_extension.ipl (ILLUSTRATIVE, UNVERIFIED; not road-accurate).
+# No Rockstar/MCLA/beta assets. Rollback: worldAssetPackEnable=0.
+
+objs
+19900, ls_ext_road_a, ls_ext_road, 250, 0
+19901, ls_ext_road_b, ls_ext_road, 250, 0
+19902, ls_ext_road_c, ls_ext_road, 250, 0
+19903, ls_ext_road_curve_a, ls_ext_road, 250, 0
+19904, ls_ext_road_curve_b, ls_ext_road, 250, 0
+19905, ls_ext_road_jct_a, ls_ext_road, 250, 0
+19906, ls_ext_road_jct_b, ls_ext_road, 250, 0
+19907, ls_ext_road_ramp_a, ls_ext_road, 250, 0
+19908, ls_ext_road_ramp_b, ls_ext_road, 250, 0
+19909, ls_ext_road_barrier_a, ls_ext_road, 200, 0
+19910, ls_ext_road_barrier_b, ls_ext_road, 200, 0
+19911, ls_ext_ug_tunnel_a, ls_ext_ug, 180, 0
+19912, ls_ext_ug_tunnel_b, ls_ext_ug, 180, 0
+19913, ls_ext_ug_tunnel_c, ls_ext_ug, 180, 0
+19914, ls_ext_ug_ramp_a, ls_ext_ug, 180, 0
+19915, ls_ext_ug_portal_a, ls_ext_ug, 200, 0
+19916, ls_ext_air_access_a, ls_ext_air, 250, 0
+19917, ls_ext_air_access_b, ls_ext_air, 250, 0
+19918, ls_ext_air_service_a, ls_ext_air, 220, 0
+19919, ls_ext_port_access_a, ls_ext_port, 250, 0
+19920, ls_ext_port_access_b, ls_ext_port, 250, 0
+19921, ls_ext_port_yard_a, ls_ext_port, 220, 0
+19922, ls_ext_marker_gate_a, ls_ext_marker, 300, 0
+19923, ls_ext_marker_start_a, ls_ext_marker, 300, 0
+end

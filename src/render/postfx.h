@@ -27,3 +27,23 @@ bool PostFX_CopyDepthToTexture(struct IDirect3DTexture9 *dstTex, int dstW, int d
 
 // Trusted screen-size cache (defined in postfx.cpp). Returns false until first capture.
 bool GetScreenSize(int *w, int *h);
+
+// New post-effect passes (postfx.cpp FX section) — sun shafts, DOF, bloom,
+// chromatic aberration and film grain. Each self-gates on its Config key and
+// on its embedded shader handle (NULL = pass skipped, graceful no-op).
+void DrawSunShafts(void);
+void DrawDOF(void);
+void DrawBloom(void);
+void DrawChromaticAberration(void);
+void DrawFilmGrain(void);
+
+// Release the FX scratch render targets (DOF half-res pair + bloom mip
+// pyramid, D3DPOOL_DEFAULT). Called from ReleaseDefaultPoolResources.
+void ReleaseFxScratchResources(void);
+
+// Drop cached FX pixel-shader handles after a device reset (reloaded lazily).
+void FxResetShaderLatches(void);
+
+// LUT tonemap shader handle for ColourFilter_Modern's tonemapOperator branch
+// (NULL when the shader pack is not embedded).
+void *FxTonemapLutShader(void);

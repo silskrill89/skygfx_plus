@@ -1,3 +1,9 @@
+// Legacy Env vehicle vertex shader (vs_3_0).
+// Constants are uploaded by CCustomCarEnvMapPipeline__CustomPipeRenderCB_Env
+// (src/render/vehiclePipe.cpp):
+//   c0 combined, c4 ambient, c5.. directCol, c12.. directDir, c19 matCol,
+//   c20 surfProps, c21 fxParams, c30 world, c34 eye
+
 float4x4	combined	: register(c0);
 float3		ambient		: register(c4);
 float3		directCol[7]	: register(c5);
@@ -6,17 +12,16 @@ float4		matCol		: register(c19);
 float4		surfProps	: register(c20);
 float4		fxParams	: register(c21);
 
+// Only the first three columns of `world` are read (the w row is discarded
+// with WorldPos.xyz), so c33 is uploaded but unused.
 float4x4	world		: register(c30);
 float3		eye		: register(c34);
 
 #define fresnel		(fxParams.x)
-//#define power		(fxParams.y)
-//#define lightmult	(fxParams.z)
 #define shininess	(fxParams.w)
 
 #define surfAmb		(surfProps.x)
 #define surfDiff	(surfProps.y)
-//#define surfSpec	(surfProps.z)
 #define surfPrelight	(surfProps.w)
 
 struct VS_INPUT {
@@ -26,13 +31,12 @@ struct VS_INPUT {
 	float2 Texcoord0: TEXCOORD0;
 };
 
+// Outputs are exactly what envCarPS reads: TEXCOORD0-2, COLOR0, COLOR1.
 struct VS_OUTPUT {
 	float4 Position		: POSITION;
 	float2 Texcoord0	: TEXCOORD0;
 	float3 WorldNormal	: TEXCOORD1;
 	float3 WorldPos		: TEXCOORD2;
-	float3 ViewDir		: TEXCOORD3;
-	float3 SunDir		: TEXCOORD4;
 	float4 Color		: COLOR0;
 	float4 EnvColor		: COLOR1;
 };
@@ -52,16 +56,18 @@ main(VS_INPUT IN)
 	}
 	OUT.Color = saturate(OUT.Color) * matCol;
 
-	float4 WorldPos = mul(IN.Position, world);
-	float3 WorldNormal = normalize(mul(IN.Normal, (float3x3)world));
-	float3 ViewVector = normalize(WorldPos.xyz - eye);
-	OUT.WorldPos = WorldPos;
-	OUT.WorldNormal = WorldNormal;
-	OUT.ViewDir = ViewVector;
-	OUT.SunDir = -directDir[0];
+	float4 worldPos = mul(IN.Position, world);
+	// Zero-length guards: SM3.0 propagates NaN as black.
+	float3 worldNormal = mul(IN.Normal, (float3x3)world);
+	worldNormal /= max(length(worldNormal), 1e-7);
+	float3 viewDelta = worldPos.xyz - eye;
+	float3 ViewVector = viewDelta / max(length(viewDelta), 1e-7);
+	OUT.WorldPos = worldPos.xyz;
+	OUT.WorldNormal = worldNormal;
 
-	// reflection intensity
-	float b = 1.0 - saturate(dot(-ViewVector, WorldNormal));
+	// Reflection intensity (grazing rim): b = 1 - NdotV, b^5 keeps the
+	// multiply chain (pow() is not bit-identical across drivers).
+	float b = 1.0 - saturate(dot(-ViewVector, worldNormal));
 	OUT.EnvColor = lerp(1.0f, b * b * b * b * b, fresnel) * shininess;
 
 	return OUT;

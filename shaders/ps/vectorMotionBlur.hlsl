@@ -27,7 +27,7 @@ main(PS_INPUT IN) : COLOR
     float4 color = tex2D(sceneSampler, IN.texCoord);
     float2 texCoord = IN.texCoord + velocity;
     
-    // Simple fixed-sample motion blur for ps_2_0 compatibility
+    // Simple fixed-sample motion blur
     float4 sample1 = tex2D(sceneSampler, texCoord);
     texCoord += velocity;
     float4 sample2 = tex2D(sceneSampler, texCoord);

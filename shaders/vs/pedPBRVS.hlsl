@@ -120,7 +120,8 @@ VS_OUTPUT main(VS_INPUT IN) {
     OUT.Color = float4(litColor * matCol.rgb, 1.0);
 
     // Fresnel for PBR specular
-    float3 V = normalize(eyePos - worldPos.xyz);
+    float3 eyeVec = eyePos - worldPos.xyz;
+    float3 V = eyeVec * rsqrt(max(dot(eyeVec, eyeVec), 1e-7));
     float b = 1.0 - saturate(dot(-V, OUT.WorldNormal));
     OUT.Envcolor = float4(b, b, b, 0.0);
 

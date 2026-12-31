@@ -796,6 +796,8 @@ Visual Effects:
 - **Performance**: Moderate (post-processing is generally cheap)
 - **Dependencies**: None
 
+> [!NOTE] 2026-12-20 (L67): the status line above is stale. `docs/MASTER-TODO.md` §1 records the W2 PostFX passes (DOF, bloom, sun shafts, grain, CA, tonemap operator) as DONE - wired but inert until the FX shader packs land (§5b; `docs/plans/feature-backport-program.md:21`, dated 2026-12-20) - and [[Implemented Features]] lists Motion Blur and God Rays as implemented. Lens flares are not listed there.
+
 ### Phase 3: System Integration (2024 Q3)
 **Goal**: Connect previously isolated game systems
 

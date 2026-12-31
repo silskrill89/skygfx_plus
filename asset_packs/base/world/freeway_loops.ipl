@@ -1,0 +1,26 @@
+# freeway_loops.ipl - W07 original-authored LS east freeway loop IPL rows (text, SA IPL-compatible)
+# Format: inst section, 11 fields: id, modelname, interior, x, y, z, rx, ry, rz, flags, lod
+# IDs: 19940-19955 (must match freeway_loops.ide; 1 instance per definition in v1).
+# STATUS: ILLUSTRATIVE / UNVERIFIED PLACEMENT - placeholder loop around east LS, elevated z=32.0,
+#         NOT road-accurate, NOT drive-tested; no coordinate is claimed road-accurate (plan line 189).
+# No COL collision data in repo (see README.md collision risk; W09 audit).
+# Rollback: worldAssetPackEnable=0.
+
+inst
+19940, ls_ext_fw_straight_a, 0, 2700.0, -600.0, 32.0, 0.0, 0.0, 0.0, 0, 0
+19941, ls_ext_fw_straight_b, 0, 2820.0, -600.0, 32.0, 0.0, 0.0, 0.0, 0, 0
+19942, ls_ext_fw_straight_c, 0, 2940.0, -600.0, 32.0, 0.0, 0.0, 0.0, 0, 0
+19943, ls_ext_fw_straight_d, 0, 3060.0, -600.0, 32.0, 0.0, 0.0, 0.0, 0, 0
+19944, ls_ext_fw_curve_a, 0, 3300.0, -650.0, 32.0, 0.0, 0.0, 45.0, 0, 0
+19945, ls_ext_fw_curve_b, 0, 3420.0, -800.0, 32.0, 0.0, 0.0, 90.0, 0, 0
+19946, ls_ext_fw_curve_c, 0, 3420.0, -1200.0, 32.0, 0.0, 0.0, 90.0, 0, 0
+19947, ls_ext_fw_curve_d, 0, 3300.0, -1560.0, 32.0, 0.0, 0.0, 135.0, 0, 0
+19948, ls_ext_fw_overpass_a, 0, 3060.0, -1600.0, 32.0, 0.0, 0.0, 180.0, 0, 0
+19949, ls_ext_fw_overpass_b, 0, 2940.0, -1600.0, 32.0, 0.0, 0.0, 180.0, 0, 0
+19950, ls_ext_fw_overpass_c, 0, 2700.0, -1600.0, 32.0, 0.0, 0.0, 180.0, 0, 0
+19951, ls_ext_fw_ramp_a, 0, 2580.0, -1450.0, 32.0, 0.0, 0.0, 90.0, 0, 0
+19952, ls_ext_fw_ramp_b, 0, 2560.0, -1000.0, 32.0, 0.0, 0.0, 90.0, 0, 0
+19953, ls_ext_fw_ramp_c, 0, 2600.0, -700.0, 32.0, 0.0, 0.0, 45.0, 0, 0
+19954, ls_ext_fw_merge_a, 0, 2560.0, -1300.0, 32.0, 0.0, 0.0, 90.0, 0, 0
+19955, ls_ext_fw_merge_b, 0, 2700.0, -600.0, 32.0, 0.0, 0.0, 0.0, 0, 0
+end

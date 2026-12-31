@@ -138,7 +138,8 @@ float3 ReconstructNormal(float2 uv, sampler2D depthTex, float4 projInfo, float2 
 
     float3 ddxV = rPos - lPos;
     float3 ddyV = dPos - uPos;
-    return normalize(cross(ddxV, ddyV));
+    float3 nrm = cross(ddxV, ddyV);
+    return nrm * rsqrt(max(dot(nrm, nrm), 1e-7));
 }
 
 // --- Edge Detection ---
@@ -203,13 +204,31 @@ float ComputeSSAO(float2 uv, sampler2D depthTex, float4 projInfo, float2 pixelSi
     }
 
     occ = 1.0 - occ * 0.25;
-    return pow(occ, power);
+    return pow(max(occ, 0.0), power);
 }
 
 // --- Shadow Merge ---
+// Frozen legacy sin hash - identical formula to NoiseHashSin2, whose canonical
+// implementation lives in PBR_Common.hlsl (NOT Noise.hlsl: Noise.hlsl's
+// canonical hash is the no-sine IGN NoiseHash12). Duplicated here with a local
+// name instead of including PBR_Common.hlsl (vehicle-only, heavyweight) and
+// instead of reusing the NoiseHashSin2 name (redefinition if a shader ever
+// includes both headers).
+// Migration diff vs the old local hash:
+//   old: frac(sin(d) * 43758.5453)               , d = dot(uv, (12.9898, 78.233))
+//   new: frac(sin(d / 1873.1873) * 1618.03398875), same d
+// Same input lattice and [0,1) range; the constants differ, so per-texel values
+// change (this is a hash-family change, not a 1-LSB approximation of the old
+// hash). The literals are copied exactly from PBR_Common.hlsl so the result
+// matches NoiseHashSin2 within 1 LSB.
+float HashNoiseSin2(float n)
+{
+    return frac(sin(n / 1873.1873) * 1618.03398875);
+}
+
 float HashNoise(float2 uv)
 {
-    return frac(sin(dot(uv, float2(12.9898, 78.233))) * 43758.5453);
+    return HashNoiseSin2(dot(uv, float2(12.9898, 78.233)));
 }
 
 float ComputeCloudShadow(float2 worldUV, float sunAzimuth)
@@ -225,7 +244,9 @@ float ComputeCloudShadow(float2 worldUV, float sunAzimuth)
 
 float ComputeSunShadow(float3 normal, float3 sunDir)
 {
-    float NdotL = dot(normalize(normal), normalize(sunDir));
+    float3 n = normal * rsqrt(max(dot(normal, normal), 1e-7));
+    float3 s = sunDir * rsqrt(max(dot(sunDir, sunDir), 1e-7));
+    float NdotL = dot(n, s);
     return smoothstep(-0.1, 0.3, NdotL);
 }
 

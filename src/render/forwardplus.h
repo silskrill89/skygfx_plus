@@ -15,3 +15,8 @@ void ForwardPlus_ReleaseResources(void);
 
 // Call from vehicle/building pipe render callbacks to set cluster constants
 void ForwardPlus_SetConstants(void);
+
+// Call from the POST-RENDER stage (after the scene, before the next frame's
+// cull) to draw the cluster/tile debug overlay. Self-gated on forwardPlusDebug
+// and forwardPlusEnable; returns before touching D3D when the view is off.
+void ForwardPlus_DrawClusterDebug(void);

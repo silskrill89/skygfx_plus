@@ -5,6 +5,8 @@ Date: 2026-09-29. Supersedes the raw research snippets pasted in chat (they assu
 
 ## 0. Status snapshot + gates
 
+> [!NOTE] 2026-12-20 (L67): this program was merged into the ImGui program and is superseded by `docs/plans/imgui-full-recovery.md` (`docs/MASTER-TODO.md` §1). The 2026-09-29 snapshot below is kept as history - re-verify the cull-fix commit state and the white-ground item against the current tree before acting on them.
+
 - Cull fix LANDED (pipeForceCullMode triple-layer sync + Env cb re-assert), build green
   (fast_build.py OK, 87/87 shaders, ASI 1,950,208 Sep 29 20:47). **UNCOMMITTED.**
 - White blown ground: OPEN (suspects below). Fixes go in before any commit.

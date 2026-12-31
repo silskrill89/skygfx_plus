@@ -1,0 +1,15 @@
+# ls_airport_gate_sprint.route - LS airport apron gate sprint (airport pack)
+# Original authored R28 route data on SA's map; coords UNVERIFIED until drive-tested.
+version=1
+n=10
+# index  x        y        z      radius  kind  heading(optional degrees)
+0       1960.0   -2250.0   13.5   8.0     0     270.0
+1       1850.0   -2340.0   13.5   8.0     1
+2       1650.0   -2380.0   13.5   8.0     1
+3       1450.0   -2450.0   13.5   9.0     1
+4       1300.0   -2560.0   13.5   9.0     2
+5       1250.0   -2650.0   13.5   8.0     1
+6       1400.0   -2700.0   13.0   8.0     2
+7       1650.0   -2680.0   13.0   8.0     1
+8       1850.0   -2600.0   13.0   8.0     1
+9       2000.0   -2450.0   13.0   10.0    3     10.0

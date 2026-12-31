@@ -1,6 +1,5 @@
 // wheels.h — Wheel DFF management system
-// Hash-based wheel selection (same pattern as veh_shaders paint/tire)
-// Loads extracted wheel DFFs, provides random selection per vehicle
+// Loads extracted wheel DFF metadata and classifies entries
 
 #pragma once
 
@@ -30,15 +29,3 @@ struct WheelEntry {
 
 // Initialize wheel system (loads metadata, classifies wheels)
 void Wheels_Init(const char *gameDir);
-
-// Select a wheel for a given vehicle model (deterministic hash)
-int Wheels_SelectForVehicle(int modelID, unsigned int hash);
-
-// Get wheel entry by index
-WheelEntry *Wheels_GetEntry(int index);
-
-// Get wheel class for a vehicle model
-WheelClass Wheels_GetClassForModel(int modelID);
-
-// Total number of extracted wheels
-int Wheels_GetCount(void);

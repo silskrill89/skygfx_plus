@@ -9,6 +9,11 @@ Every `vehiclePipe=` and `buildingPipe=` INI value from the original skygfx and 
 
 ## Compatibility Matrix: INI Keys by Origin
 
+> **Verified 2026-12-26:** the `Parsed In` column is historical attribution — `src/core/config.cpp`
+> no longer exists and `main.cpp` does not parse `skygfx.ini`; every key below is parsed by
+> `readIniFile()` in `src/core/main_config.cpp` (see `docs/reports/ini-key-audit.md`). The Status
+> cells for keys that are **not parsed at all** were corrected in this pass (listed below).
+
 ### aap Original Keys (all still work)
 
 | INI Key | Status | Parsed In | Notes |
@@ -80,10 +85,10 @@ Every `vehiclePipe=` and `buildingPipe=` INI value from the original skygfx and 
 | `zwriteThresholdGrass` | Active | main.cpp | Grass Z-write |
 | `zwriteThresholdPed` | Active | main.cpp | Ped Z-write |
 | `smaaEnable` | Active | config.cpp | SMAA enable |
-| `smaaPreset` | Active | config.cpp | SMAA quality |
-| `smaaPredication` | Active | config.cpp | SMAA predication |
-| `smaaTemporal` | Active | config.cpp | SMAA temporal |
-| `ivMode` | Active | config.cpp | GTA IV mode |
+| `smaaPreset` | Not parsed (padding) | — | Config slot `_reserved_smaaPreset`; live SMAA preset is an internal constant |
+| `smaaPredication` | Not parsed (padding) | — | Config slot `_reserved_smaaPredication` |
+| `smaaTemporal` | Not parsed (padding) | — | Config slot `_reserved_smaaTemporal`; temporal pass is internal |
+| `ivMode` | Migration alias (renamed) | main_config.cpp:1820-1833 | Old name of `ivGradeEnable`; still read so existing INIs keep working, one `[IVMigrate] key=ivMode value=N -> ivGradeEnable` receipt. New key `ivGradeEnable` wins when both are present; save writes `ivGradeEnable` and stops writing `ivMode`. |
 | `ivDesaturation` | Active | config.cpp | GTA IV desaturation |
 | `ivGamma` | Active | config.cpp | GTA IV gamma |
 | `ivVignetteIntensity` | Active | config.cpp | GTA IV vignette intensity |
@@ -123,7 +128,7 @@ Every `vehiclePipe=` and `buildingPipe=` INI value from the original skygfx and 
 | `sssPostProcessEnable` | New | config.cpp | SSS post-process enable |
 | `sssPostProcessStrength` | New | config.cpp | SSS post-process strength |
 | `sssPostProcessRadius` | New | config.cpp | SSS post-process radius |
-| `sssPostProcessThreshold` | New | config.cpp | SSS post-process threshold |
+| `sssPostProcessThreshold` | Retired (not parsed) | — | read commented out in `main_config.cpp`; no consumer |
 | `skinEnhanceEnable` | New | config.cpp | Skin enhancement enable |
 | `skinWrapFactor` | New | config.cpp | Skin wrap factor |
 | `skinSpecularPower` | New | config.cpp | Skin specular power |
@@ -136,20 +141,41 @@ Every `vehiclePipe=` and `buildingPipe=` INI value from the original skygfx and 
 | `vegetationEnhanceEnable` | New | config.cpp | Vegetation enhancement enable |
 | `vegetationSSSStrength` | New | config.cpp | Vegetation SSS strength |
 | `vegetationAmbientBoost` | New | config.cpp | Vegetation ambient boost |
-| `enableNormalMaps` | New | config.cpp | Normal mapping enable |
+| `enableNormalMaps` | Not parsed | — | no reader anywhere in `src/`; the real key is `normalMapEnable` (default 0) |
 | `normalMapIntensity` | New | config.cpp | Normal map intensity |
 | `normalMapPlayerOnly` | New | config.cpp | Normal map player-only |
-| `normalMapBuilding` | New | config.cpp | Building normal maps |
-| `normalMapVehicle` | New | config.cpp | Vehicle normal maps |
-| `normalMapDebug` | New | config.cpp | Normal map debug |
-| `normalMapDebugMode` | New | config.cpp | Normal map debug mode |
+| `normalMapBuilding` | Not parsed (never implemented) | — | zero references in `src/` |
+| `normalMapVehicle` | Not parsed (never implemented) | — | zero references in `src/` |
+| `normalMapDebug` | Not parsed (never implemented) | — | zero references in `src/` |
+| `normalMapDebugMode` | Not parsed (never implemented) | — | zero references in `src/` |
 | `normalBufferEnable` | New | config.cpp | Faux normal buffer enable |
-| `normalBufferOffset` | New | config.cpp | Normal buffer offset |
-| `normalBufferScale` | New | config.cpp | Normal buffer scale |
+| `normalBufferOffset` | Retired (not parsed) | — | read commented out in `main_config.cpp` |
+| `normalBufferScale` | Retired (not parsed) | — | read commented out in `main_config.cpp` |
 | `pipeChainEnable` | New | config.cpp | Pipe chain enable |
 | `pipeChainIntensity` | New | config.cpp | Pipe chain intensity |
-| `ivSaturation` | New | config.cpp | GTA IV saturation |
-| `ivCurves` | New | config.cpp | GTA IV curves |
+| `ivGradeEnable` | New (renamed from `ivMode`, 2026-12-24) | main_config.cpp | GTA IV grade enable (ordinary effect bool). Defaults from the IV pipe/filter family (`buildingPipe`/`vehiclePipe`/`colorFilter` = GTAIV -> 1, else 0) when neither `ivGradeEnable` nor `ivMode` is present. |
+| `ivGradeMask` | Active | main_config.cpp | IV grade stage bitmask (`0` = no grade) |
+
+### Dead / stored-only IV keys (kept for INI compatibility, no render consumer)
+
+| INI Key | Status | Notes |
+|---------|--------|-------|
+| `ivSaturation` | Dead stored key | Parsed/clamped/saved only; no shader stage reads it (`[IVDeadKey] key=ivSaturation`) |
+| `ivCurves` | Dead stored key | Parsed/clamped/saved only; `[IVDeadKey] key=ivCurves` |
+| `[GTAIV] ivWater`, `ivShadows`, `ivPeds`, `ivWeather` | Dead stored keys | Old per-subsystem gates; the façade (`iv_mode_modular.h/.cpp`) and `iv_mode.cpp` were deleted 2026-12-24. Stored verbatim (`-1..1`), `[IVDeadKey]` receipt. IV water look is `waterStyle = IV`. |
+
+### `[GTAIV]` section keys (load-time alias migration)
+
+Live in the `[GTAIV]` section (legacy `[SkyGfx]` fallback; section value wins), parsed once at load, consumed and normalised to `-1` in memory (`[IVMigrate]` receipt). They never drive a render branch directly.
+
+| INI Key | Maps to | Rule |
+|---------|---------|------|
+| `[GTAIV] ivBuilding` | `buildingPipe` | `1` -> `buildingPipe=GTAIV`; `0` -> demote `GTAIV` to `PS2` |
+| `[GTAIV] ivVehicle` | `vehiclePipe` | `1` -> `vehiclePipe=GTAIV`; `0` -> demote `GTAIV` to `PS2` |
+| `[GTAIV] ivColorFilter` | `colorFilter` | `1` -> `colorFilter=GTAIV`; `0` -> demote `GTAIV` to `PC` |
+| `[GTAIV] ivTone` | `ivGradeEnable` | `0`/`1` copied to `ivGradeEnable` |
+
+GTA IV is now an ordinary preset row (`IV Xbox 360`, `IV PC` in `presets_table.cpp`: `buildingPipe=GTAIV`, `vehiclePipe=GTAIV`, `colorFilter=GTAIV`, `ivGradeEnable=1` plus the old `IVMode_ApplyDefaults` columns), and `pipeline=GTAIV` sets `buildingPipe=GTAIV`, `vehiclePipe=GTAIV` and `colorFilter=COLORFILTER_GTAIV`. An old user INI that only sets `vehiclePipe=GTAIV`/`buildingPipe=GTAIV`/`colorFilter=GTAIV` or `ivMode=1` resolves to the same rendering as before (grade defaults from the IV family; `ivMode` alias preserved). Source plan: `docs/reports/iv-mode-rework-plan.md` (Waves 1-6, 2026-12-24).
 
 ---
 
@@ -166,7 +192,7 @@ Every `vehiclePipe=` and `buildingPipe=` INI value from the original skygfx and 
 | `VCS` | OK | `_CB_leeds` | `simplePS` + leeds VS |
 | `Mobile` | OK | `_CB_mobile` | `mobileVehiclePipePS` + `simplePS` |
 | `Env` | OK | `_CB_Env` | `envCarPS` / PBR fallback |
-| `GTAIV` | OK | `_CB_PS2` (ivMode) | `gtaivVehiclePS` |
+| `GTAIV` | OK | `CAR_GTAIV` ordinary vehicle pipe branch (no ivMode; `[VehIV]`+`[VehIVpost]` pair, `[IVFallback]` on missing shaders) | `gtaivVehiclePS` |
 | `Modern` | OK | `_CB_Env` | `VehiclePBR_Modern` / `Glass_Vehicle` / `Rubber_Vehicle` |
 
 ## Verified Building Pipe Modes
@@ -175,7 +201,7 @@ Every `vehiclePipe=` and `buildingPipe=` INI value from the original skygfx and 
 |-----------|--------|-------|
 | `PS2` | OK | PS2 building VS/PS |
 | `Xbox` | OK | Xbox building with env maps |
-| `GTAIV` | OK | GTA IV forward pass |
+| `GTAIV` | OK | GTA IV forward pass (ordinary `BUILDING_GTAIV` branch, `[IVBld]` receipt, `[IVFallback]` on missing pair) |
 | `PBR` | OK | PBR building shaders |
 
 ## Shader Loading Integrity
@@ -192,6 +218,10 @@ All `makePS()`/`makeVS()` calls in `CreateShaders()` verified:
 | `tagsBuildingPipe` | Deprecated | Now follows `buildingPipe` automatically |
 | `ps2ModulateVehicle` | Deprecated | Use `dualPassVehicle` instead |
 | `ps2grassFiles` | Removed | Was commented out in aap, never used in skygfx_plus |
+| `ivMode` | Renamed (alias kept) | Renamed to `ivGradeEnable` 2026-12-24; read as a legacy migration alias only, new key wins, save writes `ivGradeEnable` |
+| `[GTAIV] ivBuilding/ivVehicle/ivColorFilter/ivTone` | Load-time aliases | Mapped to pipe/filter/grade fields at load, then normalised to `-1` |
+| `[GTAIV] ivWater/ivShadows/ivPeds/ivWeather` | Dead stored keys | No consumer; kept stored with `[IVDeadKey]` receipt |
+| `ivSaturation`, `ivCurves` | Dead stored keys | No shader stage; `[IVDeadKey]` receipt |
 
 ## See Also
 - [[Vehicle Pipeline]] — Full mode details

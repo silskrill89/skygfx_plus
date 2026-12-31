@@ -17,7 +17,14 @@ float4 main(uniform sampler2D Diffuse : register(s0),
     color.rgb += RGB2.rgb * 0.05;
     
     // Darken midtones by applying gamma correction (lower grey middle point)
-    color.rgb = pow(color.rgb, 1.2);
+    // Negative base (negative texel / stale RGB1/RGB2) would make pow() NaN
+    // (X3571); clamp base to 0 -- identity for legal non-negative inputs.
+    // POW-EXPONENT AUDIT (intro-flash-exec-shaders.md): unlike
+    // ColorFilter_CrossMix's pow(x, 1/gamma) (exponent once unbounded up to
+    // 1000), this shader's exponent is the compile-time literal 1.2 - bounded
+    // by construction - and the base is already max()-guarded, so there is no
+    // 1/gamma hazard here and no math change is needed.
+    color.rgb = pow(max(color.rgb, 0.0), 1.2);
     
     // Contrast boost
     color.rgb = saturate((color.rgb - 0.5) * 1.1 + 0.5);

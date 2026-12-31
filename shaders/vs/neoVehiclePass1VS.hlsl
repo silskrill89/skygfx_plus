@@ -43,8 +43,11 @@ main(in VS_INPUT In)
 
 	Out.position = mul(In.Position, combined);
 	Out.texcoord0 = In.TexCoord;
-	float3 N = normalize(mul(In.Normal, (float3x3)world).xyz);	// NORMAL MAT
-	float3 V = normalize(eye - mul(In.Position, world).xyz);
+	float3 wn = mul(In.Normal, (float3x3)world).xyz;	// NORMAL MAT
+	float wnLen = length(wn);
+	float3 N = wnLen > 1e-6 ? wn / wnLen : float3(0.0, 0.0, 1.0);	// guarded normalize
+	float3 eyeVec = eye - mul(In.Position, world).xyz;
+	float3 V = eyeVec * rsqrt(max(dot(eyeVec, eyeVec), 1e-7));
 
 	float3 c = saturate(dot(N, -directDir))*surfDiff;
 	c += ambient*surfAmb;

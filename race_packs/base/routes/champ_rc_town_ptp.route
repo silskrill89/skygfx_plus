@@ -1,0 +1,21 @@
+# champ_rc_town_ptp.route - Championship Red County town point-to-point (4-city series, RC leg)
+# Original authored R28 route data on SA's map; coords UNVERIFIED until drive-tested.
+version=1
+n=16
+# index  x        y        z      radius  kind  heading(optional degrees)
+0       240.0    -140.0    30.0   10.0    0     0.0
+1       380.0    -80.0     31.0   10.0    1
+2       540.0    -20.0     32.0   10.0    1
+3       700.0    40.0      34.0   10.0    2
+4       860.0    40.0      36.0   10.0    1
+5       1000.0   -20.0     38.0   10.0    1
+6       1120.0   -120.0    40.0   10.0    2
+7       1180.0   -260.0    40.0   10.0    1
+8       1120.0   -400.0    40.0   10.0    1
+9       980.0    -460.0    38.0   10.0    2
+10      840.0    -440.0    36.0   10.0    1
+11      720.0    -360.0    34.0   10.0    1
+12      620.0    -240.0    32.0   10.0    2
+13      540.0    -120.0    31.0   10.0    1
+14      440.0    -40.0     30.0   10.0    1
+15      320.0    40.0      30.0   12.0    3     340.0

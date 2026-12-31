@@ -151,6 +151,14 @@ def get_shader_mtimes():
         rel = f.relative_to(PROJECT_DIR)
         stat = f.stat()
         fingerprint[str(rel)] = (stat.st_mtime, stat.st_size)
+    # Shared includes: editing one must recompile every dependent shader.
+    include_dir = SHADERS_DIR / 'include'
+    if include_dir.exists():
+        for ext in ('*.hlsl', '*.hlsli'):
+            for f in include_dir.rglob(ext):
+                rel = f.relative_to(PROJECT_DIR)
+                stat = f.stat()
+                fingerprint[str(rel)] = (stat.st_mtime, stat.st_size)
     return fingerprint
 
 def compute_fingerprint(data):
@@ -272,6 +280,49 @@ def _file_md5(path):
             h.update(chunk)
     return h.hexdigest()
 
+_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
+
+def _collect_shader_deps(hlsl_path):
+    """Return every file the shader depends on: the entry file plus all
+    transitive #include targets (resolved relative to the including file,
+    then falling back to shaders/include/). Sorted for determinism."""
+    seen = set()
+    stack = [Path(hlsl_path)]
+    while stack:
+        p = stack.pop()
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if rp in seen or not p.is_file():
+            continue
+        seen.add(rp)
+        try:
+            text = p.read_text(errors='ignore')
+        except OSError:
+            continue
+        for inc in _INCLUDE_RE.findall(text):
+            cand = p.parent / inc
+            if cand.is_file():
+                stack.append(cand)
+                continue
+            alt = SHADERS_DIR / 'include' / Path(inc).name
+            if alt.is_file():
+                stack.append(alt)
+    return sorted(seen)
+
+def _shader_content_hash(hlsl_path):
+    """Fingerprint of a shader entry point AND its transitive includes.
+
+    Hashing only the entry .hlsl used to leave dependents stale after an
+    edit to shaders/include/*.hlsl. Include the resolved path and content
+    of every dependency so any include edit invalidates the cache."""
+    h = hashlib.md5()
+    for dep in _collect_shader_deps(hlsl_path):
+        h.update(str(dep).encode())
+        h.update(_file_md5(dep).encode())
+    return h.hexdigest()
+
 def _read_shader_hash_cache():
     """Load the shader content hash cache (md5 of HLSL source)."""
     cache_file = CACHE_DIR / 'shader_hashes.json'
@@ -304,8 +355,9 @@ def compile_single_shader(args):
     if _shader_hash_cache is None:
         _shader_hash_cache = _read_shader_hash_cache()
 
-    # Skip if HLSL content hasn't changed (content hash, not mtime)
-    hlsl_hash = _file_md5(hlsl_path)
+    # Skip if HLSL content hasn't changed (content hash of entry + all
+    # transitive #includes, not mtime)
+    hlsl_hash = _shader_content_hash(hlsl_path)
     cache_key = f"{hlsl_path}:{entry}"
     if os.path.exists(cso_path) and cache_key in _shader_hash_cache:
         if _shader_hash_cache[cache_key] == hlsl_hash:
@@ -316,7 +368,10 @@ def compile_single_shader(args):
         capture_output=True, text=True
     )
     if result.returncode == 0:
-        return ('ok', hlsl_path, cache_key, hlsl_hash)
+        # FXC writes warnings to stderr even on success - keep them so the
+        # caller can print a per-shader warning summary.
+        warn_text = result.stderr.strip() if result.stderr else ''
+        return ('ok', hlsl_path, cache_key, hlsl_hash, warn_text)
     else:
         # Full error text for diagnosis
         err_text = result.stderr.strip() if result.stderr else 'Unknown error'
@@ -348,9 +403,84 @@ def validate_single_shader(args):
         except Exception:
             pass
 
-def get_shader_list():
-    """Get list of all shaders to compile."""
+def get_shader_list(include_colliding=False):
+    """Get list of all shaders to compile.
+
+    Guarantees one job per output CSO for compile jobs. The multi_entry table
+    below is the canonical owner of each consolidated CSO; a single-entry
+    .hlsl whose stem resolves to the same CSO basename (e.g.
+    vs/neoVehiclePass1VS.hlsl vs vehiclePipeVS.hlsl [main_neoPass1] ->
+    neoVehiclePass1VS.cso) is skipped with a NOTE instead of racing a second
+    FXC job onto the same file. include_colliding=True keeps those entries
+    (used by --check-shaders so validation still covers every source file;
+    validation writes only per-job temp files).
+    """
     shaders = []
+
+    # Multi-entry consolidated shaders
+    multi_entry = [
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_vehiclePBR', 'vehiclePBRVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_ps2CarFx', 'ps2CarFxVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_specCarFx', 'specCarFxVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_xboxCar', 'xboxCarVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_leedsCarFx', 'leedsCarFxVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_mobileVehicle', 'mobileVehicleVS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass1', 'neoVehiclePass1VS.cso'),
+        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass2', 'neoVehiclePass2VS.cso'),
+        # VehiclePBR_Modern.hlsl — all 7 entry points from one file
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main', 'VehiclePBR_Modern.cso'),
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_normMapVehicle', 'normMapVehiclePS.cso'),
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_mobileVehicle', 'mobileVehiclePS.cso'),
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_specCarFx', 'specCarFxPS.cso'),
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_building', 'BuildingPBRPS.cso'),
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_rubber', 'Rubber_Vehicle_Modern.cso'),
+        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_ps2EnvSpecFx', 'ps2EnvSpecFxPS.cso'),
+        # buildingPipePS.hlsl (shaders/ root) — terrain splat PS. Consumed ONLY
+        # by the PBR building callback under buildingPBRVS (the one building VS
+        # exporting world normal/pos in TEXCOORD1/2). IDR_TERRAINSPLATPS.
+        ('ps_3_0', 'buildingPipePS.hlsl', 'main_terrainSplat', 'terrainSplatPS.cso'),
+        # Water_Parallax.hlsl — water style entries (waterStyle INI selector)
+        ('ps_3_0', 'Water_Parallax.hlsl', 'main_xbox', 'Water_Parallax.cso'),
+        ('ps_3_0', 'Water_Parallax.hlsl', 'main_iv', 'Water_IV.cso'),
+        ('ps_3_0', 'Water_Parallax.hlsl', 'main_v', 'Water_V.cso'),
+        # main_gta5: consumed by waterPipe.cpp (waterStyle=3, IDR_WATER_GTA5
+        # 247 -> cso/Water_GTA5.cso). Was missing here, so the CSO was never
+        # built and the style silently fell back to the V entry.
+        ('ps_3_0', 'Water_Parallax.hlsl', 'main_gta5', 'Water_GTA5.cso'),
+        # NOT listed on purpose: shaders/ps/gta5/VehiclePBR_GTA5.hlsl [main].
+        # It has no IDR and no consumer in src/ (gta5_mode.cpp is a stub), so
+        # compiling it would only produce an unembeddable CSO.
+        # PipeChain.hlsl — per-pass entries (legacy union `main` still compiled
+        # by the single-entry rule into PipeChain.cso)
+        ('ps_3_0', 'PipeChain.hlsl', 'main_input', 'PipeChain_Input.cso'),
+        ('ps_3_0', 'PipeChain.hlsl', 'main_mid_a', 'PipeChain_MidA.cso'),
+        ('ps_3_0', 'PipeChain.hlsl', 'main_mid_b', 'PipeChain_MidB.cso'),
+        ('ps_3_0', 'PipeChain.hlsl', 'main_output', 'PipeChain_Output.cso'),
+        ('ps_3_0', 'PipeChain.hlsl', 'main_classify', 'PipeChain_Classify.cso'),
+        # BloomPyramid.hlsl — bloom pyramid entries (postfx.cpp DrawBloom,
+        # IDR_BLOOM_EXTRACT 270 / DOWNSAMPLE 271 / UPSAMPLE 272 / COMPOSITE 273)
+        ('ps_3_0', 'BloomPyramid.hlsl', 'main_extract', 'Bloom_Extract.cso'),
+        ('ps_3_0', 'BloomPyramid.hlsl', 'main_downsample', 'Bloom_Downsample.cso'),
+        ('ps_3_0', 'BloomPyramid.hlsl', 'main_upsample', 'Bloom_Upsample.cso'),
+        ('ps_3_0', 'BloomPyramid.hlsl', 'main_composite', 'Bloom_Composite.cso'),
+        # DOFChain.hlsl — depth-of-field entries (postfx.cpp DrawDOF,
+        # IDR_DOF_COC 265 / BOKEH 266 / TENT 267 / COMBINE 268)
+        ('ps_3_0', 'DOFChain.hlsl', 'main_coc', 'DOF_CoC.cso'),
+        ('ps_3_0', 'DOFChain.hlsl', 'main_bokeh', 'DOF_Bokeh.cso'),
+        ('ps_3_0', 'DOFChain.hlsl', 'main_tent', 'DOF_Tent.cso'),
+        ('ps_3_0', 'DOFChain.hlsl', 'main_combine', 'DOF_Combine.cso'),
+    ]
+
+    # Basenames claimed by multi-entry jobs (also guards duplicate rows in
+    # the table itself). Multi-entry wins over single-entry stems.
+    reserved_cso = {}
+    for profile, src_file, entry, out_cso in multi_entry:
+        key = out_cso.lower()
+        if key in reserved_cso:
+            raise RuntimeError(
+                f"fast_build.py: duplicate multi_entry output {out_cso} "
+                f"({src_file} [{entry}] vs {reserved_cso[key][0]} [{reserved_cso[key][1]}])")
+        reserved_cso[key] = (src_file, entry)
 
     # Single-entry shaders
     for subdir, profile in [('ps', 'ps_3_0'), ('vs', 'vs_3_0')]:
@@ -372,39 +502,24 @@ def get_shader_list():
             # Skip files handled by multi_entry (dedicated entry points)
             if f.name in ('VehiclePBR_Modern.hlsl', 'normMapVehiclePS.hlsl',
                            'mobileVehiclePS.hlsl', 'mobileVehicleVS.hlsl',
-                           'Water_Parallax.hlsl'):
+                           'Water_Parallax.hlsl', 'BloomPyramid.hlsl',
+                           'DOFChain.hlsl'):
                 continue
-            # Skip subdirectrory files whose stem collides with a root file
+            # Skip subdirectory files whose stem collides with a root file
             # (root file takes priority; multi_entry handles redirects)
             if f.parent != shader_dir and f.stem in root_stems:
+                print(f"  NOTE: {f.relative_to(PROJECT_DIR)} skipped - stem "
+                      f"'{f.stem}' collides with {subdir}/{f.stem}.hlsl (root wins)")
                 continue
             cso_name = f.stem + '.cso'
+            if cso_name.lower() in reserved_cso:
+                owner_src, owner_entry = reserved_cso[cso_name.lower()]
+                if not include_colliding:
+                    print(f"  NOTE: {f.relative_to(PROJECT_DIR)} skipped - output "
+                          f"{cso_name} is owned by multi_entry {owner_src} [{owner_entry}]")
+                    continue
             cso_path = CSO_DIR / cso_name
             shaders.append((FXC, str(f), str(cso_path), profile, 'main'))
-
-    # Multi-entry consolidated shaders
-    multi_entry = [
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_vehiclePBR', 'vehiclePBRVS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_ps2CarFx', 'ps2CarFxVS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_specCarFx', 'specCarFxVS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_xboxCar', 'xboxCarVS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_leedsCarFx', 'leedsCarFxVS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_mobileVehicle', 'mobileVehicleVS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass1', 'neoVehiclePass1VS.cso'),
-        ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass2', 'neoVehiclePass2VS.cso'),
-        # VehiclePBR_Modern.hlsl — all 7 entry points from one file
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main', 'VehiclePBR_Modern.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_normMapVehicle', 'normMapVehiclePS.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_mobileVehicle', 'mobileVehiclePS.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_specCarFx', 'specCarFxPS.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_building', 'BuildingPBRPS.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_rubber', 'Rubber_Vehicle_Modern.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_ps2EnvSpecFx', 'ps2EnvSpecFxPS.cso'),
-        # Water_Parallax.hlsl — water style entries (waterStyle INI selector)
-        ('ps_3_0', 'Water_Parallax.hlsl', 'main_xbox', 'Water_Parallax.cso'),
-        ('ps_3_0', 'Water_Parallax.hlsl', 'main_iv', 'Water_IV.cso'),
-        ('ps_3_0', 'Water_Parallax.hlsl', 'main_v', 'Water_V.cso'),
-    ]
 
     for profile, src_file, entry, out_cso in multi_entry:
         hlsl_path = SHADERS_DIR / src_file
@@ -418,12 +533,60 @@ def get_shader_list():
 
     return shaders
 
+def _embedded_cso_names():
+    """Basenames (lowercase) of every CSO embedded via resources/Resource.rc.
+
+    A compiled CSO with no IDR entry can never be loaded at runtime (all
+    shader loads go through makePS/makeVS with an IDR id), so compiling it
+    every build is pure waste. Parsed from the .rc so the skip-list stays
+    in sync with what is actually embedded."""
+    rc_file = PROJECT_DIR / 'resources' / 'Resource.rc'
+    if not rc_file.exists():
+        rc_file = PROJECT_DIR / 'resources' / 'resource.rc'
+    names = set()
+    try:
+        text = rc_file.read_text(errors='ignore')
+    except OSError:
+        return names
+    # Strip comments first: a parked row (`// IDR_X RCDATA "cso/X.cso"`) must
+    # NOT count as embedded, or its CSO keeps being compiled every build.
+    text = re.sub(r'//[^\n]*', '', text)
+    for m in re.finditer(r'RCDATA\s+"cso/([^"]+)"', text):
+        names.add(m.group(1).lower())
+    return names
+
 def compile_shaders_parallel():
     """Compile all shaders in parallel using multiprocessing."""
     timer.begin("Shader Compilation")
 
     CSO_DIR.mkdir(exist_ok=True)
     shaders = get_shader_list()
+
+    # Skip sources whose CSO is never embedded (no IDR entry) - they are
+    # dead weight compiled on every build. Validation (--check-shaders)
+    # still covers the full list below.
+    embedded = _embedded_cso_names()
+    if embedded:
+        skipped = [s for s in shaders if Path(s[2]).name.lower() not in embedded]
+        if skipped:
+            names = sorted({Path(s[1]).name for s in skipped})
+            print(f"  Skipping {len(skipped)} shader(s) with no IDR entry in Resource.rc: "
+                  f"{', '.join(names)}")
+        shaders = [s for s in shaders if Path(s[2]).name.lower() in embedded]
+
+    # Hard guard: two parallel FXC jobs must never race onto one CSO.
+    seen_outputs = {}
+    for s in shaders:
+        out_key = Path(s[2]).name.lower()
+        if out_key in seen_outputs:
+            raise RuntimeError(
+                f"fast_build.py: duplicate CSO output {Path(s[2]).name}: "
+                f"{seen_outputs[out_key]} vs {s[1]} [{s[4]}]")
+        seen_outputs[out_key] = (s[1], s[4])
+    out_names = sorted(Path(s[2]).name for s in shaders)
+    print(f"  Output set: {len(out_names)} unique CSO(s):")
+    for i in range(0, len(out_names), 12):
+        print(f"    {', '.join(out_names[i:i+12])}")
 
     if not shaders:
         print("  No shaders found")
@@ -435,6 +598,7 @@ def compile_shaders_parallel():
 
     results = {'ok': 0, 'skip': 0, 'fail': 0}
     failures = []
+    warnings = []
     updated_cache = _read_shader_hash_cache()
 
     with Pool(num_workers) as pool:
@@ -447,6 +611,9 @@ def compile_shaders_parallel():
                 cache_key = result[2]
                 hlsl_hash = result[3]
                 updated_cache[cache_key] = hlsl_hash
+                warn_text = result[4] if len(result) > 4 else ''
+                if warn_text:
+                    warnings.append((name, warn_text))
                 print(f"  OK:   {name}")
             elif status == 'skip':
                 results['skip'] += 1
@@ -463,6 +630,13 @@ def compile_shaders_parallel():
     _write_shader_hash_cache(updated_cache)
 
     print(f"  {results['ok']} compiled, {results['skip']} up-to-date, {results['fail']} failed")
+    if warnings:
+        print(f"\n  FXC warnings ({len(warnings)} shader(s) compiled with warnings):")
+        for name, warn_text in warnings:
+            print(f"    {name}:")
+            for line in warn_text.split('\n'):
+                if line.strip():
+                    print(f"      {line.strip()}")
     if results['fail'] > 0:
         print(f"\n  *** {results['fail']} shader(s) FAILED — see errors above ***")
     timer.end()
@@ -473,7 +647,7 @@ def validate_shaders_parallel():
     Returns True if all pass, False if any fail. Parallel workers."""
     timer.begin("Shader Validation")
 
-    shaders = get_shader_list()
+    shaders = get_shader_list(include_colliding=True)
 
     if not shaders:
         print("  No shaders found to validate")
@@ -730,6 +904,21 @@ def watch_mode():
 
 def main():
     args = sys.argv[1:]
+    known = {
+        '--fastest', '--fast', '--rebuild', '--clean', '--shaders', '--deploy',
+        '--launch', '--watch', '--force', '--reset-env', '--open',
+        '--no-deploy', '--check-shaders', '--check', '--help', '-h',
+    }
+    # Never build on a mistyped/unknown flag (a bare `--help` used to run a
+    # full build and deploy over the live ASI).
+    if '--help' in args or '-h' in args:
+        print(__doc__)
+        return
+    unknown = [a for a in args if a not in known]
+    if unknown:
+        print(f"Unknown argument(s): {' '.join(unknown)}")
+        print(__doc__)
+        sys.exit(2)
     fastest = '--fastest' in args
     fast = '--fast' in args
     rebuild = '--rebuild' in args or '--clean' in args

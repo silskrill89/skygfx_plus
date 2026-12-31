@@ -1,12 +1,5 @@
 #pragma once
 
-class CGeneral
-{
-public:
-	static float GetATanOfXY(float x, float y);
-};
-
-
 class CEntity;
 class CBaseModelInfo;
 CBaseModelInfo *GetModelInfo(CEntity *e);
@@ -129,6 +122,7 @@ public:
 	float GetBoundRadius(void) { return GetModelInfo(this)->pColModel->sphere.radius; }
 	bool GetIsOnScreen(void);
 	bool GetIsOnScreen_orig(void);
+	bool GetIsOnScreen_Streaming(void);
 	bool IsEntityOccluded(void);
 };
 static_assert(sizeof(CEntity) == 0x38, "Wrong size: CEntity");
@@ -296,10 +290,15 @@ extern float &CWeather__InterpolationValue;
 extern float &CWeather__CloudCoverage;
 extern float &CWeather__Foggyness;
 
+// Layout pinned to the game's CColourSet (plugin-sdk CColourSet.h,
+// gta-reversed ColourSet.h). NOTE: +0x18 is m_fAmbientBeforeBrightness*, NOT
+// the timecyc "Dir" column: CTimeCycle::Initialise parses Dir but discards it
+// (only the trailing directional multiplier is kept). The Dir colour is
+// carried in Weather__Dir* (weather.cpp).
 struct CColourSet {
 	float ambientR, ambientG, ambientB;
 	float ambientObjR, ambientObjG, ambientObjB;
-	float directionalR, directionalG, directionalB;
+	float ambientBeforeBrightnessR, ambientBeforeBrightnessG, ambientBeforeBrightnessB;
 	short skyTopR, skyTopG, skyTopB;
 	short skyBotR, skyBotG, skyBotB;
 	short sunCoreR, sunCoreG, sunCoreB;
@@ -313,8 +312,26 @@ struct CColourSet {
 	float postFx1R, postFx1G, postFx1B, postFx1A;
 	float postFx2R, postFx2G, postFx2B, postFx2A;
 	float cloudAlpha;
+	unsigned int highLightMinIntensity;
+	unsigned short waterFogAlpha;
+	float illumination;
+	float lodDistMult;
 };
+static_assert(offsetof(CColourSet, ambientBeforeBrightnessR) == 0x18, "CColourSet layout");
+static_assert(offsetof(CColourSet, skyTopR) == 0x24, "CColourSet layout");
+static_assert(offsetof(CColourSet, farClip) == 0x50, "CColourSet layout");
+static_assert(offsetof(CColourSet, cloudAlpha) == 0x98, "CColourSet layout");
+static_assert(offsetof(CColourSet, highLightMinIntensity) == 0x9C, "CColourSet layout");
+static_assert(offsetof(CColourSet, waterFogAlpha) == 0xA0, "CColourSet layout");
+static_assert(offsetof(CColourSet, illumination) == 0xA4, "CColourSet layout");
+static_assert(offsetof(CColourSet, lodDistMult) == 0xA8, "CColourSet layout");
+static_assert(sizeof(CColourSet) == 0xAC, "CColourSet layout");
 extern CColourSet &CTimeCycle__m_CurrentColours;
+
+// Timecyc "Dir" column (sun light colour), 0-1 per channel. Written by
+// weather.cpp; 0 until the first Weather_Update. NOT a CColourSet field - see
+// the layout note above.
+extern float Weather__DirRed, Weather__DirGreen, Weather__DirBlue;
 void GetSunDirection(float &sx, float &sy, float &sz);
 
 extern void **rwengine;

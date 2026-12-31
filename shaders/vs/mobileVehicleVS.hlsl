@@ -7,7 +7,10 @@ float4		surfProps	: register(c20);
 
 float4		fxParams	: register(c30);
 float4x4	worldmat	: register(c31);
-float3		campos		: register(c35);
+// c36 = REG_eye in vehiclePipe.cpp (same slot the live twin
+// shaders/vehiclePipeVS.hlsl main_mobileVehicle reads). Was c35 - a stale
+// layout, so the reflection vector was built from the wrong eye position.
+float3		campos		: register(c36);
 
 #define surfAmb		(surfProps.x)
 #define surfDiff	(surfProps.z)
@@ -42,7 +45,11 @@ main(VS_INPUT IN)
 
 	float4 WorldPos = mul(IN.Position, worldmat);
 	float3 WorldNormal = mul(IN.Normal, (float3x3)worldmat);
-	float3 ReflVector = normalize(WorldPos.xyz - campos);
+	// Guard normalize(): zero-length view vector = NaN in SM3.0 (same guard as
+	// the live twin shaders/vehiclePipeVS.hlsl main_mobileVehicle).
+	float3 rv = WorldPos.xyz - campos;
+	float rvLen = length(rv);
+	float3 ReflVector = rvLen > 1e-6 ? rv / max(rvLen, 1e-7) : float3(0.0, 0.0, 1.0);
 	ReflVector = ReflVector - 2.0*dot(ReflVector, WorldNormal)*WorldNormal;
 	OUT.Texcoord1 = ReflVector;
 	// for the other env map

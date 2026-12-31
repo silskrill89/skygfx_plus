@@ -76,16 +76,35 @@ inline float2 UVToNDC(float2 uv)
     return uv * 2.0 - 1.0;
 }
 
+// --- Frozen legacy sin hash (1D primitive) ---
+// Same formula as NoiseHashSin2 in PBR_Common.hlsl (the canonical location --
+// it is NOT in Noise.hlsl, whose canonical hash is the IGN NoiseHash12).
+// Reproduced locally under a private name so this leaf header stays
+// self-contained and cannot collide when a shader also includes
+// PBR_Common.hlsl. Formula: frac(sin(n / 1873.1873) * 1618.03398875).
+#define COMMONMATH_HASHSIN_SEED 1618.03398875
+inline float HashSin2Legacy(float n)
+{
+    return frac(sin(n / 1873.1873) * COMMONMATH_HASHSIN_SEED);
+}
+
 // --- 2D Hash (value noise) ---
+// Migrated from the old sin hash frac(sin(x) * 43758.5453) to the frozen
+// legacy sin family above, keeping the original 2D lattice projection.
+// VALUE DIFF vs the old hash is up to 1.0 (NOT within 1 LSB: the divisor and
+// amplitude differ, so the two sequences are uncorrelated in [0,1)).
+// No consumer exists in the tree today (this header is included by nothing),
+// so rendered output is unchanged; re-validate any future consumer visually.
 inline float Hash2D(float2 p)
 {
-    return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
+    return HashSin2Legacy(dot(p, float2(12.9898, 78.233)));
 }
 
 // --- 2D Hash with seed ---
+// Same migration as Hash2D; seed is added before the sin, as before.
 inline float Hash2DSeed(float2 p, float seed)
 {
-    return frac(sin(dot(p, float2(12.9898, 78.233)) + seed) * 43758.5453);
+    return HashSin2Legacy(dot(p, float2(12.9898, 78.233)) + seed);
 }
 
 // --- Linear Depth (projInfo variant) ---

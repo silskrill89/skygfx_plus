@@ -125,6 +125,56 @@ int WaterDrops::ms_initialised;
 
 extern IDirect3DDevice9 *&d3d9device;
 
+// Splash rate-limit (wrap-safe GetTickCount). Non-rain splash sources
+// (hydrant/fountain/particle hooks) can fire every frame near camera and keep
+// ms_splashDuration pinned high, spawning ~30 moving drops/frame -> 700+ quads
+// in sunny weather. Cooldown caps acceptance; burst cap limits accumulation.
+static DWORD s_lastSplashAcceptMs = 0;
+static DWORD s_lastSplashSpawnMs = 0;
+static int s_splashDropsThisBurst = 0;
+static DWORD s_splashBurstWindowMs = 0;
+static int s_waterDropsSuppressed = 0;
+static bool s_splashSpawnContext = false;
+
+static bool NeoDropsLegacyFaithful(void)
+{
+	return config && config->legacyFaithful;
+}
+
+static DWORD NeoDropsTickDelta(DWORD now, DWORD then)
+{
+	return (DWORD)(now - then); // unsigned wrap-safe
+}
+
+// Water-drops GPU resource device identity (VB/IB + borrowed front-buffer
+// raster). Mirrors the pipeline_shaders device-recreate seam: a lost-device
+// window between two equal device pointers still triggers a release/re-init.
+static IDirect3DDevice9 *s_neoDropsDevice = NULL;
+static bool s_neoDropsDeviceLost = false;
+void NeoWaterDropsReleaseDeviceResources(void);
+
+static void
+NeoDropsEnsureDeviceCurrent(void)
+{
+	IDirect3DDevice9 *dev = d3d9device;
+	if(dev == NULL){
+		if(s_neoDropsDevice != NULL)
+			s_neoDropsDeviceLost = true;
+		return;
+	}
+	if(s_neoDropsDevice == NULL){
+		s_neoDropsDevice = dev;
+		return;
+	}
+	if(dev != s_neoDropsDevice || s_neoDropsDeviceLost){
+		s_neoDropsDevice = dev;
+		s_neoDropsDeviceLost = false;
+		NeoWaterDropsReleaseDeviceResources();
+		if(dbglog_first("neodrops_device_recreate"))
+			dbglog("[NeoDrops] D3D9 device re-created - water-drop GPU resources released, re-init on next frame");
+	}
+}
+
 short getCamMode()
 {
 	uchar activeCam = *((uint8*)&TheCamera + 0x59);
@@ -183,11 +233,19 @@ INJECTRESET(5)
 void
 hookWaterDrops()
 {
+	// Idempotent latch: a second install would overwrite the hook_back
+	// originals and re-patch the same CALL sites (double dispatch / leaked
+	// hook trampolines). Called once from main_hooks, latch keeps retries safe.
+	static bool s_hookWaterDropsDone = false;
+	if(s_hookWaterDropsDone)
+		return;
+	s_hookWaterDropsDone = true;
+
 	static injector::hook_back<void(*)()> CMotionBlurStreaksRender;
 	auto CMotionBlurStreaksRenderHook = []()
 	{
 		CMotionBlurStreaksRender.fun();
-		if(neoTxd && config->neoWaterDrops){
+		if(neoTxd && config && config->neoWaterDrops){
 			WaterDrops::Process();
 			WaterDrops::Render();
 		}
@@ -196,7 +254,7 @@ hookWaterDrops()
 	static injector::hook_back<void(__fastcall*)(void* _this, int edx, int id, RwV3d* point)> CAEFireAudioEntityAddAudioEvent;
 	auto CAEFireAudioEntityAddAudioEventHook = [](void* _this, int edx, int id, RwV3d* point)
 	{
-		if(config->neoWaterDrops){
+		if(config && config->neoWaterDrops && point){
 			RwV3d dist;
 			RwV3dSub(&dist, point, &WaterDrops::ms_lastPos);
 			if(RwV3dLength(&dist) <= 10.0f)
@@ -211,7 +269,7 @@ hookWaterDrops()
 	static injector::hook_back<void*(__fastcall*)(void*, int, char*, RwV3d*, RwMatrix*, char)> CreateFxSystem;
 	auto CreateFxSystemHook = [](void* _this, int edx, char* name, RwV3d* point, RwMatrix* m, char flag) -> void*
 	{
-		if(config->neoWaterDrops){
+		if(config && config->neoWaterDrops && point){
 			RwV3d dist;
 			RwV3dSub(&dist, point, &WaterDrops::ms_lastPos);
 			if(RwV3dLength(&dist) <= 10.0f)
@@ -253,7 +311,7 @@ hookWaterDrops()
 	static injector::hook_back<void*(__fastcall*)(void*, int, RwV3d*, RwV3d*, float, void*, float, float, float, unsigned char)> AddParticle;
 	auto AddParticleHook = [](void* _this, int edx, RwV3d* position, RwV3d* velocity, float arg2, void* prtMult, float arg4, float brightness, float arg6, unsigned char arg7) -> void*
 	{
-		if(config->neoWaterDrops){
+		if(config && config->neoWaterDrops && position){
 			RwV3d dist;
 			RwV3dSub(&dist, position, &WaterDrops::ms_lastPos);
 			float pd = 20.0f;
@@ -265,8 +323,32 @@ hookWaterDrops()
 			else if(_this == g_fx.prt_watersplash) { pd = 30.0; }
 
 			float len = RwV3dLength(&dist);
-			if(len <= pd)
-				WaterDrops::FillScreenMoving(1.0f / (len / 2.0f), isBlood);
+			if(len <= pd){
+				// guard: 1/(len/2) was +inf when the particle sits on the camera
+				// (len==0) -> float->int UB and an unbounded while(n--) loop.
+				float amount = 2.0f / (len > 0.001f ? len : 0.001f);
+				if(amount > 50.0f) amount = 50.0f;
+				bool allow = true;
+				if(!NeoDropsLegacyFaithful() && !isBlood){
+					// Rate-limit non-blood particle splash fills (wrap-safe) so
+					// fountains/boat spray can't keep saturating the screen in
+					// sunny weather. Real contacts still show periodic bursts.
+					static DWORD s_lastParticleSplashMs = 0;
+					DWORD now = GetTickCount();
+					if(s_lastParticleSplashMs != 0 && NeoDropsTickDelta(now, s_lastParticleSplashMs) < 150)
+						allow = false;
+					else if(WaterDrops::ms_numDropsMoving > 120)
+						allow = false;
+					else
+						s_lastParticleSplashMs = now;
+				}
+				if(allow){
+					bool prev = s_splashSpawnContext;
+					s_splashSpawnContext = !isBlood;
+					WaterDrops::FillScreenMoving(amount, isBlood);
+					s_splashSpawnContext = prev;
+				}
+			}
 		}
 		return AddParticle.fun(_this, edx, position, velocity, arg2, prtMult, arg4, brightness, arg6, arg7);
 	};
@@ -292,7 +374,7 @@ hookWaterDrops()
 	static injector::hook_back<void(__fastcall*)(void* _this, int edx, int eventID)> CAEPedWeaponAudioEntityAddAudioEvent;
 	auto CAEPedWeaponAudioEntityAddAudioEventHook = [](void* _this, int edx, int eventID)
 	{
-		if(config->neoWaterDrops)
+		if(config && config->neoWaterDrops)
 			WaterDrops::FillScreenMoving(1.0f, true);
 		return CAEPedWeaponAudioEntityAddAudioEvent.fun(_this, edx, eventID);
 	}; CAEPedWeaponAudioEntityAddAudioEvent.fun = injector::MakeCALL(0x61CD73, static_cast<void(__fastcall*)(void*, int, int)>(CAEPedWeaponAudioEntityAddAudioEventHook), true).get();
@@ -303,7 +385,7 @@ hookWaterDrops()
 	{
 		WorldAdd.fun(entity);
 		
-		if(config->neoWaterDrops){
+		if(config && config->neoWaterDrops && entity){
 			RwV3d dist;
 			RwV3dSub(&dist, (RwV3d*)&entity->GetPosition(), &WaterDrops::ms_lastPos);
 			if(RwV3dLength(&dist) <= 20.0f)
@@ -317,25 +399,81 @@ void
 WaterDrops::RegisterSplash(RwV3d* point, float distance, int duration)
 {
 	RwV3d dist;
+	if(!point)
+		return;
 	RwV3dSub(&dist, point, &ms_lastPos);
 
-	if(RwV3dLength(&dist) <= distance)
+	if(RwV3dLength(&dist) > distance)
+		return;
+
+	// legacyFaithful preserves original behavior (no cooldown/cap).
+	if(NeoDropsLegacyFaithful()){
 		ms_splashDuration = duration;
+		return;
+	}
+
+	// Cooldown: hydrant/fountain/particle hooks can fire every frame near the
+	// camera and keep resetting duration, which pins the splash spawn alive.
+	// Accept at most one splash reset per 800ms; cap dwell to 8 frames.
+	const DWORD kSplashCooldownMs = 800;
+	DWORD now = GetTickCount();
+	if(s_lastSplashAcceptMs != 0 && NeoDropsTickDelta(now, s_lastSplashAcceptMs) < kSplashCooldownMs){
+		s_waterDropsSuppressed++;
+		if(s_waterDropsSuppressed <= 16 && dbglog_throttle("waterdrops_suppress"))
+			dbglog("[WaterDrops] suppressed splash reset (cooldown %ums suppressed=%d)", (unsigned)kSplashCooldownMs, s_waterDropsSuppressed);
+		return;
+	}
+	s_lastSplashAcceptMs = now;
+	int capped = duration;
+	if(capped > 8) capped = 8;
+	if(capped < 0) capped = 0;
+	// Do not extend an already-active longer splash; prevents burst stacking.
+	if(ms_splashDuration > 0 && capped <= ms_splashDuration)
+		return;
+	ms_splashDuration = capped;
 }
 
 void
 WaterDrops::InitialiseRender(RwCamera *cam)
 {
+	(void)cam;
 	srand(time(NULL));
 
-	IDirect3DVertexBuffer9 *vbuf;
-	IDirect3DIndexBuffer9 *ibuf;
-	d3d9device->CreateVertexBuffer(MAXDROPS * 4 * sizeof(VertexTex2), D3DUSAGE_WRITEONLY, DROPFVF, D3DPOOL_MANAGED, &vbuf, nullptr);
-	ms_vertexBuf = vbuf;
-	d3d9device->CreateIndexBuffer(MAXDROPS * 6 * sizeof(short), D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ibuf, nullptr);
-	ms_indexBuf = ibuf;
-	RwUInt16 *idx;
-	ibuf->Lock(0, 0, (void**)&idx, 0);
+	if(!d3d9device){
+		dbglog("[NeoDrops] InitialiseRender: d3d9device is NULL");
+		return;
+	}
+
+	// Defensive: if stale COM buffers survived (partial failure / lifecycle
+	// retry), Release them before overwriting the globals (old path leaked the
+	// old VB/IB on overwrite).
+	if(ms_vertexBuf){
+		((IDirect3DVertexBuffer9*)ms_vertexBuf)->Release();
+		ms_vertexBuf = NULL;
+	}
+	if(ms_indexBuf){
+		((IDirect3DIndexBuffer9*)ms_indexBuf)->Release();
+		ms_indexBuf = NULL;
+	}
+
+	IDirect3DVertexBuffer9 *vbuf = NULL;
+	IDirect3DIndexBuffer9 *ibuf = NULL;
+	HRESULT hrv = d3d9device->CreateVertexBuffer(MAXDROPS * 4 * sizeof(VertexTex2), D3DUSAGE_WRITEONLY, DROPFVF, D3DPOOL_MANAGED, &vbuf, nullptr);
+	HRESULT hri = FAILED(hrv) ? E_FAIL : d3d9device->CreateIndexBuffer(MAXDROPS * 6 * sizeof(short), D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ibuf, nullptr);
+	if(FAILED(hrv) || vbuf == NULL || FAILED(hri) || ibuf == NULL){
+		dbglog("[NeoDrops] InitialiseRender: VB/IB creation failed (hrv=%08X hri=%08X vb=%p ib=%p)",
+			(unsigned)hrv, (unsigned)hri, (void*)vbuf, (void*)ibuf);
+		if(vbuf) vbuf->Release();
+		if(ibuf) ibuf->Release();
+		return;
+	}
+	RwUInt16 *idx = NULL;
+	if(FAILED(ibuf->Lock(0, 0, (void**)&idx, 0)) || idx == NULL){
+		dbglog("[NeoDrops] InitialiseRender: IB lock failed");
+		ibuf->Release();
+		vbuf->Release();
+		return;
+	}
 	for(int i = 0; i < MAXDROPS; i++){
 		idx[i * 6 + 0] = i * 4 + 0;
 		idx[i * 6 + 1] = i * 4 + 1;
@@ -346,20 +484,47 @@ WaterDrops::InitialiseRender(RwCamera *cam)
 	}
 	ibuf->Unlock();
 
-	// We'll use the postfx frontbuffer as raster
-	ms_tex = RwTextureCreate(nil);
-	ms_tex->filterAddressing = 0x3302;
+	// We'll use the postfx frontbuffer as raster. Created with a nil raster;
+	// Render borrows pRasterFrontBuffer via a raw field store. If creation
+	// fails, release the freshly created VB/IB (old code leaked both and
+	// retried on the next Process, overwriting the globals).
+	if(ms_tex == NULL){
+		ms_tex = RwTextureCreate(nil);
+		if(ms_tex == NULL){
+			dbglog("[NeoDrops] InitialiseRender: RwTextureCreate failed");
+			ibuf->Release();
+			vbuf->Release();
+			return;
+		}
+		ms_tex->filterAddressing = 0x3302;
+	}
 
+	// Publish only after every allocation succeeded.
+	ms_vertexBuf = vbuf;
+	ms_indexBuf = ibuf;
 	ms_initialised = 1;
 }
 
 void
 WaterDrops::Process()
 {
+	NeoDropsEnsureDeviceCurrent();
 	// In case resolution changes
+	if(!Scene.camera || !Scene.camera->frameBuffer){
+		ms_enabled = false;
+		ms_movingEnabled = false;
+		return;
+	}
 	ms_fbWidth = Scene.camera->frameBuffer->width;
 	ms_fbHeight = Scene.camera->frameBuffer->height;
+	if(ms_fbWidth <= 0 || ms_fbHeight <= 0){
+		ms_enabled = false;
+		ms_movingEnabled = false;
+		return;
+	}
 	scaling = ms_fbHeight / 480.0f;
+	if(scaling <= 0.0f)
+		scaling = 1.0f;
 
 	if(!ms_initialised)
 		InitialiseRender(Scene.camera);
@@ -373,7 +538,13 @@ void
 WaterDrops::CalculateMovement(void)
 {
 	RwMatrix *modelMatrix;
-	modelMatrix = &RwCameraGetFrame(Scene.camera)->modelling;
+	RwFrame *camFrame = RwCameraGetFrame(Scene.camera);
+	if(camFrame == NULL){
+		ms_enabled = false;
+		ms_movingEnabled = false;
+		return;
+	}
+	modelMatrix = &camFrame->modelling;
 	RwV3dSub(&ms_posDelta, &modelMatrix->pos, &ms_lastPos);
 	ms_distMoved = RwV3dLength(&ms_posDelta);
 	// RwV3d pos;
@@ -395,7 +566,7 @@ WaterDrops::CalculateMovement(void)
 	bool carlookdirection = 0;
 	if(mode == MODE_1STPERSON && FindPlayerVehicle(-1, 0)){
 		CPad *p = CPad::GetPad(0);
-		if(p->GetLookBehindForCar() || p->GetLookLeft() || p->GetLookRight())
+		if(p && (p->GetLookBehindForCar() || p->GetLookLeft() || p->GetLookRight()))
 			carlookdirection = 1;
 	}
 	ms_enabled = !istopdown && !carlookdirection;
@@ -412,13 +583,15 @@ WaterDrops::CalculateMovement(void)
 bool
 WaterDrops::NoDrops(void)
 {
-	return CWeather__UnderWaterness > 0.339731634f || *CEntryExitManager__ms_exitEnterState != 0;
+	return CWeather__UnderWaterness > 0.339731634f ||
+	       (CEntryExitManager__ms_exitEnterState && *CEntryExitManager__ms_exitEnterState != 0);
 }
 
 bool
 WaterDrops::NoRain(void)
 {
-	return CCullZones__CamNoRain() || CCullZones__PlayerNoRain() || *CGame__currArea != 0 || NoDrops();
+	return CCullZones__CamNoRain() || CCullZones__PlayerNoRain() ||
+	       (CGame__currArea && *CGame__currArea != 0) || NoDrops();
 	//	return CCullZones__CamNoRain() || CCullZones__PlayerNoRain() || CWeather__UnderWaterness > 0.0f || *CGame__currArea != 0 || *CEntryExitManager__ms_exitEnterState != 0;
 }
 
@@ -456,6 +629,8 @@ void
 WaterDrops::NewDropMoving(WaterDrop *drop)
 {
 	WaterDropMoving *moving;
+	if(!drop)
+		return;
 	for(moving = ms_dropsMoving; moving < &ms_dropsMoving[MAXDROPSMOVING]; moving++)
 		if(moving->drop == NULL)
 			goto found;
@@ -469,18 +644,52 @@ found:
 void
 WaterDrops::FillScreenMoving(float amount, bool isBlood = false)
 {
-	int n = (ms_vec.z <= 5.0f ? 1.0f : 1.5f)*amount*20.0f;
 	float x, y, time;
 	WaterDrop *drop;
 
-	if(isBlood && !config->neoBloodDrops)
+	if(ms_fbWidth <= 0 || ms_fbHeight <= 0)
 		return;
+	if(!config || (isBlood && !config->neoBloodDrops))
+		return;
+	// NaN/Inf/huge amount guard: the old float->int conversion of NaN/Inf was
+	// UB and a huge n drove a near-unbounded while(n--) placement loop. All
+	// shipped callers pass <= 50 (AddParticle clamps there); clamp to the same
+	// ceiling so normal values are bit-identical.
+	if(!(amount == amount) || amount <= 0.0f)
+		return;
+	if(amount > 50.0f)
+		amount = 50.0f;
+	float nf = (ms_vec.z <= 5.0f ? 1.0f : 1.5f)*amount*20.0f;
+	if(!(nf == nf) || nf <= 0.0f)
+		return;
+	if(nf > MAXDROPS)
+		nf = (float)MAXDROPS;
+	int n = (int)nf;
+
+	// Burst cap: prevent non-rain splash/particle sources from saturating the
+	// moving-drop buffer (700+ quads) during sunny weather hook spam. Rain is
+	// not marked as splash context and is unaffected.
+	if(!NeoDropsLegacyFaithful() && s_splashSpawnContext && !isBlood && ms_numDropsMoving > 120){
+		static int s_capLogCount = 0;
+		static DWORD s_lastOverflowLogMs = 0;
+		DWORD now = GetTickCount();
+		if(s_capLogCount < 16 && (s_lastOverflowLogMs == 0 || NeoDropsTickDelta(now, s_lastOverflowLogMs) > 2000)){
+			s_lastOverflowLogMs = now;
+			s_capLogCount++;
+			dbglog("[WaterDrops] moving-drop cap hit (moving=%d total=%d) throttling splash", ms_numDropsMoving, ms_numDrops);
+		}
+		return;
+	}
+
+	int sizeRange = SC(MAXSIZE) - SC(MINSIZE);
+	if(sizeRange <= 0)
+		sizeRange = 1;
 
 	while(n--)
 		if(ms_numDrops < MAXDROPS && ms_numDropsMoving < MAXDROPSMOVING){
 			x = rand() % ms_fbWidth;
 			y = rand() % ms_fbHeight;
-			time = rand() % (SC(MAXSIZE) - SC(MINSIZE)) + SC(MINSIZE);
+			time = rand() % sizeRange + SC(MINSIZE);
 			if(!isBlood)
 				drop = PlaceNew(x, y, time, 2000.0f, 1);
 			else
@@ -498,6 +707,7 @@ WaterDrops::SprayDrops(void)
 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	};
 
+	// Normal rain path (weather-driven) - keep behavior intact.
 	if(!NoRain() && CWeather__Rain != 0.0f && ms_enabled){
 		int tmp = 180.0f - ms_rainStrength;
 		if(tmp < 40) tmp = 40;
@@ -509,22 +719,46 @@ WaterDrops::SprayDrops(void)
 		FillScreenMoving(0.5f, true);
 	if(ms_splashDuration >= 0){
 		if(ms_numDrops < MAXDROPS){
-			//if(isIII()){
-			//	if(ms_splashObject){
-			//	RwV3d dist;
-			//		RwV3dSub(&dist, &ms_splashObject->matrix.matrix.pos, &ms_lastPos);
-			//		int n = ndrops[ms_splashDuration] * (1.0f - (RwV3dLength(&dist) - 5.0f) / 15.0f);
-			//		while(n--)
-			//			if(ms_numDrops < MAXDROPS){
-			//				float x = rand() % ms_fbWidth;
-			//				float y = rand() % ms_fbHeight;
-			//				float time = rand() % (SC(MAXSIZE) - SC(MINSIZE)) + SC(MINSIZE);
-			//				PlaceNew(x, y, time, 10000.0f, 0);
-			//			}
-			//	}else
-			//		FillScreenMoving(1.0f);
-			//}else
-			FillScreenMoving(1.0f); // VC does STRANGE things here
+			if(NeoDropsLegacyFaithful()){
+				//if(isIII()){
+				//	if(ms_splashObject){
+				//	RwV3d dist;
+				//		RwV3dSub(&dist, &ms_splashObject->matrix.matrix.pos, &ms_lastPos);
+				//		int n = ndrops[ms_splashDuration] * (1.0f - (RwV3dLength(&dist) - 5.0f) / 15.0f);
+				//		while(n--)
+				//			if(ms_numDrops < MAXDROPS){
+				//				float x = rand() % ms_fbWidth;
+				//				float y = rand() % ms_fbHeight;
+				//				float time = rand() % (SC(MAXSIZE) - SC(MINSIZE)) + SC(MINSIZE);
+				//				PlaceNew(x, y, time, 10000.0f, 0);
+				//			}
+				//	}else
+				//		FillScreenMoving(1.0f);
+				//}else
+				FillScreenMoving(1.0f); // VC does STRANGE things here
+			}else{
+				// Rate-limit splash spawns (wall-clock, wrap-safe) and cap burst
+				// so one accepted splash can't saturate the 2000-drop buffer in
+				// sunny weather (hydrant/fountain/water-splash hook spam).
+				DWORD now = GetTickCount();
+				const DWORD kSplashSpawnIntervalMs = 120;
+				const int kSplashMaxActive = 120;
+				const int kSplashBurstMaxDrops = 80;
+				if(s_splashBurstWindowMs == 0 || NeoDropsTickDelta(now, s_splashBurstWindowMs) > 1000){
+					s_splashBurstWindowMs = now;
+					s_splashDropsThisBurst = 0;
+				}
+				if((s_lastSplashSpawnMs == 0 || NeoDropsTickDelta(now, s_lastSplashSpawnMs) >= kSplashSpawnIntervalMs)
+				   && ms_numDropsMoving < kSplashMaxActive
+				   && s_splashDropsThisBurst < kSplashBurstMaxDrops){
+					s_lastSplashSpawnMs = now;
+					s_splashDropsThisBurst += 20; // approx drops per FillScreenMoving(1.0)
+					bool prev = s_splashSpawnContext;
+					s_splashSpawnContext = true;
+					FillScreenMoving(1.0f);
+					s_splashSpawnContext = prev;
+				}
+			}
 		}
 		ms_splashDuration--;
 	}
@@ -533,7 +767,7 @@ WaterDrops::SprayDrops(void)
 void
 WaterDrops::NewTrace(WaterDropMoving *moving)
 {
-	if(ms_numDrops < MAXDROPS){
+	if(moving && moving->drop && ms_numDrops < MAXDROPS){
 		moving->dist = 0.0f;
 		PlaceNew(moving->drop->x, moving->drop->y, SC(MINSIZE), 500.0f, 1, moving->drop->r, moving->drop->g, moving->drop->b);
 	}
@@ -639,6 +873,11 @@ WaterDrops::AddToRenderList(WaterDrop *drop)
 	float v1_1, v1_2;
 	float tmp;
 
+	// VB holds exactly MAXDROPS quads; never write past it even if the drop
+	// counters ever drift (each call writes 4 vertices).
+	if(drop == NULL || ms_vertPtr == NULL || ms_numBatchedDrops >= MAXDROPS)
+		return;
+
 	tmp = drop->uvsize*(300.0f - 40.0f) + 40.0f;
 	u1_1 = drop->x + ms_xOff - tmp;
 	v1_1 = drop->y + ms_yOff - tmp;
@@ -669,6 +908,9 @@ WaterDrops::AddToRenderList(WaterDrop *drop)
 void
 WaterDrops::Render(void)
 {
+	NeoDropsEnsureDeviceCurrent();
+	if(d3d9device == NULL)
+		return;
 	bool nofirstperson = FindPlayerVehicle(-1, 0) == 0 && getCamMode() == MODE_1STPERSON;
 	if(!ms_enabled || ms_numDrops <= 0 || nofirstperson || CCutsceneMgr__ms_running)
 		return;
@@ -679,13 +921,35 @@ WaterDrops::Render(void)
 		return;
 	}
 
+	// Guard all GPU/texture dependencies before AddToRenderList derefs the
+	// front-buffer raster dims and before vbuf/ms_tex/ms_maskTex are used.
+	if(!ms_initialised || !ms_vertexBuf || !ms_indexBuf || !ms_tex || !ms_maskTex ||
+	   !CPostEffects::pRasterFrontBuffer ||
+	   CPostEffects::pRasterFrontBuffer->width <= 0 || CPostEffects::pRasterFrontBuffer->height <= 0){
+		if(dbglog_throttle("neodrops_skip"))
+			dbglog("[NeoDrops] render skipped: init=%d vb=%p ib=%p tex=%p mask=%p fb=%p %dx%d",
+				ms_initialised, ms_vertexBuf, ms_indexBuf, (void*)ms_tex, (void*)ms_maskTex,
+				(void*)CPostEffects::pRasterFrontBuffer,
+				CPostEffects::pRasterFrontBuffer ? CPostEffects::pRasterFrontBuffer->width : 0,
+				CPostEffects::pRasterFrontBuffer ? CPostEffects::pRasterFrontBuffer->height : 0);
+		return;
+	}
+
 	IDirect3DVertexBuffer9 *vbuf = (IDirect3DVertexBuffer9*)ms_vertexBuf;
-	vbuf->Lock(0, 0, (void**)&ms_vertPtr, 0);
+	ms_vertPtr = NULL;
+	HRESULT lockHr = vbuf->Lock(0, 0, (void**)&ms_vertPtr, 0);
+	if(FAILED(lockHr) || ms_vertPtr == NULL){
+		ms_vertPtr = NULL;
+		if(dbglog_throttle("neodrops_lock"))
+			dbglog("[NeoDrops] render skipped: VB lock failed hr=0x%08X", (unsigned)lockHr);
+		return;
+	}
 	ms_numBatchedDrops = 0;
 	for(WaterDrop *drop = &ms_drops[0]; drop < &ms_drops[MAXDROPS]; drop++)
 		if(drop->active)
 			AddToRenderList(drop);
 	vbuf->Unlock();
+	ms_vertPtr = NULL;
 
 	ms_tex->raster = CPostEffects::pRasterFrontBuffer;
 	CPostEffects::UpdateFrontBuffer();
@@ -747,6 +1011,7 @@ WaterDrops::Render(void)
 			CPostEffects::pRasterFrontBuffer ? CPostEffects::pRasterFrontBuffer->width : 0,
 			CPostEffects::pRasterFrontBuffer ? CPostEffects::pRasterFrontBuffer->height : 0);
 
+	RwD3D9SetTexture(NULL, 0);
 	RwD3D9SetTexture(NULL, 1);
 	RwD3D9SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 	RwD3D9SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
@@ -779,15 +1044,19 @@ WaterDrops::FillScreen(int n)
 	float x, y, time;
 	WaterDrop *drop;
 
-	if(!ms_initialised)
+	if(!ms_initialised || ms_fbWidth <= 0 || ms_fbHeight <= 0)
 		return;
-	ms_numDrops = 0;
+	if(n > MAXDROPS) n = MAXDROPS;
+	int sizeRange = SC(MAXSIZE) - SC(MINSIZE);
+	if(sizeRange <= 0)
+		sizeRange = 1;
+	Clear();	// resets drops + moving list/count together (stale moving ptr fix)
 	for(drop = &ms_drops[0]; drop < &ms_drops[MAXDROPS]; drop++){
 		drop->active = 0;
 		if(drop < &ms_drops[n]){
 			x = rand() % ms_fbWidth;
 			y = rand() % ms_fbHeight;
-			time = rand() % (SC(MAXSIZE) - SC(MINSIZE)) + SC(MINSIZE);
+			time = rand() % sizeRange + SC(MINSIZE);
 			PlaceNew(x, y, time, 2000.0f, 1);
 		}
 	}
@@ -800,6 +1069,14 @@ WaterDrops::Clear(void)
 	for(drop = &ms_drops[0]; drop < &ms_drops[MAXDROPS]; drop++)
 		drop->active = 0;
 	ms_numDrops = 0;
+	// Clear the moving list too: it holds raw WaterDrop* into ms_drops. The
+	// old Clear only deactivated the drops, so entries stayed non-NULL (and
+	// ms_numDropsMoving drifted) whenever ProcessMoving was gated off
+	// (!ms_movingEnabled), permanently consuming moving slots.
+	WaterDropMoving *moving;
+	for(moving = ms_dropsMoving; moving < &ms_dropsMoving[MAXDROPSMOVING]; moving++)
+		moving->drop = NULL;
+	ms_numDropsMoving = 0;
 }
 
 void
@@ -807,4 +1084,38 @@ WaterDrops::Reset(void)
 {
 	Clear();
 	ms_splashDuration = -1;
+	s_lastSplashAcceptMs = 0;
+	s_lastSplashSpawnMs = 0;
+	s_splashDropsThisBurst = 0;
+	s_splashBurstWindowMs = 0;
+	s_waterDropsSuppressed = 0;
+	s_splashSpawnContext = false;
+}
+
+// Device Reset / device-recreate cleanup (called from ReleaseNeoCarPipeResources
+// via postfx OnDeviceReset, before IDirect3DDevice9::Reset). Releases the two
+// COM buffers and detaches the borrowed front-buffer raster from ms_tex;
+// Process re-initialises the pair lazily on the next frame.
+void
+NeoWaterDropsReleaseDeviceResources(void)
+{
+	if(WaterDrops::ms_vertexBuf){
+		((IDirect3DVertexBuffer9*)WaterDrops::ms_vertexBuf)->Release();
+		WaterDrops::ms_vertexBuf = NULL;
+	}
+	if(WaterDrops::ms_indexBuf){
+		((IDirect3DIndexBuffer9*)WaterDrops::ms_indexBuf)->Release();
+		WaterDrops::ms_indexBuf = NULL;
+	}
+	// ms_tex is an engine-lifetime RwTexture created with a nil raster; Render
+	// borrows pRasterFrontBuffer via a raw field store (no AddRef), so clear
+	// the borrowed pointer (do NOT RwTextureDestroy here: it would free a
+	// raster it does not own).
+	if(WaterDrops::ms_tex)
+		WaterDrops::ms_tex->raster = NULL;
+	WaterDrops::ms_vertPtr = NULL;
+	WaterDrops::ms_numBatchedDrops = 0;
+	WaterDrops::ms_initialised = 0;
+	s_neoDropsDevice = NULL;
+	s_neoDropsDeviceLost = false;
 }

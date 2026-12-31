@@ -6,18 +6,31 @@
 //
 // Registers:
 //   s0: depth texture (INTZ/D24S8)
-//   s1: noise texture (4x4 RGBA8, tiled, WRAP)
+//   s1: unused (was the private 4x4 noise texture)
 //   s2: normal texture (g_normalBufferTex, A8R8G8B8 half-res)
 //   s3: velocity texture (g_velocityTex, A8R8G8B8, RG=velocity XY packed [0,1])
 //   s4: history SSAO (quarter-res RGBA8, previous frame temporal result)
+//   s5: previous-frame depth (bound only when g_prevDepthValid)
+//   s6: previous-frame normal (bound only when g_prevNormalValid)
 //
 // Constants:
 //   c0: ssaoParams = {radius, power, noiseScale, temporalBlend}
 //   c1: screenSize = {quarterW, quarterH, 1/quarterW, 1/quarterH}
 //   c2: projInfo = {recipViewWindow.x, recipViewWindow.y, -n*f/(f-n), f/(f-n)}
+//   c4: histFlags = {prevDepthAvail, disocclusionThreshold, prevNormalAvail,
+//                    grain frame counter}
+
+// Shared noise base: canonical hash + the film-grain lattice/hash family.
+// (s1 was the private 4x4 noise texture - no longer sampled.)
+#include "../include/Noise.hlsl"
+// Shared temporal maths (reprojection / depth rejection / blend) - the same
+// header SMAA_Temporal and MotionBlur_Burnout consume.
+#include "../include/TemporalCommon.hlsli"
+// Shared view-space maths (GetViewPos / ProjectToUV / BuildTBN / normal window /
+// 5-tap face normal) - the ONE copy, also used by SSAO and SSAO_VertexDepth.
+#include "SSAO.hlsli"
 
 uniform sampler2D depthTexture   : register(s0);
-uniform sampler2D noiseTexture   : register(s1);
 uniform sampler2D normalTexture  : register(s2);
 uniform sampler2D velocityTexture : register(s3);
 uniform sampler2D historyTexture : register(s4);
@@ -27,7 +40,11 @@ uniform sampler2D prevNormalTexture : register(s6);
 uniform float4 ssaoParams : register(c0);  // x=radius, y=power, z=noiseScale, w=temporalBlend
 uniform float4 screenSize : register(c1);  // x=quarterW, y=quarterH, z=1/quarterW, w=1/quarterH
 uniform float4 projInfo   : register(c2);  // recipViewWindow, -n*f/(f-n), f/(f-n)
-uniform float4 histFlags  : register(c4);  // x=prevDepthAvail, y=disocclusionThreshold, z=prevNormalAvail, w=0
+uniform float4 histFlags  : register(c4);  // x=prevDepthAvail, y=disocclusionThreshold, z=prevNormalAvail, w=grain frame counter
+// Distance-fade band in view-space Z (metres), uploaded by DrawSSAO_Overhaul:
+// AO is kept at/below x, smoothly faded to zero (white = no occlusion) by y.
+// See docs/reports/distant-prop-shimmer.md (distant-prop shimmer root cause).
+uniform float4 fadeParams  : register(c3);  // x=fadeStart (m), y=fadeEnd (m)
 
 struct PS_INPUT
 {
@@ -35,88 +52,28 @@ struct PS_INPUT
 };
 
 // ---------------------------------------------------------------------------
-// Depth -> view-space position reconstruction
-// ---------------------------------------------------------------------------
-float3 GetViewPos(float2 texCoord, float depth)
-{
-    float2 ndc = texCoord * 2.0 - 1.0;
-    ndc.y = -ndc.y;
-    // denom = depth - f/(f-n) is ALWAYS negative for on-screen depths (see
-    // SSAO.hlsl). The old max(denom, 1e-7) clamped it to +eps and produced
-    // viewZ ~ -1e9 garbage everywhere -> broken/blank temporal AO. Guard by
-    // MAGNITUDE only, preserving the sign.
-    float denom = depth - projInfo.w;
-    if(abs(denom) < 1e-9)
-        denom = denom < 0.0 ? -1e-9 : 1e-9;
-    float viewZ = projInfo.z / denom;
-    float2 viewXY = ndc * viewZ * projInfo.xy;
-    return float3(viewXY, viewZ);
-}
-
-// Exact inverse of GetViewPos (same corrected math as SSAO.hlsl): divide by
-// projInfo.xy AND un-flip y. The old samplePos.xy/samplePos.z here fetched
-// every occlusion sample from a mirrored, projection-scaled wrong texel.
-float2 ProjectToUV(float3 viewPos)
-{
-    float invZ = 1.0 / max(viewPos.z, 1e-7);
-    float nx = viewPos.x * invZ / max(projInfo.x, 1e-7);
-    float ny = viewPos.y * invZ / max(projInfo.y, 1e-7);
-    return float2(nx * 0.5 + 0.5, 0.5 - ny * 0.5);
-}
-
-// ---------------------------------------------------------------------------
 // Decode normal from [0,1] -> [-1,1]
 // ---------------------------------------------------------------------------
+float3 DecodeNormalRGB(float3 encoded)
+{
+    return encoded * 2.0 - 1.0;
+}
+
 float3 DecodeNormal(float2 texCoord)
 {
-    float3 normal = tex2D(normalTexture, texCoord).rgb;
-    return normal * 2.0 - 1.0;
+    return DecodeNormalRGB(tex2D(normalTexture, texCoord).rgb);
 }
 
 // ---------------------------------------------------------------------------
-// Reconstruct normal from depth derivatives (5-tap cross pattern)
-// Used as fallback when normal buffer is unavailable.
+// Per-index kernel direction hash (ALU only)
 // ---------------------------------------------------------------------------
-float3 ReconstructNormalFromDepth(float2 texCoord)
+// The old code did a noiseTexture fetch at float2(i * 0.1, 0.0) every
+// iteration - the UV depends only on the loop index. Now it runs on the ONE
+// shared hash family (NoiseHash3 in Noise.hlsl) at a per-index lattice, so
+// SSAO, SSAO_Temporal and the film grain all draw from the same sequence.
+float3 KernelHash(int index)
 {
-    float2 texel = screenSize.zw;
-    float dc = tex2D(depthTexture, texCoord).r;
-    float dl = tex2D(depthTexture, texCoord - float2(texel.x, 0)).r;
-    float dr = tex2D(depthTexture, texCoord + float2(texel.x, 0)).r;
-    float du = tex2D(depthTexture, texCoord - float2(0, texel.y)).r;
-    float dd = tex2D(depthTexture, texCoord + float2(0, texel.y)).r;
-
-    float3 pc = GetViewPos(texCoord, dc);
-    float3 pl = GetViewPos(texCoord - float2(texel.x, 0), dl);
-    float3 pr = GetViewPos(texCoord + float2(texel.x, 0), dr);
-    float3 pu = GetViewPos(texCoord - float2(0, texel.y), du);
-    float3 pd = GetViewPos(texCoord + float2(0, texel.y), dd);
-
-    float3 dx1 = pr - pc;
-    float3 dx2 = pc - pl;
-    float3 dy1 = pd - pc;
-    float3 dy2 = pc - pu;
-
-    float3 dx = (abs(dx1.z) < abs(dx2.z)) ? dx1 : dx2;
-    float3 dy = (abs(dy1.z) < abs(dy2.z)) ? dy1 : dy2;
-
-    return normalize(cross(dx, dy) + 1e-7);
-}
-
-// ---------------------------------------------------------------------------
-// Build TBN matrix from normal + tiled noise
-// ---------------------------------------------------------------------------
-float3x3 BuildTBN(float3 normal, float2 texCoord)
-{
-    // Must tile like SSAO.hlsl: ssaoParams.z = 4/w, needs * screenSize.xy
-    // to become ~4 tiles across the screen. The old scalar multiply sampled
-    // a 0.002-wide UV window = ONE noise texel for the whole frame ->
-    // constant TBN orientation everywhere (bias/blank AO).
-    float2 noiseScale = ssaoParams.z * screenSize.xy;
-    float3 randVec = tex2D(noiseTexture, texCoord * noiseScale).rgb * 2.0 - 1.0;
-    float3 tangent = normalize(randVec - normal * dot(randVec, normal));
-    float3 bitangent = cross(normal, tangent);
-    return float3x3(tangent, bitangent, normal);
+    return NoiseHash3(float2((float)index * 7.0, (float)index * 13.0)) * 2.0 - 1.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,66 +87,107 @@ float4 main(PS_INPUT IN) : COLOR
     if (centerDepth >= 0.999 || centerDepth <= 1e-6)
         return float4(1.0, 1.0, 0.0, 1.0);
 
-    float3 centerPos = GetViewPos(IN.texCoord, centerDepth);
+    float3 centerPos = GetViewPos(IN.texCoord, centerDepth, projInfo);
 
     // --- Normal acquisition: buffer or depth fallback ---
+    // Mirror SSAO.hlsl's validity window: a NULL/unbound buffer decodes to
+    // (-1,-1,-1) (length 1.73), which the old `length < 0.5` check accepted as
+    // valid. Only a sane unit-length normal is normalized and used.
     float3 normal = DecodeNormal(IN.texCoord);
-    if (length(normal) < 0.5)
+    float normalLen = length(normal);
+    if (NormalLengthInWindow(normalLen))
     {
-        normal = ReconstructNormalFromDepth(IN.texCoord);
+        normal /= normalLen;
+    }
+    else
+    {
+        // Depth-derivative fallback. Degeneracy policy is pass-specific:
+        // this pass falls back to the view normal (SSAO.hlsl fails open).
+        float faceLen;
+        float3 faceNormal = ReconstructFaceNormal(IN.texCoord, centerPos,
+                                                  depthTexture, projInfo,
+                                                  screenSize.zw, faceLen);
+        normal = faceLen > SSAO_ZERO_EPS ? faceNormal / faceLen : float3(0.0, 0.0, 1.0);
     }
 
     // --- TBN frame ---
-    float3x3 TBN = BuildTBN(normal, IN.texCoord);
+    // Rotation noise is the film-grain pattern itself (Noise.hlsl NoiseGrain:
+    // IGN hash, 5.588238 px/frame scroll, base + 2 octaves) - the SAME
+    // sequence the film-grain pass draws, so AO dither and grain cannot beat
+    // against each other. It crawls with the frame counter (c4.w, uploaded
+    // from RWSRCGLOBAL(renderFrame); was hard-coded 0).
+    //
+    // QUARTER-RES CAVEAT: pixelCoord is in QUARTER-res pixels here
+    // (screenSize.xy = quarterW/H), so the grain lattice spans 4x the
+    // screen-space distance it does for the full-res film grain and
+    // SSAO.hlsl. Structure and crawl phase match, but exact per-pixel
+    // alignment with the film grain needs FULL-RES coordinates
+    // (texCoord * full width/height), which this pass is not given.
+    float frame = fmod(histFlags.w, 64.0); // mod for fp32 precision
+    float2 pixelCoord = IN.texCoord * screenSize.xy;
+    float2 grainSeed = float2(NoiseGrain(pixelCoord, frame),
+                             NoiseGrain(pixelCoord + 0.5, frame));
+    float3 randVec = NoiseHash3(grainSeed) * 2.0 - 1.0;
+    float3x3 TBN = BuildTBN(normal, randVec);
 
     float occlusion = 0.0;
     float radius = ssaoParams.x;
     float power = ssaoParams.y;
-    float2 noiseScale = ssaoParams.z * screenSize.xy; // same tiling as BuildTBN
 
     // --- 16-sample hemisphere kernel ---
-    float3 rand = tex2D(noiseTexture, IN.texCoord * noiseScale).rgb * 2.0 - 1.0;
-
     for (int i = 0; i < 16; ++i)
     {
-        float3 sample = float3(
-            rand.x * 2.0 - 1.0,
-            rand.y * 2.0 - 1.0,
-            abs(rand.z) * 2.0 - 0.5   // bias towards hemisphere
+        float3 tapHash = KernelHash(i);
+
+        float3 tapSample = float3(
+            tapHash.x * 2.0 - 1.0,
+            tapHash.y * 2.0 - 1.0,
+            abs(tapHash.z) * 2.0 - 0.5   // bias towards hemisphere
         );
-        sample = normalize(sample);
-        sample *= abs(rand.x) * radius;  // FIXED: signed -> abs
-        float3 kernelSample = mul(sample, TBN);
+        float tapLen = length(tapSample);
+        float3 unitSample = tapLen > 1e-7 ? tapSample / tapLen : float3(0.0, 0.0, 1.0);
+        float3 kernelDir = mul(unitSample, TBN);
+        // Kernel length is known analytically: after the normalize above the
+        // sample has length 1, it is scaled by abs(tapHash.x) * radius, and the
+        // TBN is orthonormal - so |kernelDir| == abs(tapHash.x) * radius. Reuse
+        // it instead of recomputing length(kernelDir).
+        float kernelLen = abs(tapHash.x) * radius;
+        float3 kernelSample = kernelDir * kernelLen;
 
         float3 samplePos = centerPos + kernelSample;
 
-        // Project to screen space (exact GetViewPos inverse — see ProjectToUV)
-        float2 sampleCoord = ProjectToUV(samplePos);
+        // Project to screen space (exact GetViewPos inverse - see ProjectToUV)
+        float2 sampleCoord = ProjectToUV(samplePos, projInfo);
 
-        if (sampleCoord.x >= 0.0 && sampleCoord.x <= 1.0 &&
-            sampleCoord.y >= 0.0 && sampleCoord.y <= 1.0)
-        {
-            float sampleDepth = tex2D(depthTexture, sampleCoord).r;
-            // Invalid/sky depth is not an occluder (parity with SSAO.hlsl)
-            if (sampleDepth <= 1e-6 || sampleDepth >= 1.0)
-                continue;
-            float3 sampleViewPos = GetViewPos(sampleCoord, sampleDepth);
+        // Branchless guards. The old `if (samplePos.z > 1e-7) { if (in bounds)
+        // { if (invalid depth) continue; ... } }` put non-uniform control flow
+        // inside the loop, which forced FXC to fully unroll (1363 slots vs the
+        // 512 guaranteed by ps_3_0 -> CreatePixelShader could fail -> SSAO
+        // silently off). Every rejection is now a 0/1 mask multiply, so the
+        // rep loop survives (well under 512 slots) and the result is identical
+        // for valid inputs.
+        float zMask = step(1e-7, samplePos.z);
+        float2 inside = step(float2(0.0, 0.0), sampleCoord) *
+                        step(sampleCoord, float2(1.0, 1.0));
+        float boundsMask = inside.x * inside.y;
 
-            // Range check and angle-aware occlusion
-            float diff = length(sampleViewPos - centerPos);
-            float rangeCheck = smoothstep(radius, 0.0, diff);  // FIXED: inverted
-            // Guard normalize(): zero-length kernel direction = NaN in SM3.0
-            // (NaN propagates black through the multiply composite).
-            float3 sdir = samplePos - centerPos;
-            float slen = length(sdir);
-            float nDotS = slen > 1e-7 ? max(dot(normal, sdir / slen), 0.0) : 0.0;
-            // Compare against the kernel-LIFTED point (hemisphere test),
-            // matching SSAO.hlsl — centerPos over-occludes on tilted surfaces.
-            occlusion += rangeCheck * step(sampleViewPos.z, samplePos.z) * nDotS;
-        }
+        float sampleDepth = tex2D(depthTexture, sampleCoord).r;
+        // Invalid/sky depth (<= 1e-6 or >= 1.0) is not an occluder
+        // (parity with SSAO.hlsl); strict bounds kept as < 1.0.
+        float depthMask = step(1e-6, sampleDepth) * (1.0 - step(1.0, sampleDepth));
 
-        // Advance noise for next sample
-        rand = tex2D(noiseTexture, float2(i * 0.1, 0.0)).rgb * 2.0 - 1.0;
+        float3 sampleViewPos = GetViewPos(sampleCoord, sampleDepth, projInfo);
+
+        // Range check and angle-aware occlusion
+        float sampleDist = length(sampleViewPos - centerPos);
+        float rangeCheck = smoothstep(radius, 0.0, sampleDist);  // FIXED: inverted
+        // Guard the normal dot: a zero kernel length would make kernelDir
+        // meaningless (NaN through the multiply composite in SM3.0).
+        float normalDotDir = kernelLen > 1e-7 ? max(dot(normal, kernelDir), 0.0) : 0.0;
+        // Compare against the kernel-LIFTED point (hemisphere test),
+        // matching SSAO.hlsl - centerPos over-occludes on tilted surfaces.
+        occlusion += zMask * boundsMask * depthMask *
+                     rangeCheck * step(sampleViewPos.z, samplePos.z) * normalDotDir;
     }
 
     // saturate BEFORE pow: a negative/NaN base makes pow() NaN in SM3.0 and
@@ -197,64 +195,97 @@ float4 main(PS_INPUT IN) : COLOR
     occlusion = saturate(1.0 - (occlusion / 16.0));
     occlusion = pow(occlusion, max(power, 1e-3));
 
-    // --- Temporal reprojection ---
-    float2 velocity = tex2D(velocityTexture, IN.texCoord).rg;
-    // Decode velocity from [0,1] to [-1,1]
-    velocity = velocity * 2.0 - 1.0;
+    // --- Distance fade: distant props must receive NO AO (shimmer fix) ------
+    // Root cause (docs/reports/distant-prop-shimmer.md): this pass had no
+    // view-distance term at all - only the per-sample world-space rangeCheck
+    // (radius metres) - so every pixel out to the far plane got full AO. At
+    // large view-Z the 16-tap kernel footprint collapses toward sub-texel, the
+    // normals come from QUARTER-res depth derivatives (normalBuf is off), and
+    // the per-frame grain rotation (histFlags.w = renderFrame, lines above)
+    // re-rolls the kernel every frame. With ssaoTemporalEnable=0 (c0.w==0,
+    // early-out below) there is no history to average that out, so the
+    // multiply composite (scene x ao) crawls across distant props = shimmer.
+    // Fade to white (1.0 = no occlusion) over [fadeStart, fadeEnd] view-Z.
+    //   * `centerPos.z > fadeStart` guard: at/below the band start the lerp
+    //     never executes -> near-field AO is byte-identical to before.
+    //   * fadeT >= 1.0 writes an exact 1.0 (no lerp rounding) past the end.
+    //   * Degenerate band (end <= start, bad upload) is widened by 1 m so
+    //     smoothstep can never divide by zero (SM3.0 NaN -> black frame).
+    if (centerPos.z > fadeParams.x)
+    {
+        float fadeEnd = max(fadeParams.y, fadeParams.x + 1.0);
+        float fadeT = smoothstep(fadeParams.x, fadeEnd, centerPos.z);
+        occlusion = (fadeT >= 1.0) ? 1.0 : lerp(occlusion, 1.0, fadeT);
+    }
 
-    float2 prevUV = IN.texCoord - velocity;
+    // --- Temporal reprojection ---
+    // Temporal disabled / no-history path: c0.w is the history blend weight.
+    // C++ uploads 0 when ssaoTemporalEnable is off (accepted baseline) or when
+    // history/prev-depth is invalid, so no history can be blended. Skip
+    // velocity/history/prev-depth/prev-normal sampling and return the
+    // current-frame AO only. Occlusion is identical to the previous no-history
+    // result; confidence is set to 1.0 (history is not consumed when w==0).
+    if (ssaoParams.w <= 0.0)
+        return float4(occlusion, 1.0, 0.0, 1.0);
+
+    // s3 (velocity) is bound only when g_velocityTex exists (postfx.cpp leaves
+    // the stage empty otherwise). Decode [0,1] -> [-1,1] and reject the values
+    // an unbound/stale read produces: black decodes to (-1,-1), white to
+    // (1,1) - both implausible UV offsets that mirror the reprojection. NaN
+    // fails the comparison too and falls back to zero. A real velocity is a
+    // small UV delta, so valid data keeps its exact math.
+    // Decode / gate / reproject are TemporalCommon.hlsli (shared with
+    // SMAA_Temporal and MotionBlur_Burnout).
+    float2 velocity = Temporal_SanitizeVelocity(
+        Temporal_DecodeVelocity(tex2D(velocityTexture, IN.texCoord).rg), 0.999);
+
+    float2 prevUV = Temporal_ReprojectUV(IN.texCoord, velocity);
 
     // Confidence: how likely the history sample is valid
     float confidence = 1.0;
-    // Disocclusion: if previous UV is off-screen, zero out history
-    if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0)
+    // Disocclusion: if previous UV is off-screen, zero out history.
+    // Positive-form test so NaN UVs are rejected too.
+    if (Temporal_UVInBounds(prevUV) < 0.5)
     {
         confidence = 0.0;
     }
     else
     {
-        // Also check depth consistency for disocclusion
-        float prevDepth = tex2D(depthTexture, prevUV).r;
-        float4 history = tex2D(historyTexture, prevUV);
-        float historyOcclusion = history.r;
+        // Also check depth consistency for disocclusion.
+        float4 historySample = tex2D(historyTexture, prevUV);
 
-        // Compute expected depth from reprojection
-        float2 prevVel = tex2D(velocityTexture, prevUV).rg * 2.0 - 1.0;
-        float depthDiff = abs(centerDepth - prevDepth);
-        confidence = 1.0 - smoothstep(0.001, 0.05, depthDiff);
-        confidence *= history.a;  // multiply by history confidence
+        // Carry the history's own confidence (.g, written by the return).
+        confidence = historySample.g;
 
-        // ---- T5: Depth-aware disocclusion using previous-frame depth (s5) ----
-        // Gate on histFlags.x (prevDepthAvail)
+        // Depth-based history rejection is only meaningful against the
+        // PREVIOUS-frame depth (s5). The current depth buffer at prevUV is
+        // THIS frame's geometry: on a disocclusion it matches the center and
+        // history was never rejected. s5 is bound only when g_prevDepthValid,
+        // which is exactly histFlags.x, so gate the whole test on it - never
+        // fall back to the current-frame depth (that was the AN1 #20 bug: the
+        // old unconditional `prevDepth = tex2D(depthTexture, prevUV)` let the
+        // test compare a frame against itself).
         if (histFlags.x > 0.5)
         {
-            float prevFrameDepth = tex2D(prevDepthTexture, prevUV).r;
-            // Linearize both depths with the signed denominator guard
-            // (the old max(denom, 1e-7) inverted the sign -> garbage delta
-            // -> confidence killed everywhere -> history behaved randomly).
-            float dcDenom = centerDepth - projInfo.w;
-            if(abs(dcDenom) < 1e-9) dcDenom = dcDenom < 0.0 ? -1e-9 : 1e-9;
-            float pvDenom = prevFrameDepth - projInfo.w;
-            if(abs(pvDenom) < 1e-9) pvDenom = pvDenom < 0.0 ? -1e-9 : 1e-9;
-            float curViewZ  = projInfo.z / dcDenom;
-            float prevViewZ = projInfo.z / pvDenom;
-            float depthDelta = abs(curViewZ - prevViewZ);
-            // Normalize by current viewZ with epsilon guard
-            float normDepthDelta = depthDelta / max(abs(curViewZ), 1e-7);
-            // If disoccluded (depth jump exceeds threshold), push blend toward current frame
-            if (normDepthDelta > histFlags.y)
-            {
-                confidence = 0.0;
-            }
+            float prevDepth = tex2D(prevDepthTexture, prevUV).r;
+
+            confidence *= Temporal_DepthConfidence(centerDepth, prevDepth);
+
+            // ---- T5: Depth-aware disocclusion using previous-frame depth ----
+            // centerPos.z IS GetViewPos's view-Z (same signed-denominator
+            // guard), already computed above - no second linearization.
+            // Linearize the prev depth with the SAME signed guard.
+            float prevViewZ = Temporal_LinearizeViewZ(prevDepth, projInfo);
+            confidence *= Temporal_DisocclusionWeight(centerPos.z, prevViewZ, histFlags.y);
         }
 
         // ---- T7: Normal history rejection using previous-frame normal (s6) ----
         // Gate on histFlags.z (prevNormalAvail)
         if (histFlags.z > 0.5)
         {
-            float3 prevNormal = tex2D(prevNormalTexture, prevUV).rgb * 2.0 - 1.0;
-            float normalDiff = 1.0 - saturate(dot(normal, prevNormal));
-            if (normalDiff > 0.5)
+            float3 prevNormal = DecodeNormalRGB(tex2D(prevNormalTexture, prevUV).rgb);
+            float normalMismatch = 1.0 - saturate(dot(normal, prevNormal));
+            if (normalMismatch > 0.5)
             {
                 confidence *= 0.25;  // heavily reduce history weight
             }
@@ -265,9 +296,7 @@ float4 main(PS_INPUT IN) : COLOR
         // disocclusion (helicopter blades, camera whipping past geometry).
         // The old max(confidence, 0.1) kept ~10% stale history every frame
         // and left ghost trails behind moving cutouts.
-        float temporalBlend = ssaoParams.w;
-        float confidenceWeight = confidence;
-        occlusion = lerp(occlusion, historyOcclusion, temporalBlend * confidenceWeight);
+        occlusion = lerp(occlusion, historySample.r, ssaoParams.w * confidence);
     }
 
     // Clamp output

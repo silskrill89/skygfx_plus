@@ -1,0 +1,18 @@
+# ls_rc_freeway_ptp.race - Freeway pack: LS to Red County freeway point-to-point
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=ls_rc_freeway_ptp
+title=LS to Red County Freeway Run
+mode=pointtopoint
+territory=countryside
+class_mask=D|C|B
+laps=0
+route=routes/ls_rc_freeway_ptp.route
+entry=1957.5,-1180.0,32.0,3.0
+entry=1962.5,-1180.0,32.0,3.0
+entry=1957.5,-1185.0,32.0,3.0
+entry=1962.5,-1185.0,32.0,3.0
+reward_cash=7500
+reward_car=
+series=freeway_club
+unlock=tier:1

@@ -1,0 +1,34 @@
+# roads_ls_extension.ipl - W07 original-authored LS district extension IPL rows (text, SA IPL-compatible)
+# Format: inst section, 11 fields: id, modelname, interior, x, y, z, rx, ry, rz, flags, lod
+# IDs: 19900-19923 (must match roads_ls_extension.ide; 1 instance per definition in v1).
+# STATUS: ILLUSTRATIVE / UNVERIFIED PLACEMENT - coordinates are placeholders near east/south LS,
+#         NOT road-accurate, NOT drive-tested; no coordinate is claimed road-accurate (plan line 189).
+# No COL collision data in repo (see README.md collision risk; W09 audit).
+# Rollback: worldAssetPackEnable=0.
+
+inst
+19900, ls_ext_road_a, 0, 2700.0, -1300.0, 20.0, 0.0, 0.0, 90.0, 0, 0
+19901, ls_ext_road_b, 0, 2700.0, -1350.0, 20.0, 0.0, 0.0, 90.0, 0, 0
+19902, ls_ext_road_c, 0, 2760.0, -1260.0, 20.0, 0.0, 0.0, 0.0, 0, 0
+19903, ls_ext_road_curve_a, 0, 2790.0, -1320.0, 20.0, 0.0, 0.0, 45.0, 0, 0
+19904, ls_ext_road_curve_b, 0, 2750.0, -1400.0, 20.0, 0.0, 0.0, 135.0, 0, 0
+19905, ls_ext_road_jct_a, 0, 2700.0, -1280.0, 20.0, 0.0, 0.0, 0.0, 0, 0
+19906, ls_ext_road_jct_b, 0, 2820.0, -1280.0, 20.0, 0.0, 0.0, 0.0, 0, 0
+19907, ls_ext_road_ramp_a, 0, 2660.0, -1300.0, 20.0, 0.0, 0.0, 90.0, 0, 0
+19908, ls_ext_road_ramp_b, 0, 2860.0, -1340.0, 20.0, 0.0, 0.0, 0.0, 0, 0
+19909, ls_ext_road_barrier_a, 0, 2740.0, -1450.0, 20.0, 0.0, 0.0, 0.0, 0, 0
+19910, ls_ext_road_barrier_b, 0, 2800.0, -1200.0, 20.0, 0.0, 0.0, 0.0, 0, 0
+19911, ls_ext_ug_tunnel_a, 0, 2850.0, -1560.0, 6.0, 0.0, 0.0, 90.0, 0, 0
+19912, ls_ext_ug_tunnel_b, 0, 2920.0, -1560.0, 6.0, 0.0, 0.0, 90.0, 0, 0
+19913, ls_ext_ug_tunnel_c, 0, 2990.0, -1560.0, 6.0, 0.0, 0.0, 90.0, 0, 0
+19914, ls_ext_ug_ramp_a, 0, 3020.0, -1500.0, 10.0, 0.0, 0.0, 0.0, 0, 0
+19915, ls_ext_ug_portal_a, 0, 2820.0, -1560.0, 6.0, 0.0, 0.0, 90.0, 0, 0
+19916, ls_ext_air_access_a, 0, 3120.0, -1900.0, 15.0, 0.0, 0.0, 0.0, 0, 0
+19917, ls_ext_air_access_b, 0, 3120.0, -1960.0, 15.0, 0.0, 0.0, 0.0, 0, 0
+19918, ls_ext_air_service_a, 0, 3180.0, -1930.0, 15.0, 0.0, 0.0, 90.0, 0, 0
+19919, ls_ext_port_access_a, 0, 2560.0, -2300.0, 8.0, 0.0, 0.0, 0.0, 0, 0
+19920, ls_ext_port_access_b, 0, 2560.0, -2360.0, 8.0, 0.0, 0.0, 0.0, 0, 0
+19921, ls_ext_port_yard_a, 0, 2620.0, -2330.0, 8.0, 0.0, 0.0, 90.0, 0, 0
+19922, ls_ext_marker_gate_a, 0, 2700.0, -1280.0, 22.0, 0.0, 0.0, 0.0, 0, 0
+19923, ls_ext_marker_start_a, 0, 2720.0, -1320.0, 22.0, 0.0, 0.0, 90.0, 0, 0
+end

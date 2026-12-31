@@ -50,11 +50,7 @@
  *
  * The shader has three passes, chained together as follows:
  *
-<<<<<<< HEAD
  *                           |input|------------------�
-=======
- *                           |input|------------------�
->>>>>>> master
  *                              v                     |
  *                    [ SMAA*EdgeDetection ]          |
  *                              v                     |
@@ -64,11 +60,7 @@
  *                              v                     |
  *                          |blendTex|                |
  *                              v                     |
-<<<<<<< HEAD
  *                [ SMAANeighborhoodBlending ] <------�
-=======
- *                [ SMAANeighborhoodBlending ] <------�
->>>>>>> master
  *                              v
  *                           |output|
  *
@@ -720,9 +712,13 @@ float2 SMAALumaEdgeDetectionPS(float2 texcoord,
     delta.xy = abs(L - float2(Lleft, Ltop));
     float2 edges = step(threshold, delta.xy);
 
-    // Then discard if there is no edge:
+    // No edge: write zero instead of discarding. The edge target is reused as
+    // the neighborhood-blend output (postfx.cpp Pass 2), so a discarded pixel
+    // keeps last frame's blended color in RG and the blend-weight searches
+    // treat it as an edge. Standard SMAA clears edgesTex every frame; this
+    // integration has no clear, so the pass itself must write the zero.
     if (dot(edges, float2(1.0, 1.0)) == 0.0)
-        discard;
+        return edges;
 
     // Calculate right and bottom deltas:
     float Lright = dot(SMAASamplePoint(colorTex, offset[1].xy).rgb, weights);

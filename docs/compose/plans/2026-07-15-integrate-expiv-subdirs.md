@@ -1,3 +1,5 @@
+> [!NOTE] 2026-12-20: all steps completed in the codebase (subdir layout live; SMAA Im2D SEH guards committed aac8478/d0886dd/95cf544; vehicle view-vector + fxParams fixes committed 7b8cf1f/6be76d4). Checkboxes marked retroactively.
+
 # Integrate expIV Changes & Adopt Subdirectory Structure
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use compose:subagent (recommended) or compose:execute to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -135,7 +137,7 @@
 **Files:**
 - Create: `src/core/`, `src/entities/`, `src/extras/`, `src/render/`, `src/rw/`
 
-- [ ] **Step 1: Create directories**
+- [x] **Step 1: Create directories**
 
 ```powershell
 New-Item -ItemType Directory -Path "src\core" -Force
@@ -145,12 +147,12 @@ New-Item -ItemType Directory -Path "src\render" -Force
 New-Item -ItemType Directory -Path "src\rw" -Force
 ```
 
-- [ ] **Step 2: Verify directories exist**
+- [x] **Step 2: Verify directories exist**
 
 Run: `dir src\`
 Expected: 5 new subdirectories visible
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add src/core src/entities src/extras src/render src/rw
@@ -163,7 +165,7 @@ git commit -m "chore: create subdirectory structure matching expIV layout"
 
 **Files:** Move ~55 files from flat src/ into subdirectories per the mapping table above.
 
-- [ ] **Step 1: Move core/ files**
+- [x] **Step 1: Move core/ files**
 
 ```powershell
 Move-Item "src\main.cpp" "src\core\main.cpp"
@@ -173,7 +175,7 @@ Move-Item "src\presets.cpp" "src\core\presets.cpp"
 Move-Item "src\test.cpp" "src\core\test.cpp"
 ```
 
-- [ ] **Step 2: Move entities/ files**
+- [x] **Step 2: Move entities/ files**
 
 ```powershell
 Move-Item "src\chars.cpp" "src\entities\chars.cpp"
@@ -181,7 +183,7 @@ Move-Item "src\chars.h" "src\entities\chars.h"
 Move-Item "src\PlantSurfPropMgr.h" "src\entities\PlantSurfPropMgr.h"
 ```
 
-- [ ] **Step 3: Move extras/ files**
+- [x] **Step 3: Move extras/ files**
 
 ```powershell
 Move-Item "src\wheels.cpp" "src\extras\wheels.cpp"
@@ -195,7 +197,7 @@ Move-Item "src\debugmenu_public.h" "src\extras\debugmenu_public.h"
 Move-Item "src\brdfLibrary.h" "src\extras\brdfLibrary.h"
 ```
 
-- [ ] **Step 4: Move render/ files**
+- [x] **Step 4: Move render/ files**
 
 ```powershell
 Move-Item "src\buildingPipe.cpp" "src\render\buildingPipe.cpp"
@@ -228,7 +230,7 @@ Move-Item "src\EdgeDetection.h" "src\render\EdgeDetection.h"
 Move-Item "src\GrassSystem.h" "src\render\GrassSystem.h"
 ```
 
-- [ ] **Step 5: Move rw/ files**
+- [x] **Step 5: Move rw/ files**
 
 ```powershell
 Move-Item "src\gta.cpp" "src\rw\gta.cpp"
@@ -248,12 +250,12 @@ Move-Item "src\Pools.h" "src\rw\Pools.h"
 Move-Item "src\ModuleList.hpp" "src\rw\ModuleList.hpp"
 ```
 
-- [ ] **Step 6: Verify structure**
+- [x] **Step 6: Verify structure**
 
 Run: `dir /s /b src\*.cpp src\*.h src\*.hpp`
 Expected: all files now under subdirectories, only skygfx.h, neo.cpp, neo.h, shaders.h, main_exports.h, skygfx_bridge.cpp, and Python files remain at root
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add -A src/
@@ -269,7 +271,7 @@ git commit -m "refactor: move source files into subdirectory structure (core/ent
 
 The current `files { "src/*.*" }` only grabs top-level files. Need to recurse into subdirectories.
 
-- [ ] **Step 1: Update files glob**
+- [x] **Step 1: Update files glob**
 
 Replace line 15 in premake5.lua:
 ```lua
@@ -285,7 +287,7 @@ files { "src/render/*.*" }
 files { "src/rw/*.*" }
 ```
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add premake5.lua
@@ -300,24 +302,24 @@ git commit -m "build: update premake5 to include src subdirectories"
 - Create: `src/core/config.cpp` (copy from expIV)
 - Remove: `src/Core.cpp` (replaced by config.cpp)
 
-- [ ] **Step 1: Copy config.cpp from expIV**
+- [x] **Step 1: Copy config.cpp from expIV**
 
 Copy `E:\Dev(dave)\skygfx_plus_expIV\src\core\config.cpp` to `src/core/config.cpp`
 
-- [ ] **Step 2: Compare Core.cpp vs config.cpp**
+- [x] **Step 2: Compare Core.cpp vs config.cpp**
 
 Read both files to understand what changed. The expIV version likely has:
 - Same `readIni()` function with pipeline mapping
 - Same `Config` struct usage
 - May have additional crash handling
 
-- [ ] **Step 3: Remove old Core.cpp**
+- [x] **Step 3: Remove old Core.cpp**
 
 ```powershell
 Remove-Item "src\Core.cpp"
 ```
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/core/config.cpp
@@ -337,7 +339,7 @@ Key changes from expIV to merge:
 2. Add crash pass-through logic in `InitialiseGame_hook`
 3. Add debug logging in `refreshIni`
 
-- [ ] **Step 1: Add crash handling globals**
+- [x] **Step 1: Add crash handling globals**
 
 After line 59 (`int original_bRadiosity = 0;`), add:
 ```cpp
@@ -345,15 +347,15 @@ static volatile int g_allowCrashPassThrough = 0;
 static volatile int crashCount = 0;
 ```
 
-- [ ] **Step 2: Add crash pass-through in InitialiseGame_hook**
+- [x] **Step 2: Add crash pass-through in InitialiseGame_hook**
 
 Find the `__try` block in `InitialiseGame_hook` and add `g_allowCrashPassThrough = 1;` before it, and `g_allowCrashPassThrough = 0;` after `InitialiseGame()` returns and in the `__except` block.
 
-- [ ] **Step 3: Add debug logging in refreshIni**
+- [x] **Step 3: Add debug logging in refreshIni**
 
 In the `refreshIni` function, add `dbglog` calls around `resetValues()` and `refreshMenu()`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/core/main.cpp
@@ -368,7 +370,7 @@ git commit -m "feat: merge crash handling and debug logging from expIV"
 - Move to `src/core/`: `hooks.cpp`, `hooks.h`, `diagnostics.cpp`, `diagnostics.h`, `debugmenu_ui.cpp`
 - **Do NOT inline these into main.cpp** — they stay as separate compilation units
 
-- [ ] **Step 1: Move hooks to core/**
+- [x] **Step 1: Move hooks to core/**
 
 hooks.cpp contains `InstallAllHooks()` and `InjectDelayedPatches()`. Keep separate from main.cpp.
 
@@ -377,20 +379,20 @@ Move-Item "src\hooks.cpp" "src\core\hooks.cpp"
 Move-Item "src\hooks.h" "src\core\hooks.h"
 ```
 
-- [ ] **Step 2: Move diagnostics to core/**
+- [x] **Step 2: Move diagnostics to core/**
 
 ```powershell
 Move-Item "src\diagnostics.cpp" "src\core\diagnostics.cpp"
 Move-Item "src\diagnostics.h" "src\core\diagnostics.h"
 ```
 
-- [ ] **Step 3: Move debugmenu_ui to core/**
+- [x] **Step 3: Move debugmenu_ui to core/**
 
 ```powershell
 Move-Item "src\debugmenu_ui.cpp" "src\core\debugmenu_ui.cpp"
 ```
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/core/hooks.cpp src/core/hooks.h src/core/diagnostics.cpp src/core/diagnostics.h src/core/debugmenu_ui.cpp
@@ -405,14 +407,14 @@ git commit -m "refactor: move experimental-only files to core/ (keep hooks/diagn
 
 The premake5.lua has `includedirs { "src" }`, so `#include "skygfx.h"` resolves from `src/`. Files in subdirectories using `#include "gta.h"` need `includedirs { "src/rw" }` or the include must be `#include "rw/gta.h"`.
 
-- [ ] **Step 1: Check all include directives**
+- [x] **Step 1: Check all include directives**
 
 Search for all `#include "..."` in the moved files. Verify each resolves correctly with the premake include dirs:
 - `src/` (already in includedirs)
 - Files at root: skygfx.h, neo.h, shaders.h, main_exports.h, skygfx_bridge.cpp
 - Files in subdirs: need `includedirs` entries or relative paths
 
-- [ ] **Step 2: Add missing include dirs if needed**
+- [x] **Step 2: Add missing include dirs if needed**
 
 If any includes break, add to premake5.lua:
 ```lua
@@ -423,7 +425,7 @@ includedirs { "src/render" }
 includedirs { "src/rw" }
 ```
 
-- [ ] **Step 3: Commit if changes needed**
+- [x] **Step 3: Commit if changes needed**
 
 ```bash
 git add premake5.lua
@@ -434,17 +436,17 @@ git commit -m "build: add subdirectory include paths for correct header resoluti
 
 ### Task 8: Final verification
 
-- [ ] **Step 1: Verify file count matches**
+- [x] **Step 1: Verify file count matches**
 
 Run: `dir /s /b src\*.cpp src\*.h src\*.hpp | find /c /v ""`
 Expected: should match total from both repos combined (minus removed Core.cpp)
 
-- [ ] **Step 2: Verify no orphaned files at src/ root**
+- [x] **Step 2: Verify no orphaned files at src/ root**
 
 Run: `dir src\*.cpp src\*.h`
 Expected: only skygfx.h, neo.cpp, neo.h, shaders.h, main_exports.h, skygfx_bridge.cpp, and Python files
 
-- [ ] **Step 3: Final commit**
+- [x] **Step 3: Final commit**
 
 ```bash
 git add -A
@@ -460,7 +462,7 @@ git commit -m "chore: complete integration of expIV subdirectory structure"
 
 Copy the restructured `src/` directory from experimental to expIV so both repos share the same subdirectory layout. This allows fixing building issues in expIV with the proper folder structure.
 
-- [ ] **Step 1: Sync src/ to expIV**
+- [x] **Step 1: Sync src/ to expIV**
 
 ```powershell
 # Copy experimental's restructured src/ over expIV's src/
@@ -468,18 +470,18 @@ Copy the restructured `src/` directory from experimental to expIV so both repos 
 robocopy "C:\Dev\shaisse_hub\skygfx_plus\src" "E:\Dev(dave)\skygfx_plus_expIV\src" /MIR /XD .git
 ```
 
-- [ ] **Step 2: Copy updated premake5.lua to expIV**
+- [x] **Step 2: Copy updated premake5.lua to expIV**
 
 ```powershell
 Copy-Item "C:\Dev\shaisse_hub\skygfx_plus\premake5.lua" "E:\Dev(dave)\skygfx_plus_expIV\premake5.lua" -Force
 ```
 
-- [ ] **Step 3: Verify expIV structure**
+- [x] **Step 3: Verify expIV structure**
 
 Run: `dir /s /b "E:\Dev(dave)\skygfx_plus_expIV\src\*.cpp" | find /c /v ""`
 Expected: should match experimental's count
 
-- [ ] **Step 4: Commit in expIV**
+- [x] **Step 4: Commit in expIV**
 
 ```bash
 cd "E:\Dev(dave)\skygfx_plus_expIV"

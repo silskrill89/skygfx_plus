@@ -1,0 +1,15 @@
+# flint_hill_climb_tt.race - Off-road pack: Flint County hill climb time trial
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=flint_hill_climb_tt
+title=Flint County Hill Climb Time Trial
+mode=timetrial
+territory=countryside
+class_mask=D|C|B|A
+laps=0
+route=routes/flint_hill_climb_tt.route
+entry=-422.5,-620.0,32.0,3.0
+reward_cash=5000
+reward_car=
+series=offroad_club
+unlock=tier:1

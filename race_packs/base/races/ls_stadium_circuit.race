@@ -1,0 +1,15 @@
+# LS Stadium Circuit - example circuit race (placeholder coords)
+version=1
+id=ls_stadium_circuit
+title=Stadium Circuit
+mode=circuit
+territory=los_santos
+class_mask=D|C|B
+laps=2
+route=routes/ls_stadium_circuit.route
+entry=2860.0,-1810.0,10.8,3.0
+entry=2865.0,-1815.0,10.8,3.0
+reward_cash=7500
+reward_car=
+series=ls_club
+unlock=ls_done

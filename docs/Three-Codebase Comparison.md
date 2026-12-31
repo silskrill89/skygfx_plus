@@ -278,7 +278,7 @@ aap (original v4.2b) → junior_dr (fork, backup_original/) → skygfx_plus (exp
 | `envShininessMult` | 1.0 | 1.0 | 1.0 | Environment shininess |
 | `envSpecularityMult` | 1.0 | 1.0 | 1.0 | Environment specularity |
 | `envPower` | 20.0 | 20.0 | 20.0 | Environment power |
-| `envFresnel` | 0.7 | 0.7 | 0.7 | Fresnel reflection |
+| `envFresnel` | 0.7 | 0.7 | 0.4 | Fresnel reflection (skygfx_plus modern default 0.4; legacy INI 0.7) |
 | `neoShininessMult` | 1.0 | 1.0 | 1.0 | Neo shininess |
 | `neoSpecularityMult` | 1.0 | 1.0 | 1.0 | Neo specularity |
 | `leedsShininessMult` | 1.0 | 1.0 | 1.0 | Leeds shininess |
@@ -334,22 +334,34 @@ aap (original v4.2b) → junior_dr (fork, backup_original/) → skygfx_plus (exp
 | INI Key | aap Default | junior Default | skygfx_plus Default | Notes |
 |---------|-------------|---------------|-------------------|-------|
 | `smaaEnable` | — | 1 | 1 | Enable SMAA |
-| `smaaPreset` | — | 2 | 3 | Quality (0=LOW, 1=MED, 2=HIGH, 3=ULTRA) |
-| `smaaPredication` | — | 0 | 0 | Depth-based edge detection |
-| `smaaTemporal` | — | 0 | 0 | Temporal AA |
+| `smaaPreset` | — | 2 | 3 (not parsed — padding `_reserved_smaaPreset`; internal constant) | Quality (0=LOW, 1=MED, 2=HIGH, 3=ULTRA) |
+| `smaaPredication` | — | 0 | 0 (not parsed — padding) | Depth-based edge detection |
+| `smaaTemporal` | — | 0 | 0 (not parsed — padding) | Temporal AA |
 
 ### GTA IV Mode
 
 | INI Key | aap Default | junior Default | skygfx_plus Default | Notes |
 |---------|-------------|---------------|-------------------|-------|
-| `ivMode` | — | 0 | 0 | Enable GTA IV mode |
-| `ivDesaturation` | — | 0.3 | 1.0 | Desaturation strength |
+| `ivMode` | — | 0 | alias | skygfx_plus: migration alias for `ivGradeEnable` (renamed 2026-12-24); read-only, no longer written on save |
+| `ivDesaturation` | — | 0.3 | 0.15 | Desaturation strength |
 | `ivGamma` | — | 1.0 | 1.0 | Gamma correction |
-| `ivVignetteIntensity` | — | 0.5 | 0.0 | Vignette intensity |
-| `ivVignetteRadius` | — | 0.5 | 0.75 | Vignette radius |
+| `ivVignetteIntensity` | — | 0.5 | 0.15 | Vignette intensity |
+| `ivVignetteRadius` | — | 0.5 | 0.70 | Vignette radius |
 | `ivVignetteContrast` | — | 2.0 | 1.5 | Vignette contrast |
-| `ivBloomIntensity` | — | 0.15 | 0.0 | Bloom intensity |
-| `ivExposure` | — | 1.0 | 1.0 | Exposure |
+| `ivBloomIntensity` | — | 0.15 | 0.05 | Bloom intensity |
+| `ivExposure` | — | 1.0 | 2.5 | Exposure |
+
+> **Verified 2026-12-26 — defaults drift note:** the `skygfx_plus` default columns in the
+> tables below are an early-snapshot. Current defaults (qualityPreset=3 ULTRA seed + fresh-INI
+> template, `src/core/main_config.cpp`) are: `motionBlurStrength=0.4`, `motionBlurRadial=0.2`,
+> `motionBlurSpeedFactor=0.3`, `sssPostProcessEnable=1` / `Strength=0.2` / `Radius=3.0`,
+> `sssPostProcessThreshold` **not parsed** (retired), `skinEnhanceEnable/hairEnhanceEnable/
+> vegetationEnhanceEnable=1` (wrap 0.4, specPow 24, specStr 0.2, skinSSS 0.3; hair 48 / 0.4 /
+> 0.15; vegSSS 0.2, vegAmbient 1.3), `normalBufferEnable=1` (`normalBufferOffset/Scale`
+> retired — reads commented out), `pipeChainIntensity=0.3`, `enableNormalMaps` and
+> `normalMapBuilding/Vehicle/Debug/DebugMode` **not parsed** (real key `normalMapEnable=0`).
+> The `unified*` block is a dead Config surface (zero INI readers). Authoritative reference:
+> [[INI Configuration]] + `docs/reports/ini-key-audit.md`.
 
 ### Motion Blur (skygfx_plus only)
 

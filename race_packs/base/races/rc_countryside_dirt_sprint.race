@@ -1,0 +1,18 @@
+# rc_countryside_dirt_sprint.race - Off-road pack: Red County countryside dirt sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=rc_countryside_dirt_sprint
+title=Red County Dirt Sprint
+mode=sprint
+territory=countryside
+class_mask=D|C|B
+laps=0
+route=routes/rc_countryside_dirt_sprint.route
+entry=257.5,-180.0,30.0,3.0
+entry=262.5,-180.0,30.0,3.0
+entry=257.5,-185.0,30.0,3.0
+entry=262.5,-185.0,30.0,3.0
+reward_cash=4500
+reward_car=
+series=offroad_club
+unlock=tier:1

@@ -1,3 +1,5 @@
+> [!NOTE] 2026-12-20: all steps completed in the codebase (subdir layout live; SMAA Im2D SEH guards committed aac8478/d0886dd/95cf544; vehicle view-vector + fxParams fixes committed 7b8cf1f/6be76d4). Checkboxes marked retroactively.
+
 # Vehicle Reflection Fix Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -39,11 +41,11 @@
 
 **Fix:** After `VehShaders_GetPaintPBR` (line 1767), if `fxParams.shininess` is still near zero (no MatFX env-map), derive it from the paint glossiness. Then re-upload fxParams to both VS (c21) and PS (c1).
 
-- [ ] **Step 1: Read the exact code block to modify**
+- [x] **Step 1: Read the exact code block to modify**
 
 Read `src/render/vehiclePipe.cpp` lines 1765-1775 to confirm exact insertion point.
 
-- [ ] **Step 2: Add glossiness-derived shininess fallback**
+- [x] **Step 2: Add glossiness-derived shininess fallback**
 
 After line 1767 (`VehShaders_GetPaintPBR` call), insert:
 
@@ -56,7 +58,7 @@ if(fxParams.shininess < 0.01f){
 }
 ```
 
-- [ ] **Step 3: Re-upload fxParams after the glossiness boost block**
+- [x] **Step 3: Re-upload fxParams after the glossiness boost block**
 
 After the existing block at lines 1770-1773 (which boosts glossiness/specular when shininess > 0.2), add re-upload:
 
@@ -66,17 +68,17 @@ RwD3D9SetVertexShaderConstant(21, &fxParams, 1);
 RwD3D9SetPixelShaderConstant(1, &fxParams, 1);
 ```
 
-- [ ] **Step 4: Build**
+- [x] **Step 4: Build**
 
 Run: `python tools/fast_build.py`
 Expected: Build succeeds, ASI deployed to `E:\games\gtasa_skygfx_plus\skygfx.asi`
 
-- [ ] **Step 5: Launch game and verify**
+- [x] **Step 5: Launch game and verify**
 
 Run: PowerShell `Start-Process "E:\games\gtasa_skygfx_plus\gta_sa.exe"` from game directory
 Check: `skygfx_dbg.log` shows VehiclePBR logs with non-zero reflection values
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/render/vehiclePipe.cpp
@@ -102,21 +104,21 @@ after the glossiness boost block so the corrected value reaches the shader."
 - Consumes: skygfx_dbg.log from game runtime
 - Produces: Confirmation that fxParams.y is non-zero for vehicle paint
 
-- [ ] **Step 1: Check log for VehiclePBR entries**
+- [x] **Step 1: Check log for VehiclePBR entries**
 
 Search log for `[VehiclePBR]` lines. Verify:
 - `fxParams.y` (shininess) is non-zero for paint materials (expected: 0.30-0.95 range)
 - No shader null warnings
 - PBRBuilding/PBRVehicle frame logs present
 
-- [ ] **Step 2: Visual verification in-game**
+- [x] **Step 2: Visual verification in-game**
 
 Spawn a vehicle (use trainer or drive to parking lot). Verify:
 - Paint reflections visible at grazing angles
 - Glossy paint (sports cars) shows stronger reflections than matte
 - No black/missing reflection patches on paint surfaces
 
-- [ ] **Step 3: Commit verification result**
+- [x] **Step 3: Commit verification result**
 
 If fix works: no additional commit needed (Task 1 commit covers it)
 If fix needs tuning: adjust the shininess derivation formula and commit
@@ -133,7 +135,7 @@ If fix needs tuning: adjust the shininess derivation formula and commit
 - Consumes: User visual feedback from Task 2
 - Produces: Tuned reflection appearance
 
-- [ ] **Step 1: If reflections too strong, scale shininess down**
+- [x] **Step 1: If reflections too strong, scale shininess down**
 
 ```cpp
 if(fxParams.shininess < 0.01f){
@@ -141,15 +143,15 @@ if(fxParams.shininess < 0.01f){
 }
 ```
 
-- [ ] **Step 2: If reflections too weak, increase ENV_BOOST**
+- [x] **Step 2: If reflections too weak, increase ENV_BOOST**
 
 In `VehiclePBR_Modern.hlsl` line 176: `const float ENV_BOOST = 2.0;` → increase to 3.0
 
-- [ ] **Step 3: Build, deploy, verify**
+- [x] **Step 3: Build, deploy, verify**
 
 Same as Task 1 Steps 4-5
 
-- [ ] **Step 4: Commit tuning**
+- [x] **Step 4: Commit tuning**
 
 ```bash
 git add src/render/vehiclePipe.cpp shaders/ps/VehiclePBR_Modern.hlsl

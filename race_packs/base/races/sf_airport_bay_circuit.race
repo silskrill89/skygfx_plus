@@ -1,0 +1,18 @@
+# sf_airport_bay_circuit.race - Airport pack: SF airport apron circuit (3 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=sf_airport_bay_circuit
+title=SF Airport Bay Circuit
+mode=circuit
+territory=san_fierro
+class_mask=C|B|A
+laps=3
+route=routes/sf_airport_bay_circuit.route
+entry=-1422.5,-260.0,10.5,3.0
+entry=-1417.5,-260.0,10.5,3.0
+entry=-1422.5,-265.0,10.5,3.0
+entry=-1417.5,-265.0,10.5,3.0
+reward_cash=6000
+reward_car=
+series=airport_club
+unlock=ls_done

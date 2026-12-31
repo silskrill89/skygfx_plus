@@ -1,0 +1,18 @@
+# ls_freeway_loop_circuit.race - Freeway pack: LS downtown freeway loop circuit (2 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=ls_freeway_loop_circuit
+title=LS Freeway Loop Circuit
+mode=circuit
+territory=los_santos
+class_mask=C|B|A
+laps=2
+route=routes/ls_freeway_loop_circuit.route
+entry=2247.5,-1500.0,28.0,3.0
+entry=2252.5,-1500.0,28.0,3.0
+entry=2247.5,-1505.0,28.0,3.0
+entry=2252.5,-1505.0,28.0,3.0
+reward_cash=8000
+reward_car=
+series=freeway_club
+unlock=tier:1

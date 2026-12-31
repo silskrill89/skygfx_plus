@@ -1,0 +1,14 @@
+# LS Downtown Sprint - example sprint race (placeholder coords)
+version=1
+id=ls_downtown_sprint
+title=Downtown Sprint
+mode=sprint
+territory=los_santos
+class_mask=D|C
+laps=0
+route=routes/ls_downtown_sprint.route
+entry=2450.0,-1680.0,13.5,3.0
+reward_cash=5000
+reward_car=
+series=ls_club
+unlock=ls_done

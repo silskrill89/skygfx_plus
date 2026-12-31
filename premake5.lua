@@ -1,3 +1,44 @@
+--[[
+================================================================================
+  !!  DO NOT RUN PREMAKE ON THIS REPOSITORY  !!
+  This file is a DECOY / historical artifact, not the build definition.
+================================================================================
+
+  The real project is HAND-MAINTAINED at:  build/skygfx.vcxproj
+  (plus build/skygfx.sln, build/skygfx.vcxproj.filters, build/skygfx.vcxproj.user)
+
+  Running `premake5.cmd` (which invokes `premake5 vs2015`) or `premake5.exe`
+  will OVERWRITE that hand-tuned project with a generated one that is wrong
+  in every way that matters:
+
+    - PlatformToolset:  generates VS2015/v140  ->  real project is v143 (VS2022)
+    - WindowsTargetPlatformVersion: real project pins 10.0.19041.0
+    - OutDir:           real project outputs straight to
+                        E:\games\gtasa_skygfx_plus\ (with a post-build copy
+                        to skygfx.asi) -> premake would emit bin/<config>
+    - Include dirs:     the real project adds plugin-sdk, normalmap_byDK,
+                        GTASource RE headers, third_party/bullet, etc.
+    - Shaders:          premake uses `for /r ... /E main` loops, which cannot
+                        express the per-file entry points in
+                        tools/fast_build.py's multi_entry list
+                        (VehiclePBR_Modern.hlsl has 7 entry points).
+    - File list:        the real project is the source of truth for compiled
+                        and excluded files.
+
+  The actual build path is:   python tools/fast_build.py
+  See:                        docs/Build System.md  ("premake5.lua is a decoy")
+
+  On `location`: it is NOT safe to "fix" by moving it.  `location "build"`
+  is what puts the generated project on top of the real one, but the
+  prebuild/postbuild commands below use paths relative to the project file
+  (`../resources/cso`, `../shaders/...`).  Moving the location to a scratch
+  dir would silently break those relative paths unless they are all rewritten,
+  and it would still leave a second, stale project definition that somebody
+  could build by mistake.  Since premake is no longer part of the pipeline,
+  the correct fix is to not run it at all (this comment + the docs).
+================================================================================
+]]
+
 workspace "skygfx"
 	configurations { "Release", "Debug" }
 	location "build"
@@ -45,8 +86,6 @@ files { "E:/SDKs/imgui-master/*.cpp" }
 	includedirs { os.getenv("RWSDK36") }
    
 	prebuildcommands {
-		-- Stochastic shaders (ps_2_a)
-		"for /r \"../shaders/ps/2_a/\" %%f in (*.hlsl) do \"%DXSDK_DIR%\\Utilities\\bin\\x86\\fxc.exe\" /T ps_3_0 /nologo /E main /Fo ../resources/cso/%%~nf.cso %%f",
 		-- Bundled building PS
 		"\"%DXSDK_DIR%\\Utilities\\bin\\x86\\fxc.exe\" /T ps_3_0 /nologo /E main_simple /Fo ../resources/cso/buildingPipePS.cso \"../shaders/buildingPipePS.hlsl\"",
 		"\"%DXSDK_DIR%\\Utilities\\bin\\x86\\fxc.exe\" /T vs_3_0 /nologo /E main_vehicle /Fo ../resources/cso/buildingPipeVS.cso \"../shaders/buildingPipeVS.hlsl\"",

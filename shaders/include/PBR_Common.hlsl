@@ -1,129 +1,132 @@
-// PBR_Common.hlsl - Shared PBR functions for all vehicle shaders (ps_3_0)
-// Eliminates duplication across VehiclePBR_Modern, Glass_Vehicle, CarPaint_Reflections
+// PBR_Common.hlsl - Shared PBR umbrella for all vehicle shaders (ps_3_0).
+// Split by concern (AT11): the definitions now live in four homes under
+// shaders/include/. This file is kept as the single include point so every
+// consumer keeps working unchanged:
+//   - microfacet.hlsli  : F_Schlick / SchlickFresnelScalar / D_GGX /
+//                         V_SmithCorrelated / F_SchlickLH / SmoothnessToRoughness /
+//                         EnergyConservation
+//   - env.hlsli         : SphereEnvMapUV / ComputeSunContribution /
+//                         GetEnvmapFresnel / PBR_Reflection* / PBR_EnvComposite /
+//                         PBR_ReflLobeWeight
+//   - noise_cloud.hlsli : NoiseHashSin2 / NoiseCloudWorks3D / NoiseCloudWorksFBM
+//                         (CloudWorks by Brian Tu)
+//   - rage_helpers.hlsli: PBR_ComputeTangentFrame / PBR_ReconstructNormal2Ch /
+//                         PBR_ReflectParallax
+//   - this file          : PBR_SafeUnit / PBR_EdgeSmoothNormal /
+//                         PBR_ApplyNormalMapEdge / PBR_EdgeParaOffset
+//                         (rounded hard edges; additive, no registers,
+//                         unused = compiled away)
 //
-// All vehicle shaders should #include this file for:
-//   - F_Schlick / SchlickFresnelScalar (Fresnel)
-//   - D_GGX / V_SmithCorrelated (specular BRDF)
-//   - SphereEnvMapUV (no-pinch sphere mapping)
-//   - ComputeSunContribution (sunspot + Fresnel hotspot + broad highlight)
-//   - Cloud shadow FBM noise (CloudWorks by Brian Tu)
+// Include ORDER is a dependency, not cosmetics: microfacet.hlsli must come
+// first because ComputeSunContribution (env.hlsli) calls F_Schlick.
 
 #ifndef PBR_COMMON_INCLUDED
 #define PBR_COMMON_INCLUDED
 
-// ---- Fresnel (Schlick) ----
-float3 F_Schlick(float cosTheta, float3 F0)
+#include "microfacet.hlsli"
+#include "env.hlsli"
+#include "noise_cloud.hlsli"
+#include "rage_helpers.hlsli"
+
+// ============================================================
+// ---- Rounded-edge helpers (procedural, no new registers) ----
+// ============================================================
+// Add-on helpers for hard-edge shading: recover the true face normal from the
+// screen-space derivatives of the world position, re-apply a normal map on top
+// of it, and nudge the detail UV by centred noise. They declare no globals,
+// constants or samplers, so including this file changes no constant layout and
+// an entry that never calls them compiles to the same code (FXC drops unused
+// functions).
+
+// Unit-length scale with the SM3.0 zero/NaN guard - the ONE duplicated
+// clamp/NaN helper this file had (both edge helpers below ended with this
+// exact expression, epsilon 1e-14 included).
+//   len2 >= 1e-14  <=>  len >= 1e-7, i.e. rsqrt(max(len2, 1e-14)) never sees
+//   a negative or zero radicand: a degenerate / near-cancelling vector scales
+//   by 1e7 instead of normalize()'ing to NaN (NaN renders black on ps_3_0).
+// FXC inlines this at both call sites, so the generated code is unchanged.
+float3 PBR_SafeUnit(float3 v)
 {
-    float fresnel = pow(1.0 - cosTheta, 5.0);
-    return F0 + (1.0 - F0) * fresnel;
+    return v * rsqrt(max(dot(v, v), 1e-14));
 }
 
-float SchlickFresnelScalar(float cosTheta, float f0)
+// Rounded-edge normal.
+//   Nv           - interpolated (vertex) normal, SAME space as worldPos.
+//   worldPos     - shaded position (world space; the ddx/ddy source).
+//   edgeStrength - 0 = identity (returns Nv), 1 = full face-normal blend,
+//                  >1 over-drives (clamped by the saturate below).
+// Returns a UNIT normal. Across a hard edge the interpolated normal disagrees
+// with the true face normal (cross of the position derivatives); the result is
+// pulled toward that face normal by the disagreement, which rounds the shading
+// corner instead of following split/softened vertex normals. On a flat pixel
+// Nf == Nv, so edgeF == 0 and the input is returned unchanged.
+float3 PBR_EdgeSmoothNormal(float3 Nv, float3 worldPos, float edgeStrength)
 {
-    return f0 + (1.0 - f0) * pow(saturate(1.0 - cosTheta), 5.0);
+    // Accepted config ships edge smoothing off (edgeParams.x / edgeStrength == 0):
+    // skip ddx/ddy cross + normalize + lerp. Bit-identical for the off case.
+    if (edgeStrength <= 0.0) return Nv;
+    float3 Nf = normalize(cross(ddx(worldPos), ddy(worldPos)));
+    // SM3.0 zero-derivative guard: normalize(0) is NaN and NaN renders black.
+    // A degenerate cross (constant position in the pixel quad) fails the
+    // length test, so Nf falls back to Nv and the blend below is an identity.
+    Nf = (dot(Nf, Nf) > 0.5) ? Nf : Nv;
+    // Orient the face normal to the shaded side (two-sided geometry).
+    Nf = dot(Nf, Nv) < 0 ? -Nf : Nf;
+    // 0 on a flat pixel (Nf == Nv), 1 where the normals are perpendicular.
+    float edgeF = saturate((1.0 - saturate(dot(Nf, Nv))) * edgeStrength);
+    float3 N = lerp(Nv, Nf, edgeF);
+    // Guard the lerp length (max(len, 1e-7) == max(len2, 1e-14)): a short
+    // vector from a near-cancelling Nv/Nf pair would normalize to NaN.
+    return PBR_SafeUnit(N);
 }
 
-// ---- GGX Normal Distribution ----
-float D_GGX(float NdotH, float roughness)
+// Edge-aware normal-map combine.
+//   Nsmoothed   - UNIT normal from PBR_EdgeSmoothNormal (any space).
+//   uv          - normal-map coordinates (the shifted / parallaxed ones).
+//   map         - normal map sampler: xy = tangent-space normal, z ignored.
+//   mapStrength - blend weight: 0 = EXACT identity (returns Nsmoothed and
+//                 does not sample map), 1 = full map.
+// Returns a UNIT normal. The tangent frame comes from PBR_ComputeTangentFrame;
+// the two stored channels are unpacked with an explicit z = sqrt(1 - x^2 - y^2)
+// so the TBN transform stays an orthonormal rotation (see
+// PBR_ReconstructNormal2Ch for why dropping z over-brightens at tilt).
+// The bounded signature carries no position for the UV Jacobian, so the normal
+// field itself is the ddx/ddy source: the derivatives of a unit normal lie in
+// its tangent plane, exactly the plane the UV gradient must be projected onto.
+// (PBR_ComputeTangentFrame documents positionVS as "the ddx/ddy source";
+// passing world space is the established use - see SkinSSS.hlsl:69.)
+float3 PBR_ApplyNormalMapEdge(float3 Nsmoothed, float2 uv, sampler2D map, float mapStrength)
 {
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    d = max(d, 1e-7);
-    return a2 / (3.14159265 * d * d);
+    float k = saturate(mapStrength);
+    if(k <= 0.0) return Nsmoothed;   // exact identity at 0, no sampler read
+
+    float3 T, B;
+    float handedness;
+    PBR_ComputeTangentFrame(Nsmoothed, Nsmoothed, uv, T, B, handedness);
+
+    float2 xy = tex2D(map, uv).xy * 2.0 - 1.0;
+    xy *= k;                                        // k = 1 -> the full map
+    float z = sqrt(saturate(1.0 - dot(xy, xy)));
+    float3 n = xy.x * T + xy.y * B + z * Nsmoothed;
+    n = (dot(n, n) > 1e-12) ? n : Nsmoothed;         // degenerate T/B guard
+    return PBR_SafeUnit(n);
 }
 
-// ---- Smith Correlated Visibility ----
-float V_SmithCorrelated(float NdotV, float NdotL, float roughness)
+// Small procedural UV offset for a parallax path.
+//   edgeF    - edge factor (0 flat, 1 hard edge), from PBR_EdgeSmoothNormal.
+//   uv       - noise-texture coordinates (typically a scaled detail UV).
+//   noiseTex - noise sampler: only .r is read.
+//   scale    - UV amplitude in texture units (e.g. 0.01 = 1% of a tile).
+// Returns (noise.r - 0.5) * scale * edgeF: centred noise, so an average texel
+// shifts nothing, gated by edgeF so flat surfaces keep their exact UV. Add it
+// to the UV of the existing parallax shift.
+float PBR_EdgeParaOffset(float edgeF, float2 uv, sampler2D noiseTex, float scale)
 {
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float GGXL = NdotL * NdotL * (1.0 - a2) + a2;
-    float GGXV = NdotV * NdotV * (1.0 - a2) + a2;
-    return 0.5 / (sqrt(GGXV) * sqrt(GGXL) + 1e-5);
-}
-
-// ---- Sphere Environment Mapping (no pole pinching) ----
-float2 SphereEnvMapUV(float3 normal, float3 viewDir)
-{
-    float m = 2.0 * sqrt(max(dot(normal.xy, normal.xy) + (normal.z + 1.0) * (normal.z + 1.0), 1e-6));
-    float2 envUV = normal.xy / m + 0.5;
-    envUV += viewDir.xy * 0.04;
-    return envUV;
-}
-
-// ---- Sun Contribution (sunspot + broad + Fresnel hotspot) ----
-// Returns sun color contribution; NdotL passed in to avoid recomputation
-float3 ComputeSunContribution(float3 N, float3 V, float3 L, float3 F0, float NdotL)
-{
-    float3 H = V + L;
-    float Hlen = length(H);
-    H = Hlen > 1e-6 ? H / Hlen : float3(0, 1, 0);
-    float NdotH = max(dot(N, H), 0.0);
-    float3 reflVec = reflect(-V, N);
-    float reflDot = max(dot(reflVec, L), 0.0);
-    float NdotV = max(dot(N, V), 0.0);
-
-    float sunSpot = pow(NdotH, 128.0) * 1.5;
-    float sunBroad = pow(reflDot, 16.0) * 0.3;
-    float fresnelHotspot = F_Schlick(NdotV, F0).r * NdotL * 0.2;
-
-    float sunTotal = saturate(sunSpot + sunBroad + fresnelHotspot);
-    float3 sunColor = float3(1.0, 0.95, 0.9);
-    return sunColor * sunTotal;
-}
-
-// ---- Cloud shadow noise (CloudWorks by Brian Tu, CC BY-NC-SA 3.0) ----
-static float PBR_cnoiseSeed = 1618.03398875;
-float PBR_chash(float n) { return frac(sin(n / 1873.1873) * PBR_cnoiseSeed); }
-float PBR_cnoise3d(float3 p) {
-    float3 fr = floor(p); float3 ft = frac(p);
-    float n = 1153.0 * fr.x + 2381.0 * fr.y + fr.z;
-    float v  = lerp(PBR_chash(n), PBR_chash(n + 1.0), ft.z);
-    float vr = lerp(PBR_chash(n + 1153.0), PBR_chash(n + 1154.0), ft.z);
-    float vd = lerp(PBR_chash(n + 2381.0), PBR_chash(n + 2382.0), ft.z);
-    float vo = lerp(PBR_chash(n + 3534.0), PBR_chash(n + 3535.0), ft.z);
-    return lerp(lerp(v, vr, ft.x), lerp(vd, vo, ft.x), ft.y);
-}
-float PBR_cloudFBM(float3 p) {
-    float f = 0.0;
-    f += 0.5000 * PBR_cnoise3d(p); p *= 2.01;
-    f += 0.2500 * PBR_cnoise3d(p); p *= 2.02;
-    f += 0.1250 * PBR_cnoise3d(p); p *= 2.03;
-    f += 0.0625 * PBR_cnoise3d(p);
-    return f;
-}
-
-// ---- CryEngine-Quality PBR Utilities ----
-
-// Schlick Fresnel using LdotH (energy-conserving for specular BRDF).
-// F90 micro-occlusion: reduces grazing boost for dark dielectrics.
-float3 F_SchlickLH(float LdotH, float3 F0)
-{
-    float f90 = saturate(dot(F0, float3(0.333, 0.333, 0.333)) / 0.02);
-    return lerp(F0, f90, pow(1.0 - saturate(LdotH), 5.0));
-}
-
-// Environment map Fresnel with roughness-dependent grazing damping.
-// At roughness=0: full Schlick curve. At roughness=1: heavily dampened.
-// From CryEngine GetEnvmapFresnel: pow(1-NdotV,5) / (40 - 39*gloss)
-float3 GetEnvmapFresnel(float3 F0, float gloss, float NdotV)
-{
-    return lerp(F0, float3(1,1,1), pow(1.0 - saturate(NdotV), 5.0) / (40.0 - 39.0 * max(gloss, 1e-7)));
-}
-
-// Perceptual roughness to linear roughness (CryEngine: alpha = (1-smoothness)^2)
-float SmoothnessToRoughness(float smoothness)
-{
-    float s = 1.0 - smoothness;
-    return s * s;
-}
-
-// Energy conservation: reduce diffuse by specular reflectance luminance
-// From CryEngine fragLib.cfi: diffuse *= saturate(1 - GetLuminance(F0))
-float EnergyConservation(float3 F0)
-{
-    return saturate(1.0 - dot(F0, float3(0.299, 0.587, 0.114)));
+    float n = tex2D(noiseTex, uv).r;
+    // NaN guard: an unbound/undefined sampler can return NaN, and a NaN offset
+    // would poison every UV it is added to (renders black on SM3.0).
+    n = (n == n) ? n : 0.5;
+    return (n - 0.5) * scale * edgeF;
 }
 
 #endif

@@ -1,0 +1,407 @@
+Fri Dec 25 16:16:02 UTC 2026
+--- git status ---
+ M TODO.md
+ M build/skygfx.vcxproj
+ M build/skygfx.vcxproj.filters
+ M "docs/00 - Index.md"
+ M "docs/Backwards Compatibility.md"
+ M "docs/Build System.md"
+ M "docs/Future Features.md"
+ M "docs/GTA IV Mode.md"
+ M "docs/INI Configuration.md"
+ M docs/SkyGFX_Living_Systems_Database.md
+ M docs/compose/plans/2026-07-15-integrate-expiv-subdirs.md
+ M docs/plans/effects-menu-overhaul.md
+ M docs/superpowers/plans/2026-08-07-smaa-crash-fix.md
+ M docs/superpowers/plans/2026-09-08-vehicle-reflection-fix.md
+ D external/microsoft.dxsdk.d3dx.9.29.952.8/LICENSE.txt
+ M premake5.lua
+ M resources/Resource.rc
+ M resources/cso/ColorFilter_CrossMix.cso
+ D resources/cso/GTAIV_ps20.cso
+ M resources/cso/Glass_Vehicle.cso
+ M resources/cso/HairEnhance.cso
+ M resources/cso/MotionBlur_Burnout.cso
+ M resources/cso/SMAA_BlendWeight.cso
+ M resources/cso/SMAA_Edge.cso
+ M resources/cso/SMAA_EdgeCombined.cso
+ M resources/cso/SMAA_EdgeMotionDepth.cso
+ M resources/cso/SMAA_EdgeNormal.cso
+ M resources/cso/SMAA_Temporal.cso
+ M resources/cso/SSAO.cso
+ M resources/cso/SSAO_VertexDepth.cso
+ D resources/cso/SSAO_ps20.cso
+ D resources/cso/SSAO_ps20_depthonly.cso
+ D resources/cso/SSAO_ps20_simple.cso
+ M resources/cso/SSS_Blur.cso
+ M resources/cso/SkinSSS.cso
+ M resources/cso/VehiclePBR_Modern.cso
+ M resources/cso/VehiclePaint_GTAIV.cso
+ M resources/cso/Water_Parallax.cso
+ M resources/cso/blurPS.cso
+ M resources/cso/envCarPS.cso
+ M resources/cso/envCarVS.cso
+ M resources/cso/neoVehiclePass2VS.cso
+ M resources/cso/normMapBuildingPS.cso
+ M resources/cso/normMapVehiclePS.cso
+ M resources/cso/ps2BuildingVS.cso
+ M resources/cso/ps2BuildingWindVS.cso
+ M resources/cso/ps2CarFxVS.cso
+ M resources/cso/ps2EnvSpecFxPS.cso
+ M resources/cso/radiosityPS.cso
+ D resources/cso/simpleStochasticPS.cso
+ M resources/cso/specCarFxVS.cso
+ M resources/cso/sphereBuildingVS.cso
+ M resources/cso/xboxBuildingPS.cso
+ M resources/cso/xboxBuildingWindVS.cso
+ M resources/cso/xboxCarVS.cso
+ M resources/resource.h
+ M shaders/buildingPipePS.hlsl
+ D shaders/include/CarPaintNoise.hlsl
+ M shaders/include/CommonMath.hlsl
+ M shaders/include/PBR_Common.hlsl
+ D shaders/include/PerlinNoise.hlsl
+ D shaders/include/StochasticSamplerPS.hlsl
+ D shaders/include/SubsurfaceScattering.hlsl
+ M shaders/include/colorSpace.hlsl
+ M shaders/ps/CarPaint_Reflections.hlsl
+ M shaders/ps/Clamp.hlsl
+ M shaders/ps/ColorFilter_CrossMix.hlsl
+ M shaders/ps/DynamicSky.hlsl
+ D shaders/ps/GTAIV_ps20.hlsl
+ M shaders/ps/GTA_SA_ModernColor.hlsl
+ M shaders/ps/Glass_Vehicle.hlsl
+ M shaders/ps/GodRays.hlsl
+ M shaders/ps/HairEnhance.hlsl
+ M shaders/ps/HeightFog.hlsl
+ M shaders/ps/IBL_SkyCloud.hlsl
+ M shaders/ps/ModernColorFilterPS.hlsl
+ M shaders/ps/MotionBlur_Burnout.hlsl
+ M shaders/ps/NormalBuffer.hlsl
+ D shaders/ps/PBR_Lighting.hlsl
+ M shaders/ps/PipeChain.hlsl
+ M shaders/ps/Rubber_Vehicle.hlsl
+ M shaders/ps/SMAA.hlsli
+ M shaders/ps/SMAA_BlendWeight.hlsl
+ M shaders/ps/SMAA_EdgeMotionDepth.hlsl
+ M shaders/ps/SMAA_Temporal.hlsl
+ M shaders/ps/SSAO.hlsl
+ M shaders/ps/SSAO.hlsli
+ M shaders/ps/SSAO_BilateralBlur.hlsl
+ M shaders/ps/SSAO_Temporal.hlsl
+ M shaders/ps/SSAO_Upsample.hlsl
+ M shaders/ps/SSAO_VertexDepth.hlsl
+ D shaders/ps/SSAO_ps20.hlsl
+ D shaders/ps/SSAO_ps20_depthonly.hlsl
+ D shaders/ps/SSAO_ps20_simple.hlsl
+ M shaders/ps/SSS_Blur.hlsl
+ M shaders/ps/SkinSSS.hlsl
+ M shaders/ps/TonemapPass.hlsl
+ M shaders/ps/VehiclePBR_Modern.hlsl
+ M shaders/ps/VehiclePaint_GTAIV.hlsl
+ M shaders/ps/Water_Parallax.hlsl
+ M shaders/ps/blurPS.hlsl
+ M shaders/ps/envCarPS.hlsl
+ D shaders/ps/mobile/mobileVehiclePS.hlsl
+ M shaders/ps/normMapBuildingPS.hlsl
+ M shaders/ps/radiosityPS.hlsl
+ M shaders/ps/vectorMotionBlur.hlsl
+ M shaders/ps/xbox/xboxBuildingPS.hlsl
+ M shaders/stochasticBuildingPS.hlsl
+ M shaders/unifiedPipe.hlsl
+ M shaders/vehiclePipeVS.hlsl
+ M shaders/vs/Water_VS.hlsl
+ M shaders/vs/buildingPBRVS.hlsl
+ M shaders/vs/envCarVS.hlsl
+ D shaders/vs/mobile/mobileBuildingVS.hlsl
+ D shaders/vs/mobile/mobileVehicleVS.hlsl
+ M shaders/vs/mobileVehicleVS.hlsl
+ M shaders/vs/neoVehiclePass1VS.hlsl
+ M shaders/vs/neoVehiclePass2VS.hlsl
+ M shaders/vs/pedPBRVS.hlsl
+ D shaders/vs/ps2/neoVehiclePass1VS.hlsl
+ D shaders/vs/ps2/neoVehiclePass2VS.hlsl
+ D shaders/vs/ps2/ps2BuildingFxVS.hlsl
+ D shaders/vs/ps2/ps2BuildingSSSVS.hlsl
+ D shaders/vs/ps2/ps2BuildingVS.hlsl
+ D shaders/vs/ps2/ps2BuildingWindVS.hlsl
+ M shaders/vs/ps2BuildingSSSVS.hlsl
+ M shaders/vs/ps2BuildingVS.hlsl
+ M shaders/vs/ps2BuildingWindVS.hlsl
+ M shaders/vs/sphereBuildingVS.hlsl
+ D shaders/vs/xbox/xboxBuildingVS.hlsl
+ D shaders/vs/xbox/xboxBuildingWindVS.hlsl
+ M shaders/vs/xboxBuildingWindVS.hlsl
+ M src/core/crashhandler.cpp
+ M src/core/debugmenu_ui.cpp
+ M src/core/diagnostics.cpp
+ M src/core/diagnostics.h
+ M src/core/main.cpp
+ D src/core/menu_inject.cpp
+ D src/core/menu_inject.h
+ M src/core/presets.cpp
+ D src/core/test.cpp
+ M src/core/weather.cpp
+ M src/entities/chars.cpp
+ M src/entities/chars.h
+ M src/entities/ragdoll.cpp
+ M src/extras/brdfLibrary.h
+ M src/extras/dismember.cpp
+ M src/extras/ragdoll_death.cpp
+ M src/extras/ragdoll_death.h
+ D src/extras/skygfx_bridge.cpp
+ M src/extras/texdb.cpp
+ M src/extras/veh_shaders.cpp
+ M src/extras/vehicles.cpp
+ M src/extras/wheels.cpp
+ M src/extras/wheels.h
+ D src/render/EdgeDetection.h
+ M src/render/GrassSystem.h
+ M src/render/PC_GrassRenderer.cpp
+ M src/render/PC_GrassRenderer.h
+ D src/render/PC_PlantsMgr.cpp
+ D src/render/PC_PlantsMgr.h
+ D src/render/PC_PlantsMgr_overlay.cpp
+ D src/render/SMAA.cpp
+ D src/render/SMAA.h
+ M src/render/buildingPipe.cpp
+ D src/render/custom_mode.cpp
+ M src/render/depthhook.cpp
+ M src/render/depthhook.h
+ M src/render/envmap.cpp
+ M src/render/forwardplus.cpp
+ M src/render/forwardplus.h
+ D src/render/iv_mode.cpp
+ D src/render/mobile.cpp
+ M src/render/neo.cpp
+ M src/render/neoCarpipe.cpp
+ M src/render/neoWaterdrops.cpp
+ D src/render/pc_patched_mode.cpp
+ M src/render/pipelinecommon.cpp
+ M src/render/postfx.cpp
+ M src/render/postfx.h
+ D src/render/ps2_mode.cpp
+ M src/render/utilitynoise.cpp
+ M src/render/vehiclePipe.cpp
+ M src/render/waterPipe.cpp
+ M src/render/waterPipe.h
+ D src/render/xbox_mode.cpp
+ D src/rw/HLSL_hook.cpp
+ D src/rw/HLSL_hook.h
+ M src/rw/MemoryMgr.h
+ M src/rw/defaultFuncs.cpp
+ M src/rw/extendedplg.cpp
+ M src/rw/gta.cpp
+ M src/rw/gta.h
+ M src/rw/normalmap.cpp
+ D src/rw/normalmap_plugin.cpp
+ M src/rw/normmap_stubs.cpp
+ M src/rw/pipeplg.cpp
+ M src/skygfx.h
+ M tools/fast_build.py
+?? build_fixer_out.txt
+?? "docs/Crash Analysis - normmap_stubs and config shift.md"
+?? "docs/Crysis 1 Feature Parity Roadmap.md"
+?? docs/DEBUG_PROTOCOL.md
+?? "docs/Forward Plus Rendering.md"
+?? "docs/GTA SA Design Document.md"
+?? "docs/GTA SA Key Addresses.md"
+?? "docs/GTASource Rendering Analysis.md"
+?? docs/MASTER-TODO.md
+?? "docs/Normal Mapping.md"
+?? "docs/PCSX2 Reverse Engineering Guide.md"
+?? "docs/PS2 DMA and VU1 System.md"
+?? "docs/PS2 GS Register Reference.md"
+?? "docs/PS2 Rendering Pipeline.md"
+?? "docs/PS2 Screen Effects.md"
+?? "docs/PS2 Xbox Feature Emulation Guide.md"
+?? "docs/PS2 to PC Porting Techniques.md"
+?? "docs/Performance Tuning.md"
+?? "docs/ReVC Shader System Reference.md"
+?? "docs/RenderWare Plugin Patterns.md"
+?? "docs/SM3.0 D3D9 Limits and Restrictions.md"
+?? "docs/SkyGFX Source Code Reference.md"
+?? "docs/Timecycle Fix.md"
+?? "docs/Xbox NV2A Rendering Architecture.md"
+?? docs/artifacts/
+?? "docs/obsidian-vault/GTA SA Structures/"
+?? docs/obsidian-vault/Hardware/
+?? "docs/obsidian-vault/RenderWare/Plugin System.md"
+?? "docs/obsidian-vault/RenderWare/RenderWare 4 and Burnout.md"
+?? "docs/obsidian-vault/RenderWare/RenderWare Normal Map Plugin.md"
+?? "docs/obsidian-vault/RenderWare/RenderWare Pipeline Architecture.md"
+?? "docs/obsidian-vault/RenderWare/RenderWare SDK Notes.md"
+?? "docs/obsidian-vault/RenderWare/RenderWare Shader System Reference.md"
+?? "docs/obsidian-vault/RenderWare/RenderWare Version History.md"
+?? "docs/obsidian-vault/RenderWare/RpGeometry and RpAtomic.md"
+?? "docs/obsidian-vault/RenderWare/RpMaterial and MatFX.md"
+?? "docs/obsidian-vault/RenderWare/RwCamera and RpWorld.md"
+?? "docs/obsidian-vault/RenderWare/RwFrame and Coordinate Spaces.md"
+?? "docs/obsidian-vault/RenderWare/RwRaster and Textures.md"
+?? docs/plans/2026-11-09-crash-forensics.md
+?? docs/plans/30-lane-fix-program.md
+?? docs/plans/backlog-100.md
+?? docs/plans/code-split-map.md
+?? docs/plans/community-scaffold-2026-12-25.md
+?? docs/plans/crash-recon-2026-12-20.md
+?? docs/plans/dx9-sm30-limits.md
+?? docs/plans/feature-backport-program.md
+?? docs/plans/gta5-mode-program.md
+?? docs/plans/imgui-full-recovery.md
+?? docs/plans/iv-mode-modular.md
+?? docs/plans/m1-discriminator-runsheet.md
+?? docs/plans/merge-matrix-build-tools.md
+?? docs/plans/merge-matrix-shaders-resources.md
+?? docs/plans/merge-matrix-src.md
+?? docs/plans/native-menu-perfection-plan/
+?? docs/plans/next-lanes.md
+?? docs/plans/overnight-queue.md
+?? docs/plans/radiosity-rollout.md
+?? docs/plans/reflections-glass-30-lane.md
+?? docs/plans/remaster-movement-mantra.md
+?? docs/plans/sm30-optimization-rules.md
+?? docs/plans/upgrade-ladder.md
+?? docs/plans/vehicle-parity-deltas.md
+?? docs/plans/visual-corruption-20-lane.md
+?? docs/reports/
+?? shaders/include/Noise.hlsl
+?? shaders/include/TemporalCommon.hlsli
+?? shaders/include/VegBend.hlsl
+?? shaders/include/WindHash.hlsl
+?? shaders/include/env.hlsli
+?? shaders/include/gta5/
+?? shaders/include/microfacet.hlsli
+?? shaders/include/noise_cloud.hlsli
+?? shaders/include/quality.hlsli
+?? shaders/include/rage_helpers.hlsli
+?? shaders/ps/BloomPyramid.hlsl
+?? shaders/ps/ChromaticAberration.hlsl
+?? shaders/ps/CloudsPS.hlsl
+?? shaders/ps/DOFChain.hlsl
+?? shaders/ps/DepthPrepass.hlsl
+?? shaders/ps/FXAA3.hlsl
+?? shaders/ps/Grain.hlsl
+?? shaders/ps/Mirror_Composite.hlsl
+?? shaders/ps/SunShafts.hlsl
+?? shaders/ps/TonemapLUT.hlsl
+?? shaders/ps/TreeAlpha.hlsl
+?? shaders/ps/gta5/
+?? shaders/vs/grassSwayVS.hlsl
+?? skygfx_plus.zip
+?? src/core/crashhandler.h
+?? src/core/debugmenu_theme.h
+?? src/core/main_config.cpp
+?? src/core/main_grass.cpp
+?? src/core/main_guards.cpp
+?? src/core/main_hooks.cpp
+?? src/core/main_internal.h
+?? src/core/main_lights.cpp
+?? src/core/main_misc.cpp
+?? src/core/main_ped.cpp
+?? src/core/main_scene.cpp
+?? src/core/menu_internal.h
+?? src/core/menu_native.cpp
+?? src/core/menu_native.h
+?? src/core/menu_native_bridge.cpp
+?? src/core/menu_presets.cpp
+?? src/core/menu_rows.cpp
+?? src/core/menu_sections.cpp
+?? src/core/menu_settings.cpp
+?? src/core/modeManager.h
+?? src/core/presets_internal.h
+?? src/core/presets_table.cpp
+?? src/core/presets_vanilla.cpp
+?? src/core/weather_dir.cpp
+?? src/core/weather_internal.h
+?? src/core/weather_sun.cpp
+?? src/core/weather_timecyc.cpp
+?? src/entities/chars_ambient.cpp
+?? src/entities/chars_ambient.h
+?? src/entities/chars_contract.cpp
+?? src/entities/chars_contract.h
+?? src/entities/chars_render.cpp
+?? src/entities/chars_render.h
+?? src/entities/chars_shared.h
+?? src/entities/chars_texture.cpp
+?? src/entities/chars_texture.h
+?? src/extras/texdb_detail.cpp
+?? src/extras/texdb_internal.h
+?? src/extras/texdb_lookup.cpp
+?? src/extras/texdb_parse.cpp
+?? src/render/bld_material.cpp
+?? src/render/bld_material.h
+?? src/render/bld_receipts.cpp
+?? src/render/bld_receipts.h
+?? src/render/bld_shadow.cpp
+?? src/render/bld_shadow.h
+?? src/render/bld_shared.h
+?? src/render/bld_variants.cpp
+?? src/render/bld_variants.h
+?? src/render/building_materials.h
+?? src/render/coronaShield.cpp
+?? src/render/coronaShield.h
+?? src/render/corona_draw.cpp
+?? src/render/corona_internal.h
+?? src/render/corona_state.cpp
+?? src/render/corona_window.cpp
+?? src/render/depthPrepass.cpp
+?? src/render/depthPrepass.h
+?? src/render/env_capture.cpp
+?? src/render/env_mips.cpp
+?? src/render/env_probe.cpp
+?? src/render/env_shared.h
+?? src/render/fp_collect.cpp
+?? src/render/fp_cull.cpp
+?? src/render/fp_debug.cpp
+?? src/render/fp_internal.h
+?? src/render/fp_upload.cpp
+?? src/render/gta5_mode.cpp
+?? src/render/gta5_mode.h
+?? src/render/interior_shadows.cpp
+?? src/render/interior_shadows.h
+?? src/render/mirrorPass.cpp
+?? src/render/mirrorPass.h
+?? src/render/mirror_gate.cpp
+?? src/render/mirror_internal.h
+?? src/render/mirror_spans.cpp
+?? src/render/mirror_state.cpp
+?? src/render/motion_fx.cpp
+?? src/render/motion_fx.h
+?? src/render/neo_env.cpp
+?? src/render/neo_render.cpp
+?? src/render/neo_state.cpp
+?? src/render/neo_state.h
+?? src/render/noise.h
+?? src/render/particles_gpu.cpp
+?? src/render/particles_gpu.h
+?? src/render/pipeline_ambient.cpp
+?? src/render/pipeline_ambient.h
+?? src/render/pipeline_ibl.cpp
+?? src/render/pipeline_ibl.h
+?? src/render/pipeline_lights.cpp
+?? src/render/pipeline_lights.h
+?? src/render/pipeline_shaders.cpp
+?? src/render/pipeline_shaders.h
+?? src/render/pipeline_state.cpp
+?? src/render/pipeline_state.h
+?? src/render/pipeline_transform.cpp
+?? src/render/pipeline_transform.h
+?? src/render/pipeline_veg.h
+?? src/render/postfx_atmos.cpp
+?? src/render/postfx_colorcycle.cpp
+?? src/render/postfx_colourfilter.cpp
+?? src/render/postfx_colourfilter_dispatch.cpp
+?? src/render/postfx_colourfilter_modern.cpp
+?? src/render/postfx_colourfilter_switch.cpp
+?? src/render/postfx_depth.cpp
+?? src/render/postfx_finaleffects.cpp
+?? src/render/postfx_frontbuffer.cpp
+?? src/render/postfx_fx_helpers.cpp
+?? src/render/postfx_fx_passes.cpp
+?? src/render/postfx_fx_post.cpp
+?? src/render/postfx_guard.cpp
+--- asi ---
+2971136 2026-12-25 15:15:56.565449000 +0000
+da6009e43ce812c49fb34dd1aa70df49990556297fd3ea2856357be6b974071e */e/games/gtasa_skygfx_plus/skygfx.asi
+--- head ---
+24d911a fix: restore legacy vehicle pipe parity and glass/env reflections

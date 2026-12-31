@@ -1,6 +1,6 @@
 // stochasticBuildingPS.hlsl - Stochastic building pixel shaders
 // Entry points: main_simpleStochastic, main_simpleDetailStochastic, main_xboxBuildingStochastic
-// Compile with /E <entry> ps_2_0 for each pass
+// Compile with /E <entry> ps_3_0 for each pass
 //
 // Merges: simpleStochasticPS, simpleDetailStochasticPS, xboxBuildingStochasticPS
 // No external dependencies - inline jitter

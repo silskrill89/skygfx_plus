@@ -1,0 +1,14 @@
+# LS Airport Time Trial - example time trial (placeholder coords)
+version=1
+id=ls_airport_tt
+title=Airport Time Trial
+mode=timetrial
+territory=airport
+class_mask=C|B|A
+laps=0
+route=routes/ls_airport_tt.route
+entry=1960.0,-2250.0,13.5,3.0
+reward_cash=3000
+reward_car=
+series=ls_club
+unlock=ls_done

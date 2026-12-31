@@ -11,7 +11,7 @@ float4 params      : register(c0); // x=min, y=max, z=tonemap
 float3 ReinhardTonemap(float3 color, float white2)
 {
     float lum = dot(color, float3(0.299, 0.587, 0.114));
-    float scaledLum = lum * (1.0 + lum / white2) / (1.0 + lum);
+    float scaledLum = lum * (1.0 + lum / max(white2, 1e-7)) / max(1.0 + lum, 1e-7);
     if(lum > 0.001)
         color *= scaledLum / lum;
     return color;

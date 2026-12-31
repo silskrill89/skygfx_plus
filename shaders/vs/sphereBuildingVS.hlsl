@@ -40,17 +40,44 @@ VS_OUTPUT main(in VS_INPUT IN)
 	float4 WorldPos = mul(IN.Position, combined);
 	OUT.WorldPos = WorldPos;
 	float3 ReflVector = WorldPos.xyz - campos;
-	float3 ReflPos = normalize(ReflVector);
-	ReflPos.xy = normalize(ReflPos.xy) * (ReflPos.z * 0.5 + 0.5);
+	float3 ReflPos = ReflVector * rsqrt(max(dot(ReflVector, ReflVector), 1e-7));
+	float2 reflXY = ReflPos.xy;
+	ReflPos.xy = reflXY * rsqrt(max(dot(reflXY, reflXY), 1e-7)) * (ReflPos.z * 0.5 + 0.5);
 	OUT.Position = float4(ReflPos.xy, length(ReflVector)*0.002, 1.0);
 	// Done in Pixel shader now
 //	OUT.Fog = clamp((fogdist.x - length(ReflVector)) / fogdist.y, 0.0, 1.0);
 
 	OUT.Texcoord0 = mul(texmat, float4(IN.TexCoord, 0.0, 1.0)).xy;
 
-	OUT.Color = IN.DayColor*dayparam + IN.NightColor*nightparam;
-	OUT.Color.rgb += ambient*surfAmb;
-	OUT.Color *= matCol;
+	// HEADROOM BLEND (gap G2, yellow-decals-teals-recon.md §3 row 9): the old
+	// body `OUT.Color = Day*dayparam + Night*nightparam; += ambient*surfAmb;
+	// *= matCol` had NO saturate and NO headroom treatment - the additive
+	// ambient stacked on a full baked prelight and the over-1 result clipped
+	// flat in the 8-bit reflection RT (20 vsLum=1.0000 sphere lines, incl.
+	// night dn=(0,1)), the same defect shape fix B removed from buildingPBRVS.
+	// This is the SAME harmonic bound (fixB-yellow-dayclip.md §2.1):
+	//     addUsed = min(add, (1-pre)^2 / max(add, 1e-7))
+	// structure note (differs from buildingPBRVS, equivalent bound applied to
+	// the terms this VS actually has): the sphere/RT pipe has no live 7-light
+	// sum and no surfDiff scale - its ONLY additive term is ambient*surfAmb -
+	// and its prelight is not surfDiff-scaled either (the raw day/night blend,
+	// exactly as before). Per channel: while ambient FITS the headroom
+	// (add <= 1-pre) min() picks add itself -> non-clipped faces are
+	// bit-identical to the old unclamped sum; once it would overflow, the
+	// headroom compresses the excess (head*head/add < head) so pre+addUsed
+	// can never reach 1.0 - over-lit reflection content keeps its ratio
+	// instead of clamping to the white/yellow plate. The pre-saturate only
+	// matters for prelight outside [0,1], where the old path was clamped to
+	// the same 1.0 by the COLOR interpolator anyway. SM3.0 ops only
+	// (min/max/mul/saturate), no new registers. Alpha path unchanged:
+	// saturate(Day.a*dayparam + Night.a*nightparam) * matCol.a - the same
+	// value the old unclamped write carried for any prelight.a in [0,1].
+	float4 prelight = IN.DayColor*dayparam + IN.NightColor*nightparam;
+	float3 pre = saturate(prelight.xyz);
+	float3 add = ambient * surfAmb;
+	float3 head = 1.0 - pre;	// per-channel headroom left by the prelight
+	float3 addUsed = min(add, head * head / max(add, 1e-7));	// add==0 -> rcp(large) -> min picks add
+	OUT.Color = float4(saturate(pre + addUsed), saturate(prelight.w)) * matCol;
 
 	return OUT;
 }

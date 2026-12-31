@@ -9,7 +9,9 @@ IDR_SIMPLEPS            RCDATA "cso/simplePS.cso"
 IDR_VEHICLEVS           RCDATA "cso/vehicleVS.cso"
 
 // GTAIV
-IDR_GTAIVPS             RCDATA "cso/GTAIV_ps20.cso"
+// FROZEN PREBUILTS: GTAIVVehicle_vs/ps and GTAIVBuilding_ps have no HLSL
+// source in the current tree (prebuilt binaries kept in shaders/ps|vs/).
+// GTAIVBuilding_vs is the exception: it is rebuilt from GTAIVBuilding_vs.hlsl.
 IDR_GTAIVVEHICLEVS      RCDATA "cso/GTAIVVehicle_vs.cso"
 IDR_GTAIVVEHICLEPS      RCDATA "cso/GTAIVVehicle_ps.cso"
 IDR_GTAIVBUILDINGVS     RCDATA "cso/GTAIVBuilding_vs.cso"
@@ -22,26 +24,40 @@ IDR_GTAIVBUILDINGPS     RCDATA "cso/GTAIVBuilding_ps.cso"
 // entry `main`); pipelinecommon.cpp:616 makePS(IDR_SSAOPS) is unchanged.
 // SSAO_ps20.cso stays on disk but is no longer referenced (only docs).
 IDR_SSAOPS              RCDATA "cso/SSAO.cso"
-IDR_SMAAPS              RCDATA "cso/SMAA.cso"
+// NB1: rows below re-enabled where pipelinecommon.cpp has a live makePS()
+// consumer and the CSO exists on disk. BB8 parked rows without a consumer stay
+// commented. (Original note: BB8 PARKED - no consumer in src/.)
+// IDRs stay defined in resource.h because pipelinecommon.cpp's makePS()
+// still names them; re-enable the row when a render path binds the handle.
+IDR_SMAAPS              RCDATA "cso/SMAA.cso"          // FROZEN PREBUILT, no HLSL source (NB1 re-enabled: makePS 1177)
 IDR_SMAAEDGEPS          RCDATA "cso/SMAA_Edge.cso"
 IDR_SMAABLENDWEIGHTPS   RCDATA "cso/SMAA_BlendWeight.cso"
 IDR_SMAABLENDNEIGHBORPS RCDATA "cso/SMAA_BlendNeighbor.cso"
-IDR_SMAAEDGENORMALPS    RCDATA "cso/SMAA_EdgeNormal.cso"
-IDR_SMAAEDGEDEPTHPS     RCDATA "cso/SMAA_EdgeDepth.cso"
+IDR_SMAAEDGENORMALPS    RCDATA "cso/SMAA_EdgeNormal.cso"   // NB1 re-enabled: makePS 1179
+IDR_SMAAEDGEDEPTHPS     RCDATA "cso/SMAA_EdgeDepth.cso"    // NB1 re-enabled: makePS 1180
 IDR_SMAATEMPPS          RCDATA "cso/SMAA_Temporal.cso"
-IDR_SMAAEDGECOMBINEDPS  RCDATA "cso/SMAA_EdgeCombined.cso"
+IDR_SMAAEDGECOMBINEDPS  RCDATA "cso/SMAA_EdgeCombined.cso"  // NB1 re-enabled: makePS 1181
 IDR_SMAAEDGEMOTIONDEPTHPS RCDATA "cso/SMAA_EdgeMotionDepth.cso"
-IDR_SSAO_VERTEXDEPTH    RCDATA "cso/SSAO_VertexDepth.cso"
+IDR_SSAO_VERTEXDEPTH    RCDATA "cso/SSAO_VertexDepth.cso"  // NB1 re-enabled: makePS 1184
 IDR_SSAO_TEMPORAL_PS        RCDATA "cso/SSAO_Temporal.cso"
 IDR_SSAO_BILATERALBLUR_PS   RCDATA "cso/SSAO_BilateralBlur.cso"
 IDR_SSAO_UPSAMPLE_PS        RCDATA "cso/SSAO_Upsample.cso"
+// Quarter-res depth-only geometry prepass (SSAO depth source; INTZ depth hook
+// removed). shaders/ps/DepthPrepass.hlsl, entry `main`.
+IDR_DEPTHPREPASSPS      RCDATA "cso/DepthPrepass.cso"
 
 // PostFX
 IDR_MOTIONBLUR_BURNOUT  RCDATA "cso/MotionBlur_Burnout.cso"
-IDR_COLORFILTER_CROSSMIX RCDATA "cso/ColorFilter_CrossMix.cso"
+IDR_COLORFILTER_CROSSMIX RCDATA "cso/ColorFilter_CrossMix.cso"  // NB1 re-enabled: makePS 1191
 IDR_SSS_BLUR            RCDATA "cso/SSS_Blur.cso"
 IDR_NORMALBUFFERPS      RCDATA "cso/NormalBuffer.cso"
 IDR_PIPECHAINPS         RCDATA "cso/PipeChain.cso"
+// PipeChain per-pass CSOs (fall back to the union `main` CSO above if missing)
+IDR_PIPECHAIN_INPUTPS    RCDATA "cso/PipeChain_Input.cso"  // NB1 re-enabled: makePS 1196
+IDR_PIPECHAIN_MIDAPS     RCDATA "cso/PipeChain_MidA.cso"
+IDR_PIPECHAIN_MIDBPS     RCDATA "cso/PipeChain_MidB.cso"
+IDR_PIPECHAIN_OUTPUTPS   RCDATA "cso/PipeChain_Output.cso"
+IDR_PIPECHAIN_CLASSIFYPS RCDATA "cso/PipeChain_Classify.cso"
 
 // Grading
 IDR_GRADINGPS           RCDATA "cso/gradingPS.cso"
@@ -49,24 +65,24 @@ IDR_CONTRASTPS          RCDATA "cso/contrastPS.cso"
 IDR_BLURPS              RCDATA "cso/blurPS.cso"
 IDR_RADIOSITYPS         RCDATA "cso/radiosityPS.cso"
 IDR_VCTRAILSPS          RCDATA "cso/vcTrailsPS.cso"
-IDR_MODERNCOLORFILTERPS RCDATA "cso/ModernColorFilterPS.cso"
+IDR_MODERNCOLORFILTERPS RCDATA "cso/ModernColorFilterPS.cso"  // NB1 re-enabled: makePS 1166
 IDR_TONEMAPPASS         RCDATA "cso/TonemapPass.cso"
 
 // PBR / Modern
-IDR_VEHICLEPAINT_GTAIV  RCDATA "cso/VehiclePaint_GTAIV.cso"
+IDR_VEHICLEPAINT_GTAIV  RCDATA "cso/VehiclePaint_GTAIV.cso"  // NB1 re-enabled: makePS 1207
 IDR_WATER_PARALLAX      RCDATA "cso/Water_Parallax.cso"
 IDR_WATER_IV            RCDATA "cso/Water_IV.cso"
 IDR_WATER_V             RCDATA "cso/Water_V.cso"
+IDR_WATER_GTA5          RCDATA "cso/Water_GTA5.cso"
 IDR_WATER_VS            RCDATA "cso/Water_VS.cso"
 IDR_VEHICLEPBR_MODERN   RCDATA "cso/VehiclePBR_Modern.cso"
 IDR_GLASS_VEHICLE       RCDATA "cso/Glass_Vehicle.cso"
 IDR_RUBBER_VEHICLE      RCDATA "cso/Rubber_Vehicle.cso"
 IDR_RUBBER_VEHICLE_MODERN RCDATA "cso/Rubber_Vehicle_Modern.cso"
-IDR_CARPAINT_REFL       RCDATA "cso/CarPaint_Reflections.cso"
-IDR_PBR_LIGHTING        RCDATA "cso/PBR_Lighting.cso"
+IDR_CARPAINT_REFL       RCDATA "cso/CarPaint_Reflections.cso"  // NB1 re-enabled: makePS 1216
 IDR_CLAMP               RCDATA "cso/Clamp.cso"
 IDR_DYNAMICSKY          RCDATA "cso/DynamicSky.cso"
-IDR_SKINPBR             RCDATA "cso/SkinSSS.cso"
+// IDR_SKINPBR             RCDATA "cso/SkinSSS.cso"  // BB8 PARKED - makePS commented out in pipelinecommon.cpp:1057
 
 // Vehicle legacy
 IDR_VEHICLEPBRVS         RCDATA "cso/vehiclePBRVS.cso"
@@ -95,19 +111,56 @@ IDR_SPHEREBUILDINGVS    RCDATA "cso/sphereBuildingVS.cso"
 IDR_SIMPLEDETAILPS      RCDATA "cso/simpleDetailPS.cso"
 IDR_SIMPLEDETAILSTOCHASTICPS RCDATA "cso/simpleDetailStochasticPS.cso"
 IDR_SIMPLEFOGPS         RCDATA "cso/simpleFogPS.cso"
-IDR_CUSTOMBUILDINGVS    RCDATA "cso/customBuildingVS.cso"
-IDR_NORMMAPBUILDINGPS   RCDATA "cso/normMapBuildingPS.cso"
-IDR_NORMMAPVEHICLEPS    RCDATA "cso/normMapVehiclePS.cso"
+// FROZEN PREBUILTS: no HLSL source in the current tree; file kept as-is.
+// BB8 PARKED - never loaded (no makePS/FindResource names these IDRs in src/):
+// IDR_CUSTOMBUILDINGVS   RCDATA "cso/customBuildingVS.cso"
+// IDR_NORMMAPBUILDINGPS  RCDATA "cso/normMapBuildingPS.cso"
+// IDR_NORMMAPVEHICLEPS   RCDATA "cso/normMapVehiclePS.cso"
 IDR_BUILDINGPBRVS       RCDATA "cso/buildingPBRVS.cso"
 IDR_BUILDINGPBRPS       RCDATA "cso/BuildingPBRPS.cso"
+// Terrain splat PS (main_terrainSplat, buildingPipePS.hlsl root entry).
+// Consumer: the PBR building callback under buildingPBRVS only.
+IDR_TERRAINSPLATPS      RCDATA "cso/terrainSplatPS.cso"
 
 // Atmospheric
 IDR_HEIGHTFOG            RCDATA "cso/HeightFog.cso"
 IDR_GODRAYS              RCDATA "cso/GodRays.cso"
 
+// Clouds (W5-L3a) - entry `main` (main_clouds). The sky entry
+// (main_cloudsSky -> cloudsSkyPS.cso) needs a fast_build.py multi_entry row
+// before IDR_CLOUDSSKYPS can be embedded.
+IDR_CLOUDPS              RCDATA "cso/CloudsPS.cso"
+
+// TreeAlpha (L51) - alpha-tested foliage (main)
+IDR_TREEALPHAPS          RCDATA "cso/TreeAlpha.cso"
+
+// Anti-aliasing (W7-3) - FXAA3 late AA slot (ps_3_0, entry `main`)
+IDR_FXAA3                RCDATA "cso/FXAA3.cso"
+
 // Velocity
 IDR_VELOCITYRECONSTRUCT  RCDATA "cso/VelocityReconstruct.cso"
+
+// Mirrors (W7) - CMirrors composite overdraw (ps_3_0, entry `main`)
+IDR_MIRROR_COMPOSITE    RCDATA "cso/Mirror_Composite.cso"
 
 // Unified tonemap (frame-adaptive exposure)
 IDR_LUMINANCEREDUCE      RCDATA "cso/LuminanceReduce.cso"
 IDR_LUMINANCEADAPT       RCDATA "cso/LuminanceAdapt.cso"
+
+// PostFX gate family (261-274) - consumers in postfx.cpp Draw* passes.
+// Multi-entry sources are compiled by fast_build.py multi_entry rows:
+//   BloomPyramid.hlsl -> Bloom_Extract/Downsample/Upsample/Composite.cso
+//   DOFChain.hlsl     -> DOF_CoC/Bokeh/Tent/Combine.cso
+// TonemapLUT.hlsl is single-entry [main] - compiled by the single-entry rule.
+IDR_GRAIN               RCDATA "cso/Grain.cso"
+IDR_CA                  RCDATA "cso/ChromaticAberration.cso"
+IDR_DOF_COC             RCDATA "cso/DOF_CoC.cso"
+IDR_DOF_BOKEH           RCDATA "cso/DOF_Bokeh.cso"
+IDR_DOF_TENT            RCDATA "cso/DOF_Tent.cso"
+IDR_DOF_COMBINE         RCDATA "cso/DOF_Combine.cso"
+IDR_TONEMAPLUT          RCDATA "cso/TonemapLUT.cso"
+IDR_BLOOM_EXTRACT       RCDATA "cso/Bloom_Extract.cso"
+IDR_BLOOM_DOWNSAMPLE    RCDATA "cso/Bloom_Downsample.cso"
+IDR_BLOOM_UPSAMPLE      RCDATA "cso/Bloom_Upsample.cso"
+IDR_BLOOM_COMPOSITE     RCDATA "cso/Bloom_Composite.cso"
+IDR_SUNSHAFTS           RCDATA "cso/SunShafts.cso"

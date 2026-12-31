@@ -1,0 +1,18 @@
+# champ_sf_hills_circuit.race - 4-city championship: SF leg hills circuit (2 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_sf_hills_circuit
+title=Championship SF Hills Circuit
+mode=circuit
+territory=san_fierro
+class_mask=B|A
+laps=2
+route=routes/champ_sf_hills_circuit.route
+entry=-2362.5,180.0,52.0,3.0
+entry=-2357.5,180.0,52.0,3.0
+entry=-2362.5,175.0,52.0,3.0
+entry=-2357.5,175.0,52.0,3.0
+reward_cash=13000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

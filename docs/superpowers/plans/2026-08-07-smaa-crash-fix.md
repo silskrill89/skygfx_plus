@@ -1,3 +1,5 @@
+> [!NOTE] 2026-12-20: all steps completed in the codebase (subdir layout live; SMAA Im2D SEH guards committed aac8478/d0886dd/95cf544; vehicle view-vector + fxParams fixes committed 7b8cf1f/6be76d4). Checkboxes marked retroactively.
+
 # SMAA Crash Fix Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -50,7 +52,7 @@
 - Consumes: `RwRaster` pointer
 - Produces: `GetD3D9RasterSurface()` function — returns `IDirect3DSurface9*` from RW raster plugin extension
 
-- [ ] **Step 1: Add the helper function**
+- [x] **Step 1: Add the helper function**
 
 Add after line 1933 (after the SMAA-moved comment):
 
@@ -66,12 +68,12 @@ static IDirect3DSurface9* GetD3D9RasterSurface(RwRaster *ras)
 }
 ```
 
-- [ ] **Step 2: Build and verify no crash**
+- [x] **Step 2: Build and verify no crash**
 
 Run: `python tools/fast_build.py`
 Expected: Build succeeds, ASI deployed, no crash when SMAA disabled
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add src/render/postfx.cpp
@@ -90,7 +92,7 @@ git commit -m "feat(smaa): add D3D9 surface helper for raster RT access"
 - Consumes: `GetD3D9RasterSurface()`, `overrideIm2dPixelShader`, `SMAA_EdgeMotionDepth`, `SMAA_BlendWeight`, `SMAA_BlendNeighbor`
 - Produces: Rewritten `DrawSMAA()` that uses `dev->SetRenderTarget()` instead of `RwCameraEndUpdate`/`SetRaster`/`BeginUpdate`
 
-- [ ] **Step 1: Replace camera raster swap with D3D9 SetRenderTarget in Pass 0**
+- [x] **Step 1: Replace camera raster swap with D3D9 SetRenderTarget in Pass 0**
 
 Find the Pass 0 section in DrawSMAA (around line 3226):
 ```cpp
@@ -112,7 +114,7 @@ if(smaaDev && pass0Surf){
 }
 ```
 
-- [ ] **Step 2: Replace camera raster swap in Pass 1**
+- [x] **Step 2: Replace camera raster swap in Pass 1**
 
 Find Pass 1 (around line 3274):
 ```cpp
@@ -130,7 +132,7 @@ if(smaaDev && pass1Surf){
 }
 ```
 
-- [ ] **Step 3: Replace camera raster swap in Pass 2**
+- [x] **Step 3: Replace camera raster swap in Pass 2**
 
 Find Pass 2 (around line 3322):
 ```cpp
@@ -148,7 +150,7 @@ if(smaaDev && pass2Surf){
 }
 ```
 
-- [ ] **Step 4: Replace final EndUpdate + prevFrame copy**
+- [x] **Step 4: Replace final EndUpdate + prevFrame copy**
 
 Find the final section (around line 3358-3375):
 ```cpp
@@ -173,18 +175,18 @@ if(smaaDev && oldRt0){
 }
 ```
 
-- [ ] **Step 5: Build and test**
+- [x] **Step 5: Build and test**
 
 Run: `python tools/fast_build.py`
 Expected: Build succeeds, ASI deployed
 
-- [ ] **Step 6: Enable SMAA and check log**
+- [x] **Step 6: Enable SMAA and check log**
 
 Launch game, open debug menu (Ctrl+4), check SMAA checkbox.
 Check `skygfx_dbg.log` for `[SMAA-DIAG]` entries.
 Expected: No crash, SMAA logs appear every 2 seconds
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/render/postfx.cpp
@@ -203,7 +205,7 @@ git commit -m "fix(smaa): use D3D9 SetRenderTarget to bypass camera state crash"
 - Consumes: `DrawSMAA()`, `SMAA_Edge`, `ImmediateModeRenderStatesStore/Set/ReStore`
 - Produces: SMAA called from DrawFinalEffects instead of ColourFilter_switch
 
-- [ ] **Step 1: Remove SMAA block from ColourFilter_switch**
+- [x] **Step 1: Remove SMAA block from ColourFilter_switch**
 
 In `ColourFilter_switch`, find and remove the SMAA block (around lines 1818-1823):
 ```cpp
@@ -224,6 +226,6 @@ if(dbglog_throttle("cf_done"))
     dbglog("[ColourFilter] done");
 ```
 
-- [ ] **Step 2: Add SMAA to end of DrawFinalEffects**
+- [x] **Step 2: Add SMAA to end of DrawFinalEffects**
 
 In `DrawFinalEffects`, before the closing brace (line

@@ -1,0 +1,18 @@
+# champ_lv_strip_sprint.race - 4-city championship: LV leg strip sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_lv_strip_sprint
+title=Championship LV Strip Sprint
+mode=sprint
+territory=las_venturas
+class_mask=B|A|S
+laps=0
+route=routes/champ_lv_strip_sprint.route
+entry=2037.5,1000.0,22.0,3.0
+entry=2042.5,1000.0,22.0,3.0
+entry=2037.5,995.0,22.0,3.0
+entry=2042.5,995.0,22.0,3.0
+reward_cash=11000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

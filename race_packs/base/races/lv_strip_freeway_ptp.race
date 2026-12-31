@@ -1,0 +1,18 @@
+# lv_strip_freeway_ptp.race - Freeway pack: LV strip and freeway point-to-point
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=lv_strip_freeway_ptp
+title=LV Strip Freeway Run
+mode=pointtopoint
+territory=las_venturas
+class_mask=B|A|S
+laps=0
+route=routes/lv_strip_freeway_ptp.route
+entry=2027.5,980.0,22.0,3.0
+entry=2032.5,980.0,22.0,3.0
+entry=2027.5,975.0,22.0,3.0
+entry=2032.5,975.0,22.0,3.0
+reward_cash=9000
+reward_car=
+series=freeway_club
+unlock=tier:3

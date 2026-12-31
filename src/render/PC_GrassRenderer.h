@@ -11,7 +11,32 @@
 #define __VUGRASSRENDERER_H__
 
 #include "skygfx.h"
-#include "PC_PlantsMgr.h"
+
+// Q56: PPTriPlant moved here from deleted PC_PlantsMgr.h (only consumer of the struct).
+struct PPTriPlant
+{
+public:
+    CVector		V1, V2, V3;			// 3 vertices
+	CVector		center;				// center of the plant triangle		
+
+    uint16		model_id;			// model_id used to calculate offset address for model in VU mem
+	uint16		num_plants;			// num plants to generate
+
+    RwV2d		scale;				// x=SxSy, y=Sz
+	RwTexture	*texture_ptr;		// ptr to texture to use
+
+    RwRGBA		color;				// color of the model
+
+    uint8		intensity;			// scale value for the colour
+    uint8		intensity_var;		// variation of intensity value
+
+    float		seed;				// seed starting value for this triangle;
+    float		scale_var_xy;		// scale variation XY
+    float		scale_var_z;		// scale variation Z
+
+	float		wind_bend_scale;	// wind bending scale
+	float		wind_bend_var;		// wind bending variation
+};
 
 
 //

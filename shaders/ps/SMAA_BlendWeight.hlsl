@@ -33,6 +33,14 @@ struct PS_INPUT
 
 float4 main(PS_INPUT IN) : COLOR
 {
+    // s1 (area) and s2 (search) are bound only when the lookup textures were
+    // generated (postfx.cpp). c0.z/.w flag a MISSING texture (0 = bound, the
+    // CPU default today): with either lookup missing the weight search cannot
+    // yield a valid result, so emit no-blend weights (SMAA degrades to a
+    // passthrough) instead of consuming undefined samples.
+    if (passParams.z > 0.5 || passParams.w > 0.5)
+        return float4(0.0, 0.0, 0.0, 0.0);
+
     float2 texcoord = IN.texCoord;
     float2 pixcoord = texcoord * SMAA_RT_METRICS.zw;
 

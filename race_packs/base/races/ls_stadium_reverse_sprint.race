@@ -1,0 +1,16 @@
+# ls_stadium_reverse_sprint.race - Stadium pack: LS stadium reverse-layout sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=ls_stadium_reverse_sprint
+title=LS Stadium Reverse Sprint
+mode=sprint
+territory=stadium
+class_mask=B|A
+laps=0
+route=routes/ls_stadium_reverse_sprint.route
+entry=2867.5,-1750.0,10.8,3.0
+entry=2872.5,-1750.0,10.8,3.0
+reward_cash=4000
+reward_car=
+series=stadium_club
+unlock=ls_done

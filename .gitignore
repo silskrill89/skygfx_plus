@@ -134,3 +134,9 @@ third_party/bullet/
 /-nologo
 archive/
 temp_bullet/
+
+# Local artifacts / temp extracts (2026-12-31 hygiene pass)
+_mcla_extract/
+skygfx_plus.zip
+build_fixer_out.txt
+*clz_bld_out.txt

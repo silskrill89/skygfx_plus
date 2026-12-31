@@ -5,6 +5,21 @@
 //   9 = classify pack mode — forced as PS by the building/vehicle pipes
 //       around a second draw of their mesh (see PipeChain_ClassifyBegin).
 //
+// Pass topology (DrawPipeChain, postfx.cpp):
+//   pass 0 -> A
+//   pass 1 -> B                       (reads scene/normal/depth)
+//   pass 2 -> A  (reads B on s3)       (ping-pong)
+//   pass 3 -> backbuffer (reads A on s3)
+//
+// The blur is separable ACROSS the two mid passes:
+//   mid_a = edge detect + horizontal 1-D bilateral gather -> B
+//           (RGB = horizontally blurred colour, A = edge)
+//   mid_b = vertical 1-D bilateral gather of B            -> A
+//           (RGB = blurred colour, A = edge passthrough)
+// Each gather is 5 taps with compile-time spatial weights (kSpatial below), so
+// the spatial term costs no per-tap divide and there is no 5x5 loop (the old
+// mid_b did 24 iterations x 2 fetches = 50 fetches + 24 divides in one pass).
+//
 // UV domains: the chain is drawn with s_ffQuad (screen UV 0..1).
 //   s0 scene      = padded 2048² front buffer  -> fetch × fbParams.xy
 //   s1 normal     = half-res screen buffer     -> raw UV
@@ -32,6 +47,15 @@ struct PS_OUTPUT {
     float4 Color : COLOR0;
 };
 
+// ---- Compile-time kernel constants -----------------------------------------
+// 1-D spatial weights for |offset| = 0,1,2: the separable analogue of the old
+// 2-D 1/(1+|x|+|y|). Only ever indexed with unrolled loop constants, so FXC
+// folds them into the instruction stream as immediates (no per-tap divide).
+static const float kSpatial[3] = { 1.0, 0.5, 0.33333334 };
+static const float kDepthBilateral = 100.0; // INTZ depth delta -> weight falloff
+static const float kEdgeBilateral  = 10.0;  // edge delta -> weight falloff (as before)
+static const float kEps = 1e-7;             // divide guard
+
 // ---- Pass 0: Input - decode scene, prepare for chain ----
 PS_OUTPUT pass_input(PS_INPUT IN)
 {
@@ -44,74 +68,86 @@ PS_OUTPUT pass_input(PS_INPUT IN)
     return OUT;
 }
 
-// ---- Pass 2a: Mid-tandem first half - edge-aware contrast detection ----
+// ---- Pass 1: Mid-A - edge detection + horizontal half of the bilateral blur --
 PS_OUTPUT pass_mid_a(PS_INPUT IN)
 {
     PS_OUTPUT OUT;
+    float2 uv = IN.TexCoord;
     float2 px = screenSize.zw;
-    float3 c = tex2D(sceneTex, IN.TexCoord * fbParams.xy).rgb;
-    float3 n = tex2D(normalTex, IN.TexCoord).rgb;
 
-    // Sample normal neighbors for edge detection
-    float3 nR = tex2D(normalTex, IN.TexCoord + float2(px.x, 0)).rgb;
-    float3 nL = tex2D(normalTex, IN.TexCoord - float2(px.x, 0)).rgb;
-    float3 nU = tex2D(normalTex, IN.TexCoord + float2(0, px.y)).rgb;
-    float3 nD = tex2D(normalTex, IN.TexCoord - float2(0, px.y)).rgb;
-
-    // Cross-gradient edge detection on normals
+    // Cross-gradient edge detection on normals (unchanged)
+    float3 nR = tex2D(normalTex, uv + float2(px.x, 0)).rgb;
+    float3 nL = tex2D(normalTex, uv - float2(px.x, 0)).rgb;
+    float3 nU = tex2D(normalTex, uv + float2(0, px.y)).rgb;
+    float3 nD = tex2D(normalTex, uv - float2(0, px.y)).rgb;
     float3 edgeH = abs(nR - nL);
     float3 edgeV = abs(nU - nD);
     float edge = saturate(dot(edgeH + edgeV, float3(1, 1, 1)) * 2.0);
 
-    // Depth-based edge
-    float dC = tex2D(depthTex, IN.TexCoord).r;
-    float dR = tex2D(depthTex, IN.TexCoord + float2(px.x, 0)).r;
-    float dL = tex2D(depthTex, IN.TexCoord - float2(px.x, 0)).r;
-    float dU = tex2D(depthTex, IN.TexCoord + float2(0, px.y)).r;
-    float dD = tex2D(depthTex, IN.TexCoord - float2(0, px.y)).r;
-    float depthEdge = saturate(abs(dR - dL) + abs(dU - dD) * 100.0);
+    // Depth-based edge + the depth row the horizontal gather reuses.
+    // Fetched once each and shared (no duplicate taps between the edge test
+    // and the bilateral weights).
+    float dM2 = tex2D(depthTex, uv - px * 2.0).r;
+    float dM1 = tex2D(depthTex, uv - px).r;
+    float dC  = tex2D(depthTex, uv).r;
+    float dP1 = tex2D(depthTex, uv + px).r;
+    float dP2 = tex2D(depthTex, uv + px * 2.0).r;
+    float dU  = tex2D(depthTex, uv + float2(0, px.y)).r;
+    float dD  = tex2D(depthTex, uv - float2(0, px.y)).r;
+    float depthEdge = saturate(abs(dP1 - dM1) + abs(dU - dD) * 100.0);
 
     edge = max(edge, depthEdge);
 
-    // Store scene in RGB, combined edge in A
-    OUT.Color = float4(c, edge);
+    // Horizontal 1-D bilateral gather (5 taps). Depth keeps it off
+    // silhouettes; the vertical half runs in pass_mid_b. Spatial weights are
+    // constants and the center tap (delta 0) needs no divide at all.
+    float wM2 = kSpatial[2] / (1.0 + abs(dC - dM2) * kDepthBilateral);
+    float wM1 = kSpatial[1] / (1.0 + abs(dC - dM1) * kDepthBilateral);
+    float wP1 = kSpatial[1] / (1.0 + abs(dC - dP1) * kDepthBilateral);
+    float wP2 = kSpatial[2] / (1.0 + abs(dC - dP2) * kDepthBilateral);
+
+    float3 sum  = tex2D(sceneTex, (uv - px * 2.0) * fbParams.xy).rgb * wM2;
+    sum += tex2D(sceneTex, (uv - px) * fbParams.xy).rgb * wM1;
+    sum += tex2D(sceneTex, uv * fbParams.xy).rgb; // center: weight 1
+    sum += tex2D(sceneTex, (uv + px) * fbParams.xy).rgb * wP1;
+    sum += tex2D(sceneTex, (uv + px * 2.0) * fbParams.xy).rgb * wP2;
+    float wsum = 1.0 + wM2 + wM1 + wP1 + wP2 + kEps;
+
+    // RGB = horizontally blurred scene, A = edge for pass_mid_b / pass_output
+    OUT.Color = float4(sum / wsum, edge);
     return OUT;
 }
 
-// ---- Pass 2b: Mid-tandem second half - bilateral blur using edge ----
+// ---- Pass 2: Mid-B - vertical half of the bilateral blur (reads B on s3) ----
 PS_OUTPUT pass_mid_b(PS_INPUT IN)
 {
     PS_OUTPUT OUT;
+    float2 uv = IN.TexCoord;
     float2 px = screenSize.zw;
-    float4 center = tex2D(sceneTex, IN.TexCoord * fbParams.xy);
-    float centerEdge = tex2D(intermediate, IN.TexCoord).a;
 
-    // Bilateral blur - sharp at edges, smooth in flat areas
+    float4 center = tex2D(intermediate, uv);
+    float centerEdge = center.a;
+
+    // Vertical 1-D bilateral gather over the horizontally blurred rows.
+    // Edge weight is the original one: 1/(1+|centerEdge - sEdge|*10).
     float3 sum = center.rgb;
-    float totalW = 1.0;
-    int radius = 2;
-    for(int x = -2; x <= 2; x++){
-        for(int y = -2; y <= 2; y++){
-            if(x == 0 && y == 0) continue;
-            float2 off = float2(x, y) * px;
-            float4 s = tex2D(sceneTex, (IN.TexCoord + off) * fbParams.xy);
-            float sEdge = tex2D(intermediate, IN.TexCoord + off).a;
-
-            // Weight: spatial + edge-aware
-            float spatialW = 1.0 / (1.0 + abs(x) + abs(y));
-            float edgeW = 1.0 / (1.0 + abs(centerEdge - sEdge) * 10.0);
-            float w = spatialW * edgeW;
-
-            sum += s.rgb * w;
-            totalW += w;
-        }
+    float wsum = 1.0;
+    [unroll]
+    for(int y = -2; y <= 2; y++)
+    {
+        if(y == 0) continue;
+        float2 off = float2(0.0, (float)y) * px;
+        float4 s = tex2D(intermediate, uv + off);
+        float w = kSpatial[abs(y)] / (1.0 + abs(centerEdge - s.a) * kEdgeBilateral);
+        sum += s.rgb * w;
+        wsum += w;
     }
 
-    OUT.Color = float4(sum / totalW, centerEdge);
+    OUT.Color = float4(sum / wsum, centerEdge);
     return OUT;
 }
 
-// ---- Pass 4: Output - BRDF-weighted screen-space reflection composite ----
+// ---- Pass 3: Output - BRDF-weighted screen-space reflection composite ----
 PS_OUTPUT pass_output(PS_INPUT IN)
 {
     PS_OUTPUT OUT;
@@ -182,23 +218,36 @@ PS_OUTPUT pass_output(PS_INPUT IN)
     return OUT;
 }
 
-// ---- Main entry - dispatch by pass index ----
+// ---- Classify pack mode (pipeParams.x = 9) ----
+// The geometry pipes force this PS with c0.x = 9 and c1 = pack floats; RGB =
+// BRDF pack, A = the mesh's diffuse-texture alpha (s0 is still the mesh diffuse
+// during the classify re-draw). The pipes run with alpha-test ON
+// (pipelinecommon forces D3DRS_ALPHATESTENABLE=TRUE); packParams.a —
+// metallicness, ~0 on buildings — failed the test and DISCARDED every solid
+// pixel, so the classify buffer never filled. Echoing diffuse alpha reproduces
+// the main draw's cutout silhouette exactly (PBR_Lighting returns albedo.a,
+// VehiclePBR returns diff.a).
+PS_OUTPUT pass_classify(PS_INPUT IN)
+{
+    PS_OUTPUT OUT;
+    OUT.Color = float4(packParams.rgb, tex2D(sceneTex, IN.TexCoord).a);
+    return OUT;
+}
+
+// ---- Per-pass entry points ------------------------------------------------
+// Each entry compiles to a CSO containing ONLY that pass (add them to
+// multi_entry in tools/fast_build.py). `main` below stays the union entry used
+// by the current single-CSO binding (IDR_PIPECHAINPS).
+PS_OUTPUT main_input(PS_INPUT IN)    { return pass_input(IN); }
+PS_OUTPUT main_mid_a(PS_INPUT IN)    { return pass_mid_a(IN); }
+PS_OUTPUT main_mid_b(PS_INPUT IN)    { return pass_mid_b(IN); }
+PS_OUTPUT main_output(PS_INPUT IN)   { return pass_output(IN); }
+PS_OUTPUT main_classify(PS_INPUT IN) { return pass_classify(IN); }
+
+// ---- Main entry - dispatch by pass index (union CSO) ----
 PS_OUTPUT main(PS_INPUT IN)
 {
-    // Classify pack mode: the geometry pipes force this PS with c0.x = 9 and
-    // c1 = pack floats; RGB = BRDF pack, A = the mesh's diffuse-texture alpha
-    // (s0 is still the mesh diffuse during the classify re-draw). The pipes
-    // run with alpha-test ON (pipelinecommon forces
-    // D3DRS_ALPHATESTENABLE=TRUE); packParams.a — metallicness, ~0 on
-    // buildings — failed the test and DISCARDED every solid pixel, so the
-    // classify buffer never filled. Echoing diffuse alpha reproduces the main
-    // draw's cutout silhouette exactly (PBR_Lighting returns albedo.a,
-    // VehiclePBR returns diff.a).
-    if(pipeParams.x > 8.5){
-        PS_OUTPUT OUT;
-        OUT.Color = float4(packParams.rgb, tex2D(sceneTex, IN.TexCoord).a);
-        return OUT;
-    }
+    if(pipeParams.x > 8.5) return pass_classify(IN);
     int passIdx = (int)pipeParams.x;
     if(passIdx == 0) return pass_input(IN);
     if(passIdx == 1) return pass_mid_a(IN);

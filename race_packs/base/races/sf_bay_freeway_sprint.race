@@ -1,0 +1,18 @@
+# sf_bay_freeway_sprint.race - Freeway pack: SF bay freeway sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=sf_bay_freeway_sprint
+title=SF Bay Freeway Sprint
+mode=sprint
+territory=san_fierro
+class_mask=C|B|A
+laps=0
+route=routes/sf_bay_freeway_sprint.route
+entry=-2182.5,360.0,32.0,3.0
+entry=-2177.5,360.0,32.0,3.0
+entry=-2182.5,355.0,32.0,3.0
+entry=-2177.5,355.0,32.0,3.0
+reward_cash=8000
+reward_car=
+series=freeway_club
+unlock=tier:2

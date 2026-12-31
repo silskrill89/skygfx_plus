@@ -35,7 +35,10 @@ float3		surfProps	: register(c32);
 float
 specTerm(float3 N, float3 L, float3 V, float pwr)
 {
-	return pow(saturate(dot(N, normalize(V + L))), pwr);
+	float3 H = V + L;
+	float Hlen = length(H);
+	H = Hlen > 1e-6 ? H / Hlen : N;	// guarded normalize
+	return pow(saturate(dot(N, H)), pwr);
 }
 
 VS_OUTPUT
@@ -44,7 +47,8 @@ main(in VS_INPUT In)
 	VS_OUTPUT Out;
 
 	Out.position = mul(In.Position, combined);
-	float3 V = normalize(eye - mul(In.Position, world).xyz);
+	float3 eyeVec = eye - mul(In.Position, world).xyz;
+	float3 V = eyeVec * rsqrt(max(dot(eyeVec, eyeVec), 1e-7));
 	float3 N = mul(In.Normal, (float3x3)world).xyz;	// NORMAL MAT
 
 	Out.color = float4(directSpec*specTerm(N, -directDir, V, power), 1.0);

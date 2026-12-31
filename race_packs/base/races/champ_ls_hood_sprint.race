@@ -1,0 +1,18 @@
+# champ_ls_hood_sprint.race - 4-city championship: LS leg sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_ls_hood_sprint
+title=Championship LS Hood Sprint
+mode=sprint
+territory=los_santos
+class_mask=D|C|B
+laps=0
+route=routes/champ_ls_hood_sprint.route
+entry=2477.5,-1690.0,13.5,3.0
+entry=2482.5,-1690.0,13.5,3.0
+entry=2477.5,-1695.0,13.5,3.0
+entry=2482.5,-1695.0,13.5,3.0
+reward_cash=9000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

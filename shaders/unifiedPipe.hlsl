@@ -149,8 +149,8 @@ PS_OUTPUT_IBL main_ibl(PS_INPUT_IBL IN)
         return OUT;
     }
 
-    float3 N = normalize(IN.WorldNormal);
-    float3 V = normalize(IN.ViewDir);
+    float3 N = IN.WorldNormal * rsqrt(max(dot(IN.WorldNormal, IN.WorldNormal), 1e-7));
+    float3 V = IN.ViewDir * rsqrt(max(dot(IN.ViewDir, IN.ViewDir), 1e-7));
     float NdotV = saturate(dot(N, V));
 
     float fresnel = pow(1.0 - NdotV, 5.0);

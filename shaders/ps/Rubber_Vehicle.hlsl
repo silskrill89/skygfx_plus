@@ -86,7 +86,9 @@ float4 main(PS_INPUT IN) : COLOR
     float3 specTotal = float3(0, 0, 0);
     float NdotL_sun = max(dot(N, L), 0.0);
     if(NdotL_sun > 0.0){
-        float3 H = normalize(V + L);
+        float3 Hv = V + L;
+        float Hlen = length(Hv);
+        float3 H = Hlen > 1e-6 ? Hv / Hlen : N;
         float NdotH = max(dot(N, H), 0.0);
         float LdotH = max(dot(L, H), 0.0);
 
@@ -107,7 +109,9 @@ float4 main(PS_INPUT IN) : COLOR
         float3 Ll = -lightDir[i];
         float NdotL = max(dot(N, Ll), 0.0);
         if(NdotL > 0.0){
-            float3 H = normalize(V + Ll);
+            float3 Hv = V + Ll;
+            float Hlen = length(Hv);
+            float3 H = Hlen > 1e-6 ? Hv / Hlen : N;
             float NdotH = max(dot(N, H), 0.0);
             float LdotH = max(dot(Ll, H), 0.0);
             float D = D_GGX(NdotH, roughness);

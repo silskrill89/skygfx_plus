@@ -1,0 +1,15 @@
+# ls_airport_runway_tt.race - Airport pack: solo runway/apron time trial at LS airport
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=ls_airport_runway_tt
+title=LS Airport Runway Time Trial
+mode=timetrial
+territory=airport
+class_mask=C|B|A
+laps=0
+route=routes/ls_airport_runway_tt.route
+entry=1957.5,-2250.0,13.5,3.0
+reward_cash=3500
+reward_car=
+series=airport_club
+unlock=ls_done

@@ -42,7 +42,10 @@ float3 AnisotropicHighlight(float2 tex, float3 color)
     float depthDY = ddy(depth);
     
     // Tangent is perpendicular to depth gradient
-    float3 tangent = normalize(float3(depthDY, -depthDX, 0.0));
+    // Guard: ddx/ddy of depth can both be 0 on flat surfaces -> normalize(0) = NaN.
+    float3 tangentRaw = float3(depthDY, -depthDX, 0.0);
+    float tangentLen = length(tangentRaw);
+    float3 tangent = tangentLen > 1e-7 ? tangentRaw / max(tangentLen, 1e-7) : float3(0.0, 0.0, 1.0);
     
     // Kajiya-Kay: diffuse = sqrt(1 - (T.L)^2)
     // For hair, we use the tangent direction for highlights

@@ -11,11 +11,11 @@ struct RwMatrix;
 struct RwRGBA;
 
 // RpD3D9 / geometry usage flags
-int RpD3D9GeometrySetUsageFlags(int a1, int a2){ return ((int(__cdecl*)(int,int))0x7588B0)(a1,a2); }
+void RpD3D9GeometrySetUsageFlags(int a1, int a2){ ((void(__cdecl*)(int,int))0x7588B0)(a1,a2); }
 int RpD3D9GeometryGetUsageFlags(int a1){ return ((int(__cdecl*)(int))0x7588D0)(a1); }
 
 // RwTexture
-bool RwTextureDestroy(int a1){ if(!a1) return false; return ((bool(__cdecl*)(int))0x7F3820)(a1); }
+int RwTextureDestroy(int a1){ if(!a1) return 0; return ((int(__cdecl*)(int))0x7F3820)(a1); }
 int RwTextureStreamWrite(int a1, int a2){ return ((int(__cdecl*)(int,int))0x8045E0)(a1,a2); }
 int RwTextureStreamRead(int a1){ return ((int(__cdecl*)(int))0x8046E0)(a1); }
 int RwTextureStreamGetSize(int a1){ return ((int(__cdecl*)(int))0x8045A0)(a1); }
@@ -50,13 +50,13 @@ int RwErrorGet(int a1){ return ((int(__cdecl*)(int))0x808880)(a1); }
 int RpAtomicGetWorldBoundingSphere(int a1){ return ((int(__cdecl*)(int))0x749330)(a1); }
 
 // D3D9 render state (not in gta.cpp)
-int RwD3D9SetSamplerState(int a1, int a2, int a3){ return ((int(__cdecl*)(int,int,int))0x7FC3C0)(a1,a2,a3); }
-int RwD3D9DeletePixelShader(int a1){ return ((int(__cdecl*)(int))0x7FACF0)(a1); }
+void RwD3D9SetSamplerState(int a1, int a2, int a3){ ((void(__cdecl*)(int,int,int))0x7FC3C0)(a1,a2,a3); }
+void RwD3D9DeletePixelShader(int a1){ ((void(__cdecl*)(int))0x7FACF0)(a1); }
 int RwD3D9GetCaps(){ return ((int(__cdecl*)())0x7FAD20)(); }
 
 // D3D9 internals (not in gta.cpp)
 int _rwD3D9TextureHasAlpha(int a1){ return ((int(__cdecl*)(int))0x4C9EA0)(a1); }
-int _rwD3D9RenderStateFlushCache(){ return ((int(__cdecl*)())0x7FC200)(); }
+void _rwD3D9RenderStateFlushCache(){ ((void(__cdecl*)())0x7FC200)(); }
 int _rwD3D9VSGetWorldNormalizedViewMultiplyTransposeMatrix(int a1, int a2){ return ((int(__cdecl*)(int,int))0x764B50)(a1,a2); }
 int _rwD3D9VSGetWorldNormalizedMultiplyTransposeMatrix(int a1, int a2){ return ((int(__cdecl*)(int,int))0x764A70)(a1,a2); }
 int _rpD3D9GetVertexShader(int a1, int a2){ return ((int(__cdecl*)(int,int))0x75EED0)(a1,a2); }
@@ -72,12 +72,15 @@ int RpD3D9WorldSectorSetUsageFlags(int a1, int a2){ return ((int(__cdecl*)(int,i
 int RpD3D9WorldSectorGetUsageFlags(int a1){ return ((int(__cdecl*)(int))0x758900)(a1); }
 
 // Rx pipeline (not in gta.cpp)
-int RxD3D9AllInOneSetLightingCallBack(int a1, int a2){ return ((int(__cdecl*)(int,int))0x7573C0)(a1,a2); }
+int RxD3D9AllInOneSetLightingCallBack(int a1, void *a2){ return ((int(__cdecl*)(int,void*))0x7573C0)(a1,a2); }
 int RxNodeDefinitionGetD3D9WorldSectorAllInOne(){ return ((int(__cdecl*)())0x75E9F0)(); }
 
 // Global variable stubs
-__declspec(selectany) int RwEngineInstance = 0;
-__declspec(selectany) int _RwD3DDevice = 0;
+// rpnormmap.lib declares these as pointers (void* / LPDIRECT3DDEVICE9*);
+// keep the definitions pointer-width to match normalmap.cpp's externs (same
+// 32-bit ABI, no type/size mismatch).
+__declspec(selectany) void *RwEngineInstance = 0;
+__declspec(selectany) void *_RwD3DDevice = 0;
 __declspec(selectany) int _rwD3D9LastVertexShaderUsed = 0;
 __declspec(selectany) int _rwD3D9LastPixelShaderUsed = 0;
 __declspec(selectany) int _rwD3D9LastFVFUsed = 0;

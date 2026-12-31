@@ -1,0 +1,18 @@
+# champ_ls_eastside_circuit.race - 4-city championship: LS leg circuit (2 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_ls_eastside_circuit
+title=Championship LS Eastside Circuit
+mode=circuit
+territory=los_santos
+class_mask=C|B|A
+laps=2
+route=routes/champ_ls_eastside_circuit.route
+entry=2157.5,-2040.0,12.0,3.0
+entry=2162.5,-2040.0,12.0,3.0
+entry=2157.5,-2045.0,12.0,3.0
+entry=2162.5,-2045.0,12.0,3.0
+reward_cash=12000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

@@ -2,8 +2,9 @@
 
 > Persistent working plan. Recovered from OpenCode session `ses_09b16e578ffesKBRwznkIrFhFn`
 > ("Fix request") + subagent `ses_09ae74fa9ffejxd0Mw1thynb6i` ("Study SilentPatch hooking pattern").
-> Working repo: `E:\dev(dave)\skygfx_plus_expIV` (the `C:\Dev\shaisse_hub\skygfx_plus` copy is STALE/divergent — ignore it).
+> Working repo: `C:\Dev\shaisse_hub\skygfx_plus` (this checkout).
 > Game dir: `E:\games\gtasa_skygfx_plus\` (gta_sa.exe, skygfx.asi/dll).
+> Consolidated index of everything remaining: **`docs/MASTER-TODO.md`**.
 
 ---
 

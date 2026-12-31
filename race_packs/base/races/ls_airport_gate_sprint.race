@@ -1,0 +1,18 @@
+# ls_airport_gate_sprint.race - Airport pack: gate sprint across LS airport apron
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=ls_airport_gate_sprint
+title=LS Airport Gate Sprint
+mode=sprint
+territory=airport
+class_mask=D|C|B
+laps=0
+route=routes/ls_airport_gate_sprint.route
+entry=1957.5,-2250.0,13.5,3.0
+entry=1962.5,-2250.0,13.5,3.0
+entry=1957.5,-2255.0,13.5,3.0
+entry=1962.5,-2255.0,13.5,3.0
+reward_cash=4000
+reward_car=
+series=airport_club
+unlock=ls_done

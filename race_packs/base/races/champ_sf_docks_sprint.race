@@ -1,0 +1,18 @@
+# champ_sf_docks_sprint.race - 4-city championship: SF leg docks sprint
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_sf_docks_sprint
+title=Championship SF Docks Sprint
+mode=sprint
+territory=san_fierro
+class_mask=C|B|A
+laps=0
+route=routes/champ_sf_docks_sprint.route
+entry=-2062.5,120.0,30.0,3.0
+entry=-2057.5,120.0,30.0,3.0
+entry=-2062.5,115.0,30.0,3.0
+entry=-2057.5,115.0,30.0,3.0
+reward_cash=10000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

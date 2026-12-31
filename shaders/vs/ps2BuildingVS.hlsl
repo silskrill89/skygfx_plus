@@ -33,7 +33,10 @@ VS_OUTPUT main(in VS_INPUT IN)
 	OUT.Texcoord0 = mul(texmat, float4(IN.TexCoord, 0.0, 1.0)).xy;
 
 	OUT.Color = IN.DayColor*dayparam + IN.NightColor*nightparam;
-	OUT.Color *= matCol / colorScale;
+	// c29.x is 1.0 or 255/128 today (ps2ModulateBuilding), never 0 - but a
+	// stale/zero register would make rcp(0) = inf and inf*0 = NaN (black in
+	// SM3.0). max() keeps the exact division for every real value.
+	OUT.Color *= matCol / max(colorScale, 1e-7);
 	OUT.Color.rgb += ambient*surfAmb;
 
 	return OUT;

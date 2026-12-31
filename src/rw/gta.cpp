@@ -18,7 +18,11 @@ RwTexture *&gpWhiteTexture = *(RwTexture**)0xB4E3EC;
 
 
 float *gfLaRiotsLightMult = (float*)0x8CD060;
-float *ambientColors = (float*)0xB7C4A0;
+// REMOVED (ST4/AN6 C3): `float *ambientColors = (float*)0xB7C4A0;` was not a
+// standalone ambient array - 0xB7C4A0 is CTimeCycle__m_CurrentColours
+// (CColourSet), so ambientColors[6] silently aliased
+// ambientBeforeBrightnessR (+0x18), not the timecyc "Dir" column. Use
+// CTimeCycle__m_CurrentColours below, or Weather__Dir* (weather.cpp).
 
 float &CTimer__ms_fTimeStep = *(float*)0xB7CB5C;
 CCamera &TheCamera = *(CCamera*)0xB6F028;
@@ -27,7 +31,8 @@ float &CWeather__Wind = *(float*)(0xC812F0);
 CVector &CWeather__WindDir = *(CVector*)(0xC813E0);
 float &CWeather__UnderWaterness = *(float*)(0xC8132C);
 bool &CCutsceneMgr__ms_running = *(bool*)(0xB5F851);
-bool &CMenuManager__m_bMenuActive = *(bool*)(0xBA67AC);
+// CMenuManager (0xBA6748) + 0x5C = 0xBA67A4; exe store: C6 05 A4 67 BA 00 01 (mov byte ptr [0xBA67A4], 1). 0xBA67AC is m_fMapZoom (float).
+bool &CMenuManager__m_bMenuActive = *(bool*)(0xBA67A4);
 int &CMenuManager__m_PrefsBrightness = *(int*)(0xBA6784);
 int* CGame__currArea = (int*)0xB72914;
 int* CEntryExitManager__ms_exitEnterState = (int*)0x96A7CC;
@@ -66,8 +71,6 @@ int &dword_C9BC60 = *(int*)0xC9BC60;
 RxPipeline *&skinPipe = *(RxPipeline**)0xC978C4;
 RxPipeline *&CCustomCarEnvMapPipeline__ObjPipeline = *(RxPipeline**)0xC02D24;
 
-WRAPPER float CGeneral::GetATanOfXY(float x, float y) { EAXJMP(0x53CC70); }
-
 WRAPPER void DefinedState(void) { EAXJMP(0x734650); }
 
 WRAPPER RwMatrix *RwFrameGetLTM(RwFrame * frame) { EAXJMP(0x7F0990); }
@@ -86,7 +89,6 @@ WRAPPER RwTexture *RwTextureCreate(RwRaster*) { EAXJMP(0x7F37C0); }
 WRAPPER RwTexture *RwTextureSetRaster(RwTexture*, RwRaster*) { EAXJMP(0x7F35D0); }
 WRAPPER RwInt32 RpMaterialRegisterPlugin(RwInt32, RwUInt32, RwPluginObjectConstructor,
 	RwPluginObjectDestructor, RwPluginObjectCopy) { EAXJMP(0x74DBF0); }
-WRAPPER RwInt32 RpMaterialSetStreamRightsCallBack(RwUInt32, RwPluginDataChunkRightsCallBack) { EAXJMP(0x74DC70); }
 WRAPPER RwInt32 RpAtomicRegisterPlugin(RwInt32, RwUInt32, RwPluginObjectConstructor,
 	RwPluginObjectDestructor, RwPluginObjectCopy) { EAXJMP(0x74BDA0); }
 WRAPPER RwInt32 RpAtomicRegisterPluginStream(RwUInt32, RwPluginDataChunkReadCallBack, RwPluginDataChunkWriteCallBack, RwPluginDataChunkGetSizeCallBack) { EAXJMP(0x74BE00); }
@@ -132,7 +134,8 @@ WRAPPER RwUInt32 _rpD3D9VertexDeclarationInstV2d(RwUInt32 type, RwUInt8 *mem, co
 WRAPPER RwBool _rpD3D9VertexDeclarationInstColor(RwUInt8 *mem, const RwRGBA *color, RwInt32 numVerts, RwUInt32 stride) { EAXJMP(0x754AE0); };
 WRAPPER RwBool RwD3D9SetRenderTarget(RwUInt32 index, RwRaster *raster) { EAXJMP(0x7F9E90); };
 
-WRAPPER void _rxPipelineDestroy(RxPipeline * Pipeline) { EAXJMP(0x76534D); }
+// 0x805820: _rxPipelineDestroy (plugin-sdk RenderWare.cpp:541; gta-reversed rwcore.cpp:55).
+WRAPPER void _rxPipelineDestroy(RxPipeline * Pipeline) { EAXJMP(0x805820); }
 WRAPPER RxPipeline *RxPipelineCreate(void) { EAXJMP(0x8057B0); }
 WRAPPER RxPipeline *RxPipelineExecute(RxPipeline *pipeline, void *data, RwBool heapReset) { EAXJMP(0x805710); };
 WRAPPER RxLockedPipe *RxPipelineLock(RxPipeline *pipeline) { EAXJMP(0x806990); }
@@ -146,22 +149,21 @@ WRAPPER void RxD3D9AllInOneSetInstanceCallBack(RxPipelineNode *node, RxD3D9AllIn
 WRAPPER void RxD3D9AllInOneSetReinstanceCallBack(RxPipelineNode *node, RxD3D9AllInOneReinstanceCallBack callback) { EAXJMP(0x7573A0) };
 WRAPPER void RxD3D9AllInOneSetRenderCallBack(RxPipelineNode *node, RxD3D9AllInOneRenderCallBack callback) { EAXJMP(0x7573E0) };
 
-WRAPPER RwBool DNInstance(void *object, RxD3D9ResEntryHeader *resEntryHeader, RwBool reinstance) { EAXJMP(0x5D5FE0) };
 WRAPPER RwBool D3D9RestoreSurfaceProperties(void) { EAXJMP(0x5DAAC0); }
 WRAPPER RwBool D3D9SetRenderMaterialProperties(RwSurfaceProperties*, RwRGBA *color,
 		RwUInt32 flags, RwReal specularLighting, RwReal specularPower) { EAXJMP(0x5DA790); };
 
 WRAPPER RwUInt16 CVisibilityPlugins__GetAtomicId(RpAtomic *atomic) { EAXJMP(0x732370); }
 
-WRAPPER RpAtomic *CCustomCarEnvMapPipeline__CustomPipeAtomicSetup(RpAtomic *atomic) { EAXJMP(0x5DA610); }
 WRAPPER char *GetFrameNodeName(RwFrame *frame) { EAXJMP(0x72FB30); }
-WRAPPER int gtaGetPipelineID(RpAtomic* atomic) { EAXJMP(0x72FC40); }
 WRAPPER RpAtomic *AtomicDefaultRenderCallBack(RpAtomic*) { EAXJMP(0x7491C0); };
-WRAPPER RpClump *RpClumpStreamRead(RwStream *stream) { EAXJMP(0x748A10); }
-WRAPPER RwBool RpClumpDestroy(RpClump *clump) { EAXJMP(0x748C50); }
-WRAPPER RpClump *RpClumpForAllAtomics(RpClump *clump, RpAtomicCallBack callBack, void *pData) { EAXJMP(0x748E90); }
+// 0x74B420: real export (SI5 disasm; plugin-sdk RenderWare.cpp:2359)
+WRAPPER RpClump *RpClumpStreamRead(RwStream *stream) { EAXJMP(0x74B420); }
+// 0x74A310: real export (SI5 disasm; plugin-sdk RenderWare.cpp:2287)
+WRAPPER RwBool RpClumpDestroy(RpClump *clump) { EAXJMP(0x74A310); }
+// 0x749B70: real export (SI5 disasm; plugin-sdk RenderWare.cpp:2239)
+WRAPPER RpClump *RpClumpForAllAtomics(RpClump *clump, RpAtomicCallBack callBack, void *pData) { EAXJMP(0x749B70); }
 WRAPPER void CCustomCarEnvMapPipeline__CustomPipeRenderCB_exe(RwResEntry *repEntry, void *object, RwUInt8 type, RwUInt32 flags) { EAXJMP(0x5D9900) };
-WRAPPER void GTAfree(void *data) { EAXJMP(0x82413F); }
 
 static uint32_t RwV3dLength_A = (uint32_t)(0x7EDAC0);
 WRAPPER RwReal RwV3dLength(const RwV3d*) { VARJMP(RwV3dLength_A); }
@@ -208,8 +210,6 @@ WRAPPER RpGeometry *RpGeometryForAllMaterials(RpGeometry *geometry, RpMaterialCa
 // ---- RpHAnim (hierarchical animation) ----
 WRAPPER RwInt32 RpHAnimIDGetIndex(RpHAnimHierarchy *hierarchy, RwInt32 ID) { EAXJMP(0x7C51A0); }
 WRAPPER RwMatrix *RpHAnimHierarchyGetMatrixArray(RpHAnimHierarchy *hierarchy) { EAXJMP(0x7C5120); }
-WRAPPER RwMatrix *RpHAnimHierarchyGetNodeMatrix(RpHAnimHierarchy *hierarchy, RwInt32 nodeID) { EAXJMP(0x7C5120); }
-WRAPPER RpHAnimHierarchy *RpHAnimFrameGetHierarchy(RwFrame *frame) { EAXJMP(0x7C5160); }
 WRAPPER RwBool RpHAnimHierarchyUpdateMatrices(RpHAnimHierarchy *hierarchy) { EAXJMP(0x7C51D0); }
 
 // ---- RtQuat (quaternion toolkit) ----
@@ -224,7 +224,9 @@ WRAPPER void RtQuatSetupSlerpCache(RtQuat *qpFrom, RtQuat *qpTo, RtQuatSlerpCach
 WRAPPER RpHAnimHierarchy *GetAnimHierarchyFromSkinClump(RpClump *clump) { EAXJMP(0x734A40); }
 
 // ---- RpSkin (skinning) — types not available in this translation unit, use void*
-WRAPPER void *RpSkinGeometryGetSkin(void *geometry) { EAXJMP(0x7C77A0); }
+// 0x7C7550: RpSkinGeometryGetSkin (geometry plugin slot -> skin; plugin-sdk RenderWare.cpp:3161).
+// NOT 0x7C77A0, which is RpSkinDestroy and frees the skin.
+WRAPPER void *RpSkinGeometryGetSkin(void *geometry) { EAXJMP(0x7C7550); }
 WRAPPER unsigned int RpSkinGetNumBones(void *skin) { EAXJMP(0x7C77E0); }
 WRAPPER void *RpSkinGetVertexBoneWeights(void *skin) { EAXJMP(0x7C77F0); }
 WRAPPER const unsigned int *RpSkinGetVertexBoneIndices(void *skin) { EAXJMP(0x7C7800); }

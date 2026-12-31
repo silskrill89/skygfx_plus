@@ -1,0 +1,17 @@
+# bone_desert_offroad_circuit.route - Bone County desert off-road circuit (off-road pack)
+# Original authored R28 route data on SA's map; coords UNVERIFIED until drive-tested.
+version=1
+n=12
+# index  x        y        z      radius  kind  heading(optional degrees)
+0       -180.0   1150.0    28.0   12.0    0     0.0
+1       0.0      1180.0    30.0   12.0    1
+2       180.0    1240.0    32.0   12.0    1
+3       330.0    1360.0    34.0   12.0    2
+4       380.0    1520.0    36.0   12.0    1
+5       260.0    1640.0    38.0   12.0    1
+6       80.0     1620.0    36.0   12.0    2
+7       -80.0    1520.0    34.0   12.0    1
+8       -210.0   1420.0    32.0   12.0    1
+9       -280.0   1300.0    30.0   12.0    2
+10      -260.0   1220.0    29.0   12.0    1
+11      -180.0   1150.0    28.0   14.0    3     0.0

@@ -71,13 +71,14 @@ float4 main(PS_INPUT IN) : COLOR
     float3 dy2 = pc - pu;
 
     // Use the pair with smaller depth discontinuity (bilateral weight)
-    float edgeH = abs(dl - dc) + abs(dr - dc);
-    float edgeV = abs(du - dc) + abs(dd - dc);
-
     float3 dx = (abs(dx1.z) < abs(dx2.z)) ? dx1 : dx2;
     float3 dy = (abs(dy1.z) < abs(dy2.z)) ? dy1 : dy2;
 
-    float3 normal = normalize(cross(dx, dy) + 1e-7);
+    // Degenerate cross (collinear taps / zero-area quad) must not normalize to a
+    // bogus unit vector: fall back to flat view-space +Z normal.
+    float3 fn = cross(dx, dy);
+    float flen = length(fn);
+    float3 normal = flen > 1e-7 ? fn / flen : float3(0, 0, 1);
 
     // Normal is in view space. We need world space for the vehicle/building shaders.
     // However, the vehicle PBR shader blends this with its own geometric normal,

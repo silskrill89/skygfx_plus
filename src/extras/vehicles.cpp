@@ -68,10 +68,31 @@ struct VehicleEntry {
     int drive;
 };
 
-#define MAX_VEHICLES 300
+// Stock SA vehicles occupy model ids 400-611 and default.ide reserves
+// 400-799 for vehicles, so the registry accepts that whole range.
+#define VEHICLE_MODEL_FIRST 400
+#define VEHICLE_MODEL_LAST  799
+#define MAX_VEHICLES        (VEHICLE_MODEL_LAST - VEHICLE_MODEL_FIRST + 1)
 
 static VehicleEntry vehicleDB[MAX_VEHICLES];
 static int vehicleDBCount = 0;
+
+// O(1) lookup index: model id -> entry index (-1 = absent).
+// Built once after parsing; getters fall back to a linear scan if it is stale.
+#define MAX_MODEL_ID (VEHICLE_MODEL_LAST + 1)
+static int byModel[MAX_MODEL_ID];
+static bool byModelBuilt = false;
+
+static void buildModelIndex(void){
+    for(int i = 0; i < MAX_MODEL_ID; i++)
+        byModel[i] = -1;
+    for(int i = 0; i < vehicleDBCount; i++){
+        int id = vehicleDB[i].id;
+        if(id >= VEHICLE_MODEL_FIRST && id <= VEHICLE_MODEL_LAST && byModel[id] < 0)
+            byModel[id] = i; // first match wins, same as the linear scan
+    }
+    byModelBuilt = true;
+}
 
 // ============================================================
 // Classification rules — map data file values to our categories
@@ -183,9 +204,17 @@ static int classifyDrive(char driveType){
 
 static char* trim(char *s){
     while(*s && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')) s++;
-    char *end = s + strlen(s) - 1;
-    while(end > s && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) *end-- = '\0';
+    char *end = s + strlen(s);
+    while(end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+        *--end = '\0';
     return s;
+}
+
+// True when the line starts with a bare keyword (e.g. "cars"), not a model name
+// such as "glendale" that merely contains it.
+static bool startsWithKeyword(const char *line, const char *kw){
+    size_t n = strlen(kw);
+    return strncmp(line, kw, n) == 0 && (line[n] == '\0' || line[n] == ' ' || line[n] == '\t');
 }
 
 static void parseVehiclesIDE(const char *path){
@@ -199,30 +228,54 @@ static void parseVehiclesIDE(const char *path){
         char *t = trim(line);
         if(*t == '#' || *t == '\0') continue;
 
-        if(strstr(t, "cars")){
+        if(startsWithKeyword(t, "cars")){
             inCars = true;
             continue;
         }
-        if(strstr(t, "end")){
+        if(startsWithKeyword(t, "end")){
             inCars = false;
             continue;
         }
-        if(!inCars) continue;
+        if(!inCars || vehicleDBCount >= MAX_VEHICLES) continue;
 
-        // Parse: id, name, txd, type, handlingId, gameName, anims, class, freq, flags, comp, wheelModel, wheelScale1, wheelScale2, wheelScale3
+        // Parse: id, name, txd, type, handlingId, gameName, anims, class, freq, ...
+        // Split on commas and/or whitespace: a few stock vehicles.ide lines
+        // (585 emperor, 586 wayfarer, 593 dodo) omit one comma, which would
+        // shift every field after it in a fixed sscanf pattern.
+        char *fields[9] = {0};
+        int nf = 0;
+        for(char *p = t; *p && nf < 9; ){
+            while(*p == ',' || *p == ' ' || *p == '\t') p++;
+            if(!*p) break;
+            fields[nf++] = p;
+            while(*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+            if(*p) *p++ = '\0';
+        }
+        if(nf < 8) continue;
+
+        char *idEnd = NULL;
+        long id = strtol(fields[0], &idEnd, 10);
+        if(idEnd == fields[0] || *idEnd != '\0') continue;
+        if(id < VEHICLE_MODEL_FIRST || id > VEHICLE_MODEL_LAST) continue;
+
         VehicleEntry *v = &vehicleDB[vehicleDBCount];
         memset(v, 0, sizeof(*v));
+        v->id = (int)id;
+        snprintf(v->name, sizeof(v->name), "%s", fields[1]);
+        snprintf(v->txdName, sizeof(v->txdName), "%s", fields[2]);
+        snprintf(v->type, sizeof(v->type), "%s", fields[3]);
+        snprintf(v->handlingId, sizeof(v->handlingId), "%s", fields[4]);
+        snprintf(v->gameName, sizeof(v->gameName), "%s", fields[5]);
+        snprintf(v->anims, sizeof(v->anims), "%s", fields[6]);
+        snprintf(v->vehicleClass, sizeof(v->vehicleClass), "%s", fields[7]);
+        v->frequency = nf >= 9 ? atoi(fields[8]) : 0;
 
-        int parsed = sscanf(t, "%d, %31[^,], %31[^,], %15[^,], %31[^,], %31[^,], %15[^,], %31[^,], %d",
-            &v->id, v->name, v->txdName, v->type, v->handlingId, v->gameName, v->anims, v->vehicleClass, &v->frequency);
-
-        if(parsed >= 8 && v->id >= 400 && v->id < 600){
-            v->group = classifyGroup(v->vehicleClass, v->anims, v->name, v->id);
-            v->era = classifyEra(v->id, v->vehicleClass);
-            v->drive = VDRIVE_RWD; // default, updated from handling.cfg
-            vehicleDBCount++;
-            if(vehicleDBCount >= MAX_VEHICLES) break;
-        }
+        v->group = classifyGroup(v->vehicleClass, v->anims, v->name, v->id);
+        v->era = classifyEra(v->id, v->vehicleClass);
+        v->driveType = 'R';   // defaults, updated from handling.cfg
+        v->engineType = 'P';
+        v->drive = VDRIVE_RWD;
+        vehicleDBCount++;
     }
     fclose(f);
 }
@@ -232,71 +285,37 @@ static void parseHandlingCFG(const char *path){
     if(!f) return;
 
     char line[1024];
-    bool inHandling = false;
 
     while(fgets(line, sizeof(line), f)){
         char *t = trim(line);
         if(*t == ';' || *t == '\0') continue;
 
-        if(strstr(t, ";@Handling")){
-            inHandling = true;
-            continue;
-        }
-        if(strstr(t, ";@Models")){
-            inHandling = false;
-            continue;
-        }
-        if(!inHandling) continue;
-
-        // Parse handling lines: handlingId; ... ; driveType(36th field); engineType(37th)
-        // Format: id; fMass; fWidth; fCentreOfMassX/Y/Z; nPercentSubmerged; fTractionMultiplier;
-        // fTractionLoss; fTractionBias; nNumberOfGears; fMaxVelocity; fAcceleration;
-        // fBrakeDeceleration; fBrakeBias; bABS; fSteeringLock; fSuspensionForceLevel;
-        // fSuspensionDampingLevel; fSuspensionHighSpdComDamp; fSeatOffsetDistance;
-        // fCollisionDamageMultiplier; nMonetaryValue; modelFlags; handlingFlags;
-        // frontLights; rearLights; animGroup; driveType; engineType
-
-        char handlingId[32] = {0};
-        char driveType = 'R';
-        char engineType = 'P';
-
-        // Split by ; and count fields
-        char *fields[64] = {0};
-        int fieldCount = 0;
-        char *p = t;
-        while(p && fieldCount < 64){
-            fields[fieldCount++] = p;
-            p = strchr(p, ';');
-            if(p) *p++ = '\0';
+        // handling.cfg is whitespace separated (tabs and runs of spaces).
+        // Car lines: [0]=handlingId ... [15]=driveType [16]=engineType.
+        // Bike/boat/plane sections use other layouts (or a '!'/'%'/'$' marker
+        // as token 0), so the drive type check below filters them out.
+        char *tokens[20] = {0};
+        int n = 0;
+        for(char *p = t; *p && n < 20; ){
+            while(*p == ' ' || *p == '\t') p++;
+            if(!*p) break;
+            tokens[n++] = p;
+            while(*p && *p != ' ' && *p != '\t') p++;
+            if(*p) *p++ = '\0';
         }
 
-        if(fieldCount >= 38){
-            // Strip trailing spaces from first field
-            char *hid = trim(fields[0]);
-            strncpy(handlingId, hid, 31);
-            driveType = fields[36][0];
-            engineType = fields[37][0];
-        }else if(fieldCount >= 2){
-            // Try to extract driveType from end of line
-            char *lastField = trim(fields[fieldCount-1]);
-            if(strlen(lastField) == 1 && (lastField[0] == 'F' || lastField[0] == 'R' || lastField[0] == '4')){
-                driveType = lastField[0];
-            }
-            char *hid = trim(fields[0]);
-            strncpy(handlingId, hid, 31);
-        }
+        if(n < 17) continue;
+        char driveType = tokens[15][0];
+        if(driveType != 'F' && driveType != 'R' && driveType != '4') continue;
+        char engineType = tokens[16][0];
+        if(engineType != 'P' && engineType != 'D' && engineType != 'E') engineType = 'P';
 
-        // Match handling ID to vehicle entries
+        // Several vehicles.ide entries can share one handling id.
         for(int i = 0; i < vehicleDBCount; i++){
-            if(strcmp(vehicleDB[i].handlingId, handlingId) == 0){
+            if(strcmp(vehicleDB[i].handlingId, tokens[0]) == 0){
                 vehicleDB[i].driveType = driveType;
                 vehicleDB[i].engineType = engineType;
                 vehicleDB[i].drive = classifyDrive(driveType);
-                // Update era for FWD cars
-                if(driveType == 'F' && vehicleDB[i].era != VERA_PRE80){
-                    // FWD cars tend to be economy/standard
-                }
-                break;
             }
         }
     }
@@ -311,18 +330,29 @@ static bool initialized = false;
 
 void Vehicles_Init(const char *gameDir){
     if(initialized) return;
-    initialized = true;
+    if(!gameDir || !*gameDir) return;
     vehicleDBCount = 0;
+    byModelBuilt = false;
 
     char path[512];
 
     // Parse vehicles.ide
-    snprintf(path, sizeof(path), "%s/data/vehicles.ide", gameDir);
+    int pathLen = snprintf(path, sizeof(path), "%s/data/vehicles.ide", gameDir);
+    if(pathLen < 0 || pathLen >= (int)sizeof(path)){
+        dbglog("Vehicles_Init: vehicles.ide path truncated, skipping");
+        return;
+    }
     parseVehiclesIDE(path);
     dbglog("Vehicles_Init: parsed %d vehicles from vehicles.ide", vehicleDBCount);
 
     // Parse handling.cfg to get drive types
-    snprintf(path, sizeof(path), "%s/data/handling.cfg", gameDir);
+    pathLen = snprintf(path, sizeof(path), "%s/data/handling.cfg", gameDir);
+    if(pathLen < 0 || pathLen >= (int)sizeof(path)){
+        dbglog("Vehicles_Init: handling.cfg path truncated, skipping");
+        buildModelIndex();
+        initialized = true;
+        return;
+    }
     parseHandlingCFG(path);
     dbglog("Vehicles_Init: parsed handling.cfg");
 
@@ -333,6 +363,18 @@ void Vehicles_Init(const char *gameDir){
     dbglog("Vehicles_Init: groups: std=%d sport=%d muscle=%d classic=%d low=%d lux=%d truck=%d van=%d emerg=%d",
         groupCounts[0], groupCounts[1], groupCounts[2], groupCounts[3], groupCounts[4],
         groupCounts[5], groupCounts[6], groupCounts[7], groupCounts[9]);
+
+    // Drive types come from handling.cfg; log once so a broken parse is obvious.
+    int driveCounts[NUM_VDRIVES] = {0};
+    for(int i = 0; i < vehicleDBCount; i++)
+        driveCounts[vehicleDB[i].drive]++;
+    dbglog("Vehicles_Init: drives: rwd=%d fwd=%d awd=%d (sample %s: driveType=%c)",
+        driveCounts[VDRIVE_RWD], driveCounts[VDRIVE_FWD], driveCounts[VDRIVE_AWD],
+        vehicleDBCount ? vehicleDB[0].name : "-", vehicleDBCount ? vehicleDB[0].driveType : '-');
+
+    // DB is final (handling.cfg updated drive types) — build the O(1) index.
+    buildModelIndex();
+    initialized = true;
 }
 
 // ============================================================
@@ -340,6 +382,18 @@ void Vehicles_Init(const char *gameDir){
 // ============================================================
 
 const VehicleEntry* GetVehicleEntry(int modelID){
+    if(!byModelBuilt)
+        buildModelIndex();
+
+    // O(1) path. Validate the slot in case the DB changed after the index was
+    // built (e.g. a lookup raced init) so the result always matches the scan.
+    if(modelID >= VEHICLE_MODEL_FIRST && modelID <= VEHICLE_MODEL_LAST){
+        int idx = byModel[modelID];
+        if(idx >= 0 && idx < vehicleDBCount && vehicleDB[idx].id == modelID)
+            return &vehicleDB[idx];
+    }
+
+    // Linear fallback for out-of-range ids and stale index entries.
     for(int i = 0; i < vehicleDBCount; i++)
         if(vehicleDB[i].id == modelID)
             return &vehicleDB[i];

@@ -1,0 +1,7 @@
+HEAD 24d911a297542d35f1b62325ebcc4aa92d1cc722
+3045888 2026-12-25 17:30:17.136300400 +0000
+da07a6e40e3a6dcfbd02b5f1c5667a06796f396ff45a917d502e80f78e173a8a */e/games/gtasa_skygfx_plus/skygfx.asi
+total 225
+-rw-r--r-- 1 aaaaaaaaa 197121    194 Dec 25 17:37 baseline-pre-v1.txt
+-rw-r--r-- 1 aaaaaaaaa 197121 217639 Dec 25 17:37 menu-family-pre-v1-2026-12-25.tar.gz
+-rw-r--r-- 1 aaaaaaaaa 197121   7977 Dec 25 17:37 skygfx.ini.pre-v1.bak

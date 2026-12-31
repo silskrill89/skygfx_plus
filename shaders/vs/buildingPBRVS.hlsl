@@ -10,7 +10,8 @@
 //               PS_INPUT_BUILDING in VehiclePBR_Modern.hlsl or the two halves
 //               of the PBR building path read different interpolators.
 //   COLOR0 = vertex color (day/night blended, lit)
-//   COLOR1 = envColor (Fresnel + shininess)
+//   COLOR1 = {0, 0, 0, wetRoads} — main_building reads ONLY .a
+//            (VehiclePBR_Modern.hlsl:779); rgb has no consumer in the tree.
 //
 // Register layout matches buildingPipe.cpp's PBR callback uploads.
 
@@ -20,7 +21,6 @@ float3		directCol[7]: register(c5);
 float3		directDir[7]: register(c12);
 float4		matCol		: register(c19);
 float3		surfProps	: register(c20);
-float4		shaderParams	: register(c29);
 float4		dayparam	: register(c30);
 float4		nightparam	: register(c31);
 float4x4	texmat		: register(c32);    // c32-c35
@@ -103,26 +103,54 @@ VS_OUTPUT main(in VS_INPUT IN)
 
 	// Vertex color: baked day/night prelight + LIVE timecycle sun (mirrors vehicleVS).
 	// directDir is WORLD-space here (buildingPipe.cpp pipeUploadLightDirectionForce),
-	// so NdotL uses worldNormal, not the object-space IN.Normal. saturate() is required
-	// now that sun is added (sunlit faces can otherwise exceed 1.0).
+	// so NdotL uses worldNormal, not the object-space IN.Normal.
+	//
+	// HEADROOM BLEND (root cause B, docs/reports/upstream-rootcause-veflect-yellow.md
+	// section 4-B): the old hard sum saturate(prelight + ambient*surfAmb +
+	// sum(l*directCol*surfLightScale)) clipped every over-lit face to a FLAT 1.0
+	// vertex colour - the baked shading ratio was destroyed and the texture albedo
+	// showed at 100%, which the warm ColourFilter_Modern grade turns into the neon
+	// olive-yellow plate on lamppost / trafficlight_64 / poles ([BldBlack] vsLum
+	// ..1.0000; the N.L term crossing the clamp is why it flashed intermittently).
+	// The additive terms are now weighted by the per-channel headroom the baked
+	// prelight leaves (1 - pre):
+	//   * while ambient+lights FIT inside the headroom, min() picks `add` itself,
+	//     so the result is the exact old additive sum - non-clipped faces stay
+	//     bit-identical to the previous saturate() output;
+	//   * once they would overflow, the same headroom compresses the excess
+	//     (head*head/add < head), so pre + addUsed can never reach 1.0 - the
+	//     plate is impossible on EVERY mesh (poles, doors, LOD/modded palms,
+	//     walls), no class gate in the shader. This is stronger than the plain
+	//     screen blend suggested in the report (pre + add*(1-pre)), which is NOT
+	//     additive-equal on non-clipped faces (differs by pre*add) and still
+	//     exceeds 1.0 whenever add > 1, re-clipping to the plate.
+	// SM3.0-safe: add/mul/min/max/saturate only, no new registers/constants.
+	// Alpha path unchanged: prelight.w * surfDiff, saturated, then * matCol -
+	// the same value the old saturate(OUT.Color) produced for .w.
 	float4 prelight = IN.DayColor * dayparam + IN.NightColor * nightparam;
-	OUT.Color = prelight * surfDiff;
-	OUT.Color.xyz += ambient * surfAmb;
+	float3 pre = saturate(prelight.xyz * surfDiff);
+	float3 add = ambient * surfAmb;
 	for (int i = 0; i < 7; i++){
 		float l = max(0.0, dot(worldNormal, -directDir[i]));
 		// Dynamic lights scale by surfLightScale (y), NOT surfDiff: for
 		// baked-lighting materials (diffuse=0) the CPU sends y~=0, so the
 		// live light sum stays off while prelight passes at full strength.
-		OUT.Color.xyz += l * directCol[i] * surfLightScale;
+		add += l * directCol[i] * surfLightScale;
 	}
-	OUT.Color = saturate(OUT.Color) * matCol;
+	float3 head = 1.0 - pre;	// per-channel headroom left by the prelight
+	// Division guarded (project rule): add==0 -> rcp(large) -> min picks add.
+	float3 addUsed = min(add, head * head / max(add, 1e-7));
+	// addUsed <= head per channel by construction, so the saturate below only
+	// folds back negative light colours (as the old code did); matCol still
+	// multiplies AFTER the saturate, exactly as before.
+	OUT.Color = float4(saturate(pre + addUsed), saturate(prelight.w * surfDiff)) * matCol;
 
-	// Env/Fresnel params for PBR specular
-	float3 V = normalize(eyePos - worldPos.xyz);
-	float b = 1.0 - saturate(dot(-V, worldNormal));
-	// Pass wet roads value (dayparam.w = CWeather__WetRoads) to pixel shader
-	// via Envcolor alpha. Pixel shader reads IN.dayNight.a for wet surface effects.
-	OUT.Envcolor = float4(b, b, b, dayparam.w);
+	// Wet roads value (dayparam.w = CWeather__WetRoads) for the pixel shader.
+	// main_building reads ONLY Envcolor.a (VehiclePBR_Modern.hlsl:779); the
+	// Fresnel rgb formerly written here had no consumer anywhere in the tree,
+	// so it is dropped. The register itself must still be written because
+	// PS_INPUT_BUILDING declares COLOR1.
+	OUT.Envcolor = float4(0.0, 0.0, 0.0, dayparam.w);
 
 	return OUT;
 }

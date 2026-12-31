@@ -44,6 +44,10 @@ float3 filmicTonemap(float3 x)
 
     float3 numerator = x * (A * x + C_mul_B) + D_mul_E;
     float3 denominator = x * (A * x + B) + D_mul_F;
+    // Guard the rcp denominator: zero/negative (stale or zeroed filmic1)
+    // would divide by zero -> Inf/NaN -> whiteout/black frame. Identity for
+    // legal filmic curves (denominator >= D*F > 0 for x >= 0).
+    denominator = max(denominator, 1e-7);
     float3 result = (numerator / denominator) - E_div_F;
 
     return result * ooWhitePoint;
@@ -71,8 +75,10 @@ float3 vcsGrading(float3 color)
 // SA time-of-day ambient integration
 float3 applyAmbient(float3 color, float ambientStrength)
 {
-    float3 ambient = ambientData.rgb;
-    float timeOfDay = ambientData.w; // 0=night, 0.5=dawn/dusk, 1=day
+    float3 ambient = max(ambientData.rgb, 0.0);
+    // saturate: out-of-range/stale c5.w would extrapolate the lerp (NaN/Inf
+    // in the additive term); identity for legal [0,1] time-of-day.
+    float timeOfDay = saturate(ambientData.w); // 0=night, 0.5=dawn/dusk, 1=day
     
     // Modulate ambient by time of day
     ambient *= lerp(0.3, 1.0, timeOfDay);
@@ -89,17 +95,22 @@ float3 applyAmbient(float3 color, float ambientStrength)
 // Vignette effect (GTA IV dark edges)
 float3 applyVignette(float3 color, float2 uv)
 {
-    float intensity = postParams.z;
-    float radius = postParams.w;
-    float contrast = vignetteData.x;
+    float intensity = saturate(postParams.z);
+    // radius = 0 makes the smoothstep edges coincide (division by zero in
+    // the rcp lowering); floor it. Identity for any legal radius.
+    float radius = max(postParams.w, 1e-4);
+    float contrast = max(vignetteData.x, 0.0);
 
     float2 center = uv - 0.5;
     float dist = length(center);
-    float vig = smoothstep(radius, radius * 0.5, dist);
-    vig = pow(vig, contrast);
+    // Ordered smoothstep edges (edge0 <= edge1; reversed edges are undefined
+    // in HLSL). 1 - smoothstep(0.5r, r, d) is algebraically identical to
+    // smoothstep(r, 0.5r, d) for all finite inputs.
+    float vig = 1.0 - smoothstep(radius * 0.5, radius, dist);
+    vig = pow(max(vig, 1e-6), contrast);
 
     // Dark blue vignette (GTA IV signature)
-    float3 vigColor = vignetteData.yzw;
+    float3 vigColor = saturate(vignetteData.yzw);
     color = lerp(vigColor, color, vig * intensity + (1.0 - intensity));
     return color;
 }
@@ -110,7 +121,7 @@ float4 main(PS_INPUT IN) : COLOR
     float3 color = tex2D(sceneTex, uv).rgb;
     
     // Step 1: Apply SA ambient lighting (preserve time-of-day)
-    float ambientStrength = colorControl.w;
+    float ambientStrength = saturate(colorControl.w);
     color = applyAmbient(color, ambientStrength);
     
     // Step 2: Add bloom if available
@@ -121,11 +132,12 @@ float4 main(PS_INPUT IN) : COLOR
         color += bloom * bloomIntensity;
     }
     
-    // Step 3: Apply exposure
-    color *= postParams.y;
-    
+    // Step 3: Apply exposure (negative/stale exposure would invert or poison
+    // the filmic denominator; floor at 0 -- identity for legal exposures)
+    color *= max(postParams.y, 0.0);
+
     // Step 4: Apply VCS-style color grading
-    float vcsBlend = colorControl.y;
+    float vcsBlend = saturate(colorControl.y);
     if(vcsBlend > 0.001)
     {
         float3 vcsColor = vcsGrading(color);
@@ -136,7 +148,7 @@ float4 main(PS_INPUT IN) : COLOR
     color = filmicTonemap(color);
     
     // Step 6: Desaturation (GTA IV muted look)
-    float desat = filmic0.w;
+    float desat = saturate(filmic0.w);
     if(desat > 0.001)
     {
         float luma = dot(color, float3(0.299, 0.587, 0.114));
@@ -144,15 +156,17 @@ float4 main(PS_INPUT IN) : COLOR
     }
     
     // Step 7: Gamma correction
-    float gamma = colorControl.x;
+    // gamma = 0 / negative makes 1/gamma Inf or negative -> pow Inf/NaN
+    // (whiteout). Floor at 1e-3: identity for every legal gamma.
+    float gamma = max(colorControl.x, 1e-3);
     color = pow(max(color, 0.0), 1.0 / gamma);
-    
+
     // Step 8: Apply SA color tint (preserves game's color identity)
-    float saBlend = colorControl.z;
+    float saBlend = saturate(colorControl.z);
     if(saBlend > 0.001)
     {
-        float3 saTint = tintData.rgb;
-        float tintStrength = tintData.w;
+        float3 saTint = saturate(tintData.rgb);
+        float tintStrength = saturate(tintData.w);
         color = lerp(color, color * saTint, saBlend * tintStrength);
     }
     
@@ -160,7 +174,7 @@ float4 main(PS_INPUT IN) : COLOR
     color = applyVignette(color, uv);
     
     // Step 10: Shadow color tinting (blue shadows like GTA IV)
-    float3 shadowColor = vignetteData.yzw;
+    float3 shadowColor = saturate(vignetteData.yzw);
     float luma = dot(color, float3(0.299, 0.587, 0.114));
     float shadowMask = 1.0 - smoothstep(0.0, 0.15, luma);
     color = lerp(color, color * shadowColor, shadowMask * 0.2);

@@ -1,0 +1,18 @@
+# champ_lv_desert_ring.race - 4-city championship: LV leg desert ring circuit (2 laps)
+# Original authored R28 race data (UNVERIFIED coordinates until drive-tested).
+version=1
+id=champ_lv_desert_ring
+title=Championship LV Desert Ring
+mode=circuit
+territory=las_venturas
+class_mask=A|S
+laps=2
+route=routes/champ_lv_desert_ring.route
+entry=2377.5,1040.0,22.0,3.0
+entry=2382.5,1040.0,22.0,3.0
+entry=2377.5,1035.0,22.0,3.0
+entry=2382.5,1035.0,22.0,3.0
+reward_cash=15000
+reward_car=
+series=four_cities_championship
+unlock=tier:4

@@ -1,0 +1,15 @@
+# tierra_robada_quarry_sprint.route - Tierra Robada quarry sprint (off-road pack)
+# Original authored R28 route data on SA's map; coords UNVERIFIED until drive-tested.
+version=1
+n=10
+# index  x        y        z      radius  kind  heading(optional degrees)
+0       -460.0   1700.0    40.0   12.0    0     20.0
+1       -380.0   1820.0    44.0   12.0    1
+2       -220.0   1900.0    48.0   12.0    1
+3       -40.0    1880.0    46.0   12.0    2
+4       60.0     1980.0    48.0   12.0    1
+5       20.0     2120.0    50.0   12.0    1
+6       -140.0   2160.0    52.0   12.0    2
+7       -300.0   2080.0    48.0   12.0    1
+8       -400.0   1960.0    44.0   12.0    1
+9       -520.0   1880.0    42.0   12.0    3     320.0

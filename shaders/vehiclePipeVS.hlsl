@@ -88,7 +88,10 @@ VS_OUTPUT_VPBR main_vehiclePBR(VS_INPUT_VEH IN)
     OUT.Color.xyz += ambient * surfAmb;
     for(int i = 0; i < 7; i++){
         float l = max(0.0, dot(IN.Normal, -directDir[i]));
-        OUT.Color.xyz += l * directCol[i] * surfDiff;
+        // Match building PBR's attenuated live-sun response so vehicles
+        // sit in the terrain's energy range; local lights stay full.
+        const float sunDiffuseScale = (i == 0) ? 0.65 : 1.0;
+        OUT.Color.xyz += l * directCol[i] * surfDiff * sunDiffuseScale;
     }
     OUT.Color = saturate(OUT.Color);
     // Non-prelit prelight fallback (config->vehPrelightFallback, VS c28.x).
@@ -121,7 +124,20 @@ VS_OUTPUT_VPBR main_vehiclePBR(VS_INPUT_VEH IN)
     OUT.WorldPos = WorldPos;
     OUT.WorldNormal = WorldNormal;
     OUT.ViewDir = ViewVector;
-    OUT.SunDir = -directDir[0];
+    // SunDir guard parity with buildingPBRVS:91-92 / pedPBRVS:111 (P-3.5).
+    // The old `OUT.SunDir = -directDir[0]` had NO length guard: a partial or
+    // zero light upload sent (0,0,0) to the vehicle PS -> dot(N, sun) = 0 ->
+    // the sun lobe vanished for THAT draw while buildings stayed lit (the
+    // building/vehicle split that reads as a per-draw pop). Fallback matches
+    // building/ped exactly: float3(0, 0, -1). Non-finite too: NaN length
+    // fails sunLen > 1e-6, Inf fails sunLen < 1e6 -> same fallback.
+    // Identity for legal uploads: directDir[0] is a normalised world-space
+    // direction (same contract building/ped already divide by), so /sunLen
+    // rescales by 1.0 within float precision - and every PS consumer
+    // (VehiclePBR_Modern SafeNormalize, Rubber_Vehicle length guard) re-
+    // normalises TEXCOORD4 anyway, which is scale-invariant.
+    float sunLen = length(directDir[0]);
+    OUT.SunDir = (sunLen > 1e-6 && sunLen < 1e6) ? -directDir[0] / sunLen : float3(0, 0, -1);
 
     // Grazing rim for glass env intensity: b = 1 - NdotV (ViewVector is now
     // surface->camera, so dot(ViewVector, WorldNormal) is the positive NdotV).
@@ -157,6 +173,10 @@ VS_OUTPUT_PS2 main_ps2CarFx(VS_INPUT_VEH IN)
 {
     VS_OUTPUT_PS2 OUT;
     OUT.Position = mul(IN.Position, combined);
+    // Always write TEXCOORD0: the PS samples the env map with it, and an
+    // unwritten output is undefined in SM3.0. Pass-through UV is the sane
+    // default; the fxSwitch branches below overwrite it when selected.
+    OUT.Texcoord0 = IN.Texcoord0;
 
     float3 envNormal = mul(envmat, IN.Normal);
     if(fxSwitch_ps2 == 1.0f){
@@ -188,7 +208,9 @@ VS_OUTPUT_PS2 main_ps2CarFx(VS_INPUT_VEH IN)
 float4   fxParams_spec  : register(c30);
 float4   envXform_spec  : register(c31);
 float3x3 envmat_spec    : register(c32);
-float3   eyePos_spec    : register(c36);
+// c44, NOT c36: c35-c37 is specmat in main_ps2CarFx (c36 == specmat.y) and the
+// two entries share the VS constant file. c44 is unused by every vehicle VS.
+float3   eyePos_spec    : register(c44);
 
 #define shininess_spec (fxParams_spec.y)
 #define specularity_spec (fxParams_spec.z)
@@ -206,6 +228,9 @@ VS_OUTPUT_SPEC main_specCarFx(VS_INPUT_VEH IN)
     VS_OUTPUT_SPEC OUT;
     float3 envNormal = mul((float3x3)envmat_spec, IN.Normal);
     OUT.Position = mul(IN.Position, combined);
+    // Always write TEXCOORD0 (PS env-map UV); undefined otherwise in SM3.0.
+    // Pass-through UV is the sane default, overwritten by the branches below.
+    OUT.Texcoord0 = IN.Texcoord0;
 
     float4 fxS = fxParams_spec;
     if(fxS.x == 1.0f){
@@ -221,7 +246,12 @@ VS_OUTPUT_SPEC main_specCarFx(VS_INPUT_VEH IN)
 
     float3 ve = eyePos_spec - IN.Position.xyz;
     float3 V = length(ve) > 1e-6 ? normalize(ve) : float3(0, 0, 1);
-    float spec = pow(saturate(dot(IN.Normal, normalize(V + -directDir[0]))), 16);
+    // Half-vector guard: V == -L makes V + L zero-length; normalize would
+    // return NaN and pow() would propagate it to the whole mesh (black).
+    float3 hSpec = V + -directDir[0];
+    float hSpecLen = length(hSpec);
+    hSpec = hSpecLen > 1e-6 ? hSpec / hSpecLen : IN.Normal;
+    float spec = pow(saturate(dot(IN.Normal, hSpec)), 16);
     OUT.Speccolor.rgb = spec * 3 * float3(0.75, 0.75, 0.75) * specularity_spec * lightmult_spec;
     OUT.Speccolor.a = 1.0;
 
@@ -262,19 +292,30 @@ struct VS_OUTPUT_XB {
 VS_OUTPUT_XB main_xboxCar(VS_INPUT_XB IN)
 {
     VS_OUTPUT_XB OUT;
-    float3 N = normalize(mul(IN.Normal, WorldIT_xb).xyz);
+    // Guarded normalizes: a degenerate matrix / zero-length vector would
+    // otherwise yield NaN and black out the mesh in SM3.0.
+    float3 nXb = mul(IN.Normal, WorldIT_xb).xyz;
+    float nXbLen = length(nXb);
+    float3 N = nXbLen > 1e-6 ? nXb / nXbLen : float3(0, 1, 0);
     OUT.Position = mul(Proj_xb, mul(View_xb, mul(World_xb, float4(IN.Position, 1.0))));
-    float3 V = normalize(eye_xb - mul(World_xb, float4(IN.Position, 1.0)).xyz);
+    float3 vXb = eye_xb - mul(World_xb, float4(IN.Position, 1.0)).xyz;
+    float vXbLen = length(vXb);
+    float3 V = vXbLen > 1e-6 ? vXb / vXbLen : float3(0, 0, 1);
 
     OUT.Texcoord0 = IN.Texcoord0;
     OUT.Texcoord1 = IN.Texcoord1;
 
     float3 specCol = float3(0.7, 0.7, 0.7);
     float3 diff = saturate(dot(N, -sunDir_xb)) * sunDiff_xb * surfProps_xb.z * matCol_xb.xyz;
-    float3 spec = pow(saturate(dot(N, normalize(V + -sunDir_xb))), 16) * specCol * surfProps_xb.y;
+    float3 hXb = V + -sunDir_xb;
+    float hXbLen = length(hXb);
+    hXb = hXbLen > 1e-6 ? hXb / hXbLen : N;
+    float3 spec = pow(saturate(dot(N, hXb)), 16) * specCol * surfProps_xb.y;
     float3 amb = sunAmb_xb * surfProps_xb.x * matCol_xb.xyz;
 
-    float3 eyeN = normalize(mul((float3x3)View_xb, N));
+    float3 eyeNRaw = mul((float3x3)View_xb, N);
+    float eyeNLen = length(eyeNRaw);
+    float3 eyeN = eyeNLen > 1e-6 ? eyeNRaw / eyeNLen : N;
     float2 tex1 = mul(Texture_xb, float4(eyeN.x, eyeN.y, 1.0, 0.0)).xy;
     float2 tex2 = mul(Texture_xb, float4(IN.Texcoord1.x, IN.Texcoord1.y, 1.0, 0.0)).xy;
 
@@ -449,7 +490,13 @@ struct VS_OUTPUT_NEO2 {
 
 float specTerm2(float3 N, float3 L, float3 V, float pwr)
 {
-    return pow(saturate(dot(N, normalize(V + L))), pwr);
+    // V == -L gives a zero-length half vector; fall back to N instead of
+    // normalizing zero (NaN -> black).
+    float3 h = V + L;
+    float hLen = length(h);
+    h = hLen > 1e-6 ? h / hLen : N;
+    // pow(0, 0) is undefined in SM3.0 (NaN -> black); floor the exponent.
+    return pow(saturate(dot(N, h)), max(pwr, 1e-3));
 }
 
 VS_OUTPUT_NEO2 main_neoPass2(VS_INPUT_VEH IN)
