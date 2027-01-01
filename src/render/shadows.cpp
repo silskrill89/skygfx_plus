@@ -38,6 +38,9 @@
 
 #include "../skygfx.h"
 #include "shadows.h"
+#include "sunShadow.h"		// M5: the sun-map scaffold (Map mode's map half)
+#include "shadow_system.h"	// M5: ONE style resolver (shadow_system.cpp)
+#include "forwardplus.h"	// M5: cluster-light shadow tier forward
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -59,10 +62,14 @@ extern int fixShadowNearPlane;
 // Constants
 // ---------------------------------------------------------------------------
 
-// Reserved Map mode is not implemented yet. M5 flips this to 1 together with
-// the sun-map scaffold; until then Map transitions are restart-only and §3.1
-// resolution clamps Map down to Contract.
-enum { SHADOW_MAP_IMPLEMENTED = 0 };
+// Map mode is implemented as the M5 scaffold (2026-12-31, shadow overhaul
+// lane): Map = Contract + the single-cascade sun map in sunShadow.cpp (lazy,
+// fail-closed targets; buildings cast, quarter-res prepass depth receives;
+// per-object coverage plan in docs/reports/shadow-system-mcla-rage.md section
+// 5). SHADOW_MAP_IMPLEMENTED=1 makes Map transitions live (the map resources
+// are created on demand by SunShadow_Begin, released by
+// SunShadow_ReleaseResources on reset - no facade-owned resources).
+enum { SHADOW_MAP_IMPLEMENTED = 1 };
 
 // Config defaults = "no new INI keys" (§6): auto mode, auto contract, legacy
 // patches follow their existing masters, interior bracket on, Map off.
@@ -102,7 +109,7 @@ static int s_frameActive = 0;
 // decide the mode (§3.1). Armed by resolveMode(), consumed in M3.
 static int s_autoProbeArmed = 1;
 
-// One-shot receipt for "Map requested but not implemented".
+// One-shot receipt for "Map requested" (M5: the scaffold note, not a clamp).
 static int s_mapClampLogged = 0;
 
 // 1 when the last Shadows_SetMode() was refused because it needs a restart.
@@ -210,15 +217,30 @@ resolveMode(void)
 		// its session latch stay in the contract implementation until M3.
 	}
 
-	if(m == SHADOW_MODE_MAP && !SHADOW_MAP_IMPLEMENTED){
-		m = SHADOW_MODE_CONTRACT;
+	if(m == SHADOW_MODE_MAP){
+		// M5: the sun-map scaffold exists (sunShadow.cpp). Map is no longer
+		// clamped down; the map half is gated on mapEnable (INI
+		// sunShadowEnable), so Map with the switch off is contract-only.
 		if(!s_mapClampLogged){
 			s_mapClampLogged = 1;
 			Shadows_Receiptf(NULL,
-				"[Shadow] mode 3 requested but the sun map is not implemented (M5); resolved=2");
+				"[Shadow] mode 3 requested: Map = contract + sun-map scaffold (M5, mapEnable=%d)",
+				s_cfg.mapEnable);
 		}
 	}
 	return (ShadowMode)m;
+}
+
+// M5 Map policy: push the composed map switch into the sun-map module.
+// mapEnable (INI sunShadowEnable, folded by the shadowStyle umbrella in
+// Shadows_ConfigureFromIni) is THE master switch - refreshIni()'s own
+// SunShadow_SetEnabled wiring reads the same Config field, so both writers
+// agree after the fold. Never force-off here (that writer owns the off case
+// for non-Map modes; today's independent-key semantics are preserved).
+static void
+shadowsApplyMapPolicy(void)
+{
+	SunShadow_SetEnabled(s_cfg.mapEnable != 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +259,10 @@ Shadows_Init(void)
 	// One-shot [ShadowAlpha] unit probe (exe formula evidence, see
 	// shadowAlphaProbe above).
 	shadowAlphaProbe();
-	// TODO(hook) M5: create shadow-map resources / depth targets here.
+	// M5: no facade-owned map resources - the sun-map targets live in
+	// sunShadow.cpp (created lazily by SunShadow_Begin, released on device
+	// reset by SunShadow_ReleaseResources); the map switch is applied by
+	// shadowsApplyMapPolicy() from Configure/SetMode.
 	Shadows_Log("init", "shadow module initialized, mode=%s(%d)", modeName(s_mode), (int)s_mode);
 }
 
@@ -260,7 +285,11 @@ Shadows_Shutdown(void)
 	s_stats.mode = s_mode;
 	s_inited = 0;
 	// Hooks stay latched by design (§4): Shutdown never unpatches.
-	// TODO(hook) M5: release shadow-map resources / depth targets here.
+	// M5: release the composed map switch (targets are owned by sunShadow.cpp
+	// and released on device reset; this only disarms the enable flag). The
+	// default ShadowConfig above already carries mapEnable=0, so the policy
+	// below writes SunShadow_SetEnabled(false) on the way out.
+	shadowsApplyMapPolicy();
 	Shadows_Log("shutdown", "shadow module shut down (hooks stay latched)");
 }
 
@@ -293,7 +322,8 @@ Shadows_FrameBegin(void)
 	s_frameActive = 1;
 	s_stats.mode = s_mode;
 	// TODO(hook) M3: latch the frame's pass policy (ProfileFor/ActionFor) here.
-	// TODO(hook) M5: set up the sun-map light matrix and depth slice here.
+	// M5: no facade work for the sun map here - sunShadow.cpp caches its light
+	// matrix per renderFrame internally (SunShadow_UpdateLightMatrix).
 }
 
 void
@@ -306,7 +336,8 @@ Shadows_FrameEnd(void)
 	s_frameActive = 0;
 	s_stats.frames++;
 	// TODO(hook) M3: release/restore per-frame shadow state here.
-	// TODO(hook) M5: tear down the sun-map view here.
+	// M5: the sun map is cleared on first bind per frame (SunShadow_Begin);
+	// there is no per-frame teardown for the facade to do here.
 
 	// Summary receipt is throttled by Shadows_Emit. It is suppressed in the
 	// default Legacy mode so a default run adds no new receipt lines (M1
@@ -351,8 +382,8 @@ Shadows_ModeName(ShadowMode mode)
 // Restart policy table (design §3.3):
 //   - Off is the bisect floor: entering or leaving it re-installs or un-gates
 //     the legacy patches, so it needs a restart.
-//   - Map owns map resources that do not exist yet (reserved, M5): every Map
-//     transition is restart-only until the map exists.
+//   - Map is live (M5): its resources are created on demand by the sun-map
+//     scaffold (sunShadow.cpp), so no restart is needed for a Map edge.
 //   - Legacy <-> Contract share the same installed hooks and only gate them,
 //     so they are live.
 int
@@ -380,8 +411,9 @@ Shadows_RestartPending(void)
 }
 
 // §3.3: modes are cumulative. Off <-> anything needs a restart; Legacy <->
-// Contract is live. Map is live only once the map exists (M5), so a Map
-// target is restart-only today. Hooks are never uninstalled here.
+// Contract is live. Map is live too (M5): the sun-map scaffold creates its
+// resources on demand (sunShadow.cpp), so a Map edge only flips policy +
+// enable flags. Hooks are never uninstalled here.
 ShadowMode
 Shadows_SetMode(ShadowMode mode)
 {
@@ -411,6 +443,8 @@ Shadows_SetMode(ShadowMode mode)
 	s_restartPending = 0;
 	s_cfg.mode = (int)target;
 	s_mode = target;
+	// M5: a Map edge re-applies the composed map switch (sun map on/off).
+	shadowsApplyMapPolicy();
 	Shadows_Receiptf(NULL, "[Shadow] mode %d -> %d resolved=%d",
 		(int)current, (int)target, (int)s_mode);
 	return s_mode;
@@ -476,8 +510,9 @@ Shadows_ProfileFor(ShadowPass pass)
 
 	case SHADOW_PASS_SUN_CAST:
 	case SHADOW_PASS_SUN_COMPOSITE:
-		// TODO(hook) M5: Map-mode sun profiles are defined with the map
-		// scaffold; there is no StateProfile row for them yet.
+		// M5: no StateProfile row for the sun passes yet (statecontract.cpp
+		// owns the rows); the sun-map scaffold keeps its own raw save/restore
+		// (sunShadow.cpp), so the policy reports NONE on purpose.
 		break;
 	}
 	return SHADOW_PROFILE_NONE;
@@ -503,7 +538,11 @@ Shadows_ActionFor(ShadowPass pass)
 
 	case SHADOW_PASS_SUN_CAST:
 	case SHADOW_PASS_SUN_COMPOSITE:
-		// TODO(hook) M5: caster/composite policy lands with the map scaffold.
+		// M5: the sun passes are policy-visible in Map mode with the map
+		// switch on (receipts/spans only - the scaffold gates itself on
+		// SunShadow_Enabled() and has no contract profile row).
+		if(s_mode == SHADOW_MODE_MAP && s_cfg.mapEnable)
+			return SHADOW_ACTION_PROFILE;
 		break;
 	}
 	return SHADOW_ACTION_SKIP;
@@ -695,6 +734,9 @@ Shadows_Configure(const ShadowConfig *cfg)
 
 	before = s_mode;
 	s_mode = resolveMode();
+	// M5: push the composed map switch (mapEnable) into the sun-map module so
+	// a mid-session re-configure cannot leave the scaffold on a stale switch.
+	shadowsApplyMapPolicy();
 	// The legacy contractEnable key is an alias of the resolved mode (M4):
 	// with an explicit mode it can no longer disagree with it. mode == -1
 	// keeps the raw tri-state (-1 absent, 0/1 explicit) because that is the
@@ -736,8 +778,8 @@ Shadows_ConfigureFromIni(const Config *c)
 		return;
 	}
 
-	// §3.1 clamp: shadowMode is 0..3 (Off/Legacy/Contract/Map); Map resolves
-	// down to Contract in resolveMode() while the sun map is unimplemented.
+	// §3.1 clamp: shadowMode is 0..3 (Off/Legacy/Contract/Map); Map is the M5
+	// scaffold (contract + sun map, gated on mapEnable below).
 	sc.mode             = clampInt(c->shadowMode, SHADOW_MODE_OFF, SHADOW_MODE_MAP);
 	sc.contractEnable   = c->shadowContractEnable ? 1 : 0;
 	sc.volumeProfiled   = c->shadowStencilVolumes ? 1 : 0;
@@ -746,12 +788,54 @@ Shadows_ConfigureFromIni(const Config *c)
 	sc.pedShadows       = clampInt(c->shadowPed, -1, 1);
 	sc.stencilShadows   = clampInt(c->shadowVehicle, -1, 1);
 	sc.interiorSun      = 1;
-	sc.mapEnable        = 0;
+	// M5: sunShadowEnable IS the Map master switch (was hard 0 while the map
+	// was a stub). refreshIni() pushes the same field into SunShadow_SetEnabled,
+	// so both writers agree after the fold below.
+	sc.mapEnable        = c->sunShadowEnable ? 1 : 0;
 	sc.mapResolution    = 1024;
 	sc.mapBoxHalfExtent = 60;
 	sc.biasModel        = c->shadowBiasModel ? 1 : 0;
 	sc.biasLift         = c->shadowBiasLift;
 	sc.biasSlope        = c->shadowBiasSlope;
+
+	// ---- shadowStyle umbrella fold (docs/reports/shadow-system-mcla-rage.md §3) ----
+	// An EXPLICIT modern-class style composes into the existing levers BEFORE
+	// the mapping above re-reads them, so every existing consumer (this
+	// mapping, refreshIni's SunShadow wiring, the menu display, the INI save)
+	// sees one consistent value. Rules:
+	//   * legacyFaithful floor (st.legacy) never lets the modern fold fire;
+	//   * shadowStyle=0 (auto) is report-only and never folds anything;
+	//   * shadowStyle=1 forces the legacy levers (explicit opt-out);
+	//   * shadowStyle>=2 (modern/mcla/gtaiv/gtav) resolves Map + map on +
+	//     bias model on (the best-of stack; preset table in the report §3).
+	{
+		ShadowStack st;
+		ShadowSys_Resolve(&st, c);
+		if(st.explicitStyle && !st.legacy && st.style >= SHADOW_STYLE_MODERN
+		   && config){
+			config->shadowMode    = SHADOW_MODE_MAP;
+			config->sunShadowEnable = 1;
+			config->shadowBiasModel = 1;
+			sc.mode      = SHADOW_MODE_MAP;
+			sc.mapEnable = 1;
+			sc.biasModel = 1;
+		}else if(c->shadowStyle == SHADOW_STYLE_LEGACY && config){
+			config->shadowMode      = SHADOW_MODE_LEGACY;
+			config->sunShadowEnable = 0;
+			sc.mode      = SHADOW_MODE_LEGACY;
+			sc.mapEnable = 0;
+		}
+		// Technique forwards (pure setters, no device work while off):
+		// PCF quality tier -> sun-map composite; cluster tier -> forwardplus.
+		SunShadow_SetQuality(st.pcfQuality);
+		ForwardPlus_SetShadowTier(st.clusterShadowTier);
+		ShadowSys_Receipt(&st, "ini");
+		// Vanilla-parity proof (shadow-shading-parity.md): pinned shadow
+		// alpha + exe composite-alpha clamp state + bias/pin state, one
+		// throttled line. Runs for EVERY style including auto/legacy so the
+		// default profile is provable without a style key.
+		ShadowSys_ParityReceipt(&st, "ini");
+	}
 
 	Shadows_Configure(&sc);
 }
@@ -835,7 +919,9 @@ Shadows_SetField(ShadowField field, int value)
 		break;
 	case SHADOW_FIELD_MAP_ENABLE:
 		s_cfg.mapEnable = value ? 1 : 0;
-		// TODO(hook) M5: Map target/resources are created here when enabled.
+		// M5: the map targets are created lazily by sunShadow.cpp; this just
+		// re-applies the composed switch.
+		shadowsApplyMapPolicy();
 		break;
 	case SHADOW_FIELD_MAP_RESOLUTION:
 		s_cfg.mapResolution = (value >= 1536) ? 2048 : 1024;

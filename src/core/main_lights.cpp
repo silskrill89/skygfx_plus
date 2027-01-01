@@ -469,8 +469,11 @@ CSprite__RenderBufferedOneXLUSprite_Rotate_Aspect(float x, float y, float z, flo
 // (CutsceneLight_FrameBegin, called from main_scene.cpp) and enforced at the
 // game's own per-entity lighting choke points by three byte-verified
 // fail-closed entry hooks (below). Gameplay (gate closed) and legacyFaithful
-// are complete no-ops: every detour tail-calls the byte-exact original
-// through a re-based prologue trampoline.
+// never run the cutscene canonical pin: every detour tail-calls the byte-exact
+// original through a re-based prologue trampoline. (Since the light-fmult-pin
+// lane, gameplay then applies the [DirPin] pDirect COLOUR ONLY - see below -
+// so world draws stop sampling the per-entity fMult swing; pAmbient, flags
+// and heading keep their vanilla gameplay owners.)
 //
 // Canonical state (plan section 4.1):
 //   dirCol = 0.5 x DirectionalLightColourForFrame  -> the 0.498 modal class.
@@ -557,6 +560,17 @@ static BYTE *s_clsTramp = NULL;
 static ClsMultFn s_clsOrigSetLightColours = NULL;
 static ClsVoidFn s_clsOrigSetAmbientColours = NULL;
 static ClsVoidFn s_clsOrigDeActivateDirectional = NULL;
+
+// ---- [DirPin] gameplay pDirect colour pin state (light-fmult-pin lane) -----
+// Mode reported to [PipeLights] pin=<n>:
+//   0 = no pin (legacyFaithful, or no pin applied yet)
+//   1 = cutscene canonical pin (CutsceneLight_Enforce ran this call)
+//   2 = gameplay pDirect colour pin (glpGameplayPin ran this call)
+static int      s_glpMode = 0;
+static unsigned s_glpPins = 0;      // gameplay pin calls since last receipt
+static unsigned s_glpCorr = 0;      // colour writes the pin had to issue
+static float    s_glpCol[3] = { 0.0f, 0.0f, 0.0f }; // last pinned colour
+static int      s_glpSehLogged = 0;
 
 // NaN and inf fold to 0 (chars_FiniteOrZero idiom); ordered compares reject
 // both, so no value can poison the pin or the receipts.
@@ -797,6 +811,7 @@ CutsceneLight_Enforce(const char *writer)
 {
 	if(!clsGateWanted())
 		return;
+	s_glpMode = 1;	// [PipeLights] pin=1: cutscene canonical pin governs
 	if(!s_cls.valid){
 		__try{
 			clsDerive();
@@ -864,6 +879,104 @@ CutsceneLight_Enforce(const char *writer)
 	clsSummaryMaybe();
 }
 
+// ===========================================================================
+// [DirPin] gameplay pDirect colour pin (light-fmult-pin lane, 2026-12-31)
+//
+// Root cause (docs/reports/aces20-official-alignment.md section 13.1,
+// docs/reports/light-fmult-pin.md): gameplay world draws sample pDirect->color
+// LIVE. The vanilla per-entity rewrite SetLightColoursForPedsCarsAndObjects
+// (0x735D90) scales it by fMult:
+//   physicals CRenderer::SetupLightingForEntity: fMult = (GetLightingFromCol
+//              * 0.95 + 0.05) * generatedLightings  -> 0.05..1.0 (dusk ~0.10)
+//   map objects CEntity::SetupLighting:          fMult = generatedLightings
+//              * 0.5                                -> the 0.498 modal class
+//   frame-start writers (SetLightsWithTimeOfDayColour + weather_dir
+//              Weather_SyncDirectionalLight):      1.0 x scalar
+// so pDirect alternates between 1.000 / 0.500 / 0.096-class values within one
+// second and which class a draw observes depends on render order. Turning the
+// camera reorders the frame -> whole-frame brightness jumps between discrete
+// states ([PipeLights] col0 1.000 <-> 0.096 at dusk).
+//
+// Fix: the canonical cutscene light state (0.5 x DirectionalLightColourForFrame
+// = the modal 0.498 class, already proven in cutscenes) becomes THE pDirect
+// colour in gameplay too, applied at the game's own per-entity lighting choke
+// points (0x735D90 setlcol, 0x735D30 setamb) AFTER the byte-exact original ran.
+// Compare-before-write through RpLightSetColor (dirty-flag safe).
+//   - Value is re-derived per call from the live timecycle scalar
+//     DirectionalLightColourForFrame (CTimeCycle/weather_dir own it), so the
+//     day/night cycle is preserved exactly; only the per-entity micro-swing
+//     inside one moment is removed.
+//   - Gameplay pins COLOUR ONLY: pAmbient (pipeline_ambient dwell),
+//     rpLIGHTLIGHTATOMICS flags (vanilla Activate/DeActivate per entity) and
+//     the sun-ring heading keep their vanilla gameplay owners. 0x735C70
+//     DeActivateDirectional stays orig-only in gameplay.
+//   - Cutscene path (gate active) is untouched: CutsceneLight_Enforce still
+//     pins colour+flags+heading+ambient with its own receipts.
+//   - legacyFaithful never reaches a write (byte-identical).
+//   - SEH guarded; self-healing (next call re-asserts the canonical colour).
+// ===========================================================================
+int
+Lights_DirPinMode(void)
+{
+	return s_glpMode;
+}
+
+// Throttled proof (own tag, 2 s): one line per window while the pin runs.
+// pins = pin calls in the window, corr = colours the game had rewritten that
+// the pin put back (the absorbed per-entity fMult swing).
+static void
+glpReceiptMaybe(void)
+{
+	// Cheap guard first: the choke points run per entity draw (hundreds per
+	// frame), so only probe the throttle every 64th pin call.
+	if((s_glpPins & 0x3F) != 0)
+		return;
+	if(!dbglog_throttle("dirpin"))
+		return;
+	dbglog("[DirPin] pin=1 mode=gameplay col=(%.3f,%.3f,%.3f) pins=%u corr=%u",
+	       s_glpCol[0], s_glpCol[1], s_glpCol[2], s_glpPins, s_glpCorr);
+	s_glpPins = 0;
+	s_glpCorr = 0;
+}
+
+// Gameplay pDirect colour pin: pDirect->color := 0.5 x DirectionalLightColourForFrame
+// (finite-guarded), compare-before-write. Colour ONLY (see banner above).
+static void
+glpGameplayPin(const char *writer)
+{
+	if(config && config->legacyFaithful != 0){
+		s_glpMode = 0;
+		return;
+	}
+	s_glpMode = 2;
+	if(!pDirect)
+		return;
+	const float dr = clsFiniteOrZero(DirectionalLightColourForFrame.red   * kClsDirFmult);
+	const float dg = clsFiniteOrZero(DirectionalLightColourForFrame.green * kClsDirFmult);
+	const float db = clsFiniteOrZero(DirectionalLightColourForFrame.blue  * kClsDirFmult);
+	s_glpCol[0] = dr; s_glpCol[1] = dg; s_glpCol[2] = db;
+	s_glpPins++;
+	__try{
+		RwRGBAReal live = pDirect->color;
+		if(live.red != dr || live.green != dg || live.blue != db){
+			RwRGBAReal w;
+			w.red = dr;
+			w.green = dg;
+			w.blue = db;
+			w.alpha = live.alpha;	// game-owned; not a colour channel
+			RpLightSetColor(pDirect, &w);
+			s_glpCorr++;
+		}
+	}__except(EXCEPTION_EXECUTE_HANDLER){
+		if(!s_glpSehLogged){
+			s_glpSehLogged = 1;
+			dbglog("[DirPin] writer=%s enforce SEH - self-healing on next call",
+			       writer ? writer : "?");
+		}
+	}
+	glpReceiptMaybe();
+}
+
 // ---- byte-verified fail-closed function-entry detours ---------------------
 //
 // Prologue bytes verified 2026-12-26 against gta_sa.exe 1.0 US (md5
@@ -903,14 +1016,17 @@ static const BYTE kProDeActivateDirectional[] = { 0xE9,0x5A,0xFF,0xCC,0xFF };
 // 0x735D90 detour: call the byte-exact original, then pin. Every entity draw
 // (physicals CRenderer::SetupLightingForEntity and map objects
 // CEntity::SetupLighting) lands here, so the canonical colour/heading/flags
-// win over whatever fMult the per-entity path computed. legacyFaithful and
-// gameplay: original only.
+// win over whatever fMult the per-entity path computed. Cutscene: full
+// canonical state (Enforce). Gameplay: [DirPin] pDirect colour only
+// (glpGameplayPin), which removes the per-entity fMult swing. legacyFaithful:
+// original only.
 static void __cdecl
 CutsceneLight_SetLightColours_hook(float fMult)
 {
 	ClsMultFn orig = s_clsOrigSetLightColours;
 	if(!clsGateWanted()){
 		if(orig) orig(fMult);
+		glpGameplayPin("setlcol");
 		return;
 	}
 	if(orig) orig(fMult);
@@ -919,13 +1035,18 @@ CutsceneLight_SetLightColours_hook(float fMult)
 
 // 0x735D30 detour: orig writes the WORLD ambient, then the pin writes the
 // canonical value (kills the world-ambient vs object-ambient 3-state at
-// RemoveLighting). legacyFaithful/gameplay: original only.
+// RemoveLighting). Gameplay: orig only for pAmbient (pipeline_ambient owns
+// it), then [DirPin] re-asserts the canonical pDirect colour so the render
+// passes that start with SetAmbientColours (RenderRoads,
+// RenderFadingInEntities, RenderFadingInUnderwaterEntities) also sample the
+// ONE state. legacyFaithful: original only.
 static void __cdecl
 CutsceneLight_SetAmbientColours_hook(void)
 {
 	ClsVoidFn orig = s_clsOrigSetAmbientColours;
 	if(!clsGateWanted()){
 		if(orig) orig();
+		glpGameplayPin("setamb");
 		return;
 	}
 	if(orig) orig();

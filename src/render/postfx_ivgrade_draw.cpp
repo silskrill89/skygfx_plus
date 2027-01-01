@@ -37,6 +37,15 @@
 //                             Contrast
 //   bloom          c1.w       ivBloomIntensity              IVG_BLOOM
 //
+// VIGNETTE OWNERSHIP (docs/reports/vignette-darkening.md): IVG_VIGNETTE is
+// cleared whenever the Modern tonemap pass draws this frame (op >= 0) - the
+// tonemap pass executes the mod's ONE vignette (inscribed clean circle +
+// smoothstep falloff, shaders/include/VignetteCommon.hlsli) from the SAME
+// ivVignetteIntensity knob, so the bytecode's own radial UV formula is never
+// applied to a frame the tonemap pass already vignetted. The bytecode stage
+// survives only on filters that draw no tonemap pass (legacyFaithful / PS2 /
+// Xbox / VC-S ...), where its legacy radial shape is unchanged.
+//
 // ivSaturation / ivCurves have NO shader consumer: g_ivGradePSBytes declares
 // only c0-c2 + s0, so there is no stage to gate - they stay dead fields. Their
 // bits are reserved below so a future stage (or the debug-menu preset writer)
@@ -76,6 +85,37 @@ ResolveIvGradeMask(int raw)
 {
 	return raw & IVG_ALL; // 0 = every bit cleared -> NO IV grade
 }
+
+// === Shaped-vignette strength: ONE reader of the vignette knobs ============
+// (docs/reports/vignette-darkening.md @593@/@594@)
+// The mod's vignette geometry is now the INSRIBED-CIRCLE mask owned by
+// shaders/include/VignetteCommon.hlsli and executed by the tonemap pass
+// (TonemapPass / TonemapLUT, c4). The knobs that drive it are the existing
+// ones - nothing new was added:
+//   * ivGradeEnable + the IVG_VIGNETTE stage bit (ivGradeMask bit 3) gate the
+//     stage exactly as they did for the bytecode vignette;
+//   * ivVignetteIntensity is the darkening strength, saturate()d to [0,1]
+//     (0 = off, bit-exact identity; the single mask multiply cannot invert);
+//   * ivVignetteRadius / ivVignetteContrast are LEGACY-SHAPE ONLY (the
+//     bytecode's radial UV formula, still used on pipelines whose tonemap
+//     pass does not draw - see IVGradeEffectiveMask below).
+// Returns 0 for: NULL config, legacyFaithful (byte-identical vanilla path),
+// IV grade off, Vignette stage bit clear, intensity <= 0 / NaN.
+float
+VignetteShapedStrength(const Config *c)
+{
+	if(!c || c->legacyFaithful)
+		return 0.0f;
+	if(!c->ivGradeEnable)
+		return 0.0f;
+	if(!(ResolveIvGradeMask(c->ivGradeMask) & IVG_VIGNETTE))
+		return 0.0f;
+	float v = c->ivVignetteIntensity;
+	if(!(v > 0.0f))            // NaN / negative / zero -> off
+		return 0.0f;
+	return v > 1.0f ? 1.0f : v; // saturate: the 1 - strength*mask multiplier stays >= 0
+}
+
 
 // Member detector: if a build lacked Config::ivGradeMask the primary
 // template falls back to all-on (legacy look); the active Config has the
@@ -120,6 +160,17 @@ IVGradeEffectiveMask(int cf)
 	if(op >= 0){
 		mask &= ~IVG_TONE_BITS;
 		tone = false;
+		// VIGNETTE OWNERSHIP (docs/reports/vignette-darkening.md): when the
+		// Modern tonemap pass draws this frame it executes the mod's ONE
+		// vignette (the inscribed-circle mask in VignetteCommon.hlsli, c4,
+		// strength = VignetteShapedStrength()). The embedded libIV bytecode
+		// carries its OWN radial UV formula in c1.xyz - a different shape -
+		// so its vignette stage is neutralised here to guarantee the frame is
+		// never vignetted twice by two different geometries. On every other
+		// colour filter (legacyFaithful / PS2 / Xbox / VC-S ...) the tonemap
+		// pass does not draw and the legacy radial stage stays in charge -
+		// those paths are byte-identical to before this lane.
+		mask &= ~IVG_VIGNETTE;
 	}
 	static int lastOp = -2, lastTone = -1, lastMask = -1;
 	if(op != lastOp || (int)tone != lastTone || mask != lastMask){
@@ -234,6 +285,11 @@ DrawIVGrade(int colorFilter)
 	// here, before EnsureIVGradePS, the camera frame copy or any render state
 	// is touched, so a disabled grade leaves no partial state or stale binds.
 	int stageMask = IVGradeEffectiveMask(colorFilter);
+	// [Vignette] ownership receipt (throttled): which geometry owns the
+	// vignette this frame and what strength the tonemap pass was handed.
+	if(dbglog_throttle("vignette_owner"))
+		dbglog("[Vignette] shape=inscribed owner=tonemap ivgrade_stage=%d strength=%.3f (legacy radial only when ivgrade_stage=1)",
+			(stageMask & IVG_VIGNETTE) ? 1 : 0, VignetteShapedStrength(config));
 	if(!(stageMask & IVG_LIVE_BITS))
 		return;
 	void *ps = EnsureIVGradePS();
@@ -370,6 +426,13 @@ DrawIVGrade(int colorFilter)
 	// x = dist * rcp(radius); its own RCP/CMP pair falls back to 100 for
 	// radius < 0.01. Clamping here too keeps an absurd/NaN INI value or a
 	// stale config from reaching the divisor even when a stage bit is off.
+	// VIGNETTE OWNERSHIP (docs/reports/vignette-darkening.md): this bytecode
+	// vignette is the LEGACY fallback shape only - IVGradeEffectiveMask clears
+	// IVG_VIGNETTE whenever the Modern tonemap pass draws (it executes the
+	// inscribed-circle mask from VignetteCommon.hlsli, fed by the same
+	// ivVignetteIntensity knob), so vi is 0 here on every MODERN frame and
+	// radius/contrast are inert there. The legacy radial shape still runs on
+	// filters with no tonemap pass (legacyFaithful / PS2 / Xbox / VC-S ...).
 	float vigRadiusRaw = config->ivVignetteRadius;
 	float vigRadius = IVClampF(vigRadiusRaw, 0.05f, 2.0f, 0.70f);
 	if(vigRadius != vigRadiusRaw && dbglog_first("iv_vignette_draw_clamp"))

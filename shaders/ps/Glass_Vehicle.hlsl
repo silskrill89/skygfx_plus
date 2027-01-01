@@ -28,7 +28,13 @@ samplerCUBE envCubeTex : register(s6); // BP dynamic cube snapshot
 
 float4 fxParams    : register(c1);  // .xy = tanHalfFovX/Y (env perspective projection); .z,.w unused here
 float4 glassParams : register(c22); // { tintR, tintG, tintB, opacity }
-float4 lightParams : register(c23); // { isLight, lightBoost, tintStrength, 0 }
+float4 lightParams : register(c23); // { isLight, lightBoost, lensSpecStrength, 0 }
+                                     // light draws: .z is the cover-spec strength
+                                     // (was tintStrength, hard-0 on light draws);
+                                     // glass draws keep their own c23.z upload.
+float4 directCol   : register(c5);  // sun/main light colour (PS c5, cb-level upload
+                                     // vehiclePipe.cpp:2847-2862; same value
+                                     // VehiclePBR_Modern main() scales its spec by)
 float3 directDir   : register(c12); // world-space sun dir (PS c12, uploaded by the Env cb)
 float3 viewRight    : register(c25); // view matrix row 0 (world→view rotation)
 float3 viewUp       : register(c26); // view matrix row 1
@@ -143,18 +149,62 @@ float4 main(PS_INPUT IN) : COLOR
         // so alpha MUST be 1.0 to prevent see-through/culling bug
         float3 interior = diff.rgb * lightBoost * tint;
 
+        // ---- Cover parameters (register wiring, vehiclePipe.cpp light branch) ----
+        // glassParams.w (c22.w): cover roughness — FREE on light draws (alpha
+        //   is forced 1.0 below, opacity is never read in this branch). CPU
+        //   uploads 0.18 intact / 0.45 broken(no-texture lens).
+        // lightParams.z (c23.z): cover-spec strength. Was hard-0 on light
+        //   draws (tintStrength had no consumer here); CPU now uploads
+        //   vehGlassFresnel (sliders win; modern preset 1.0 = identity),
+        //   x0.6 on a broken lens. The glass path uploads its own c23.z and
+        //   returns below this branch — register semantics stay per-draw.
+        float lensRough = saturate(glassParams.w);
+        float lensSpecK = lightParams.z;
+        // Broken-lens flag derived from the CPU roughness upload (0.18 -> 0,
+        // 0.45 -> 1): cracked/broken cover reflects less, keeps its texture.
+        float brokenK = saturate((lensRough - 0.30) * (1.0 / 0.15));
+
         // LAYER 2: Glossy cover glass ON TOP of the opaque lens.
         // Tinted by the lens colour — untinted white env/sun gloss washed the
         // lens (and the whole light) toward white; the cover must stay in hue.
         // Tamed: the LA1992 polish values (0.20+0.85*fresnel / 0.28+0.45*fresnel)
         // made lenses read neon/pink-washed; keep a modest clearcoat sheen.
+        // Broken lens (brokenK=1): env halved — rougher cover, dimmer mirror —
+        // but NEVER zeroed (still catches street/corona light, never flat white).
         float3 glossLayer = refl * tint * (0.08 + 0.55 * fresnel);
+        glossLayer *= lerp(1.0, 0.5, brokenK);
 
-        // LAYER 3: Sun specular highlight on the cover glass (lens-tinted too)
-        float3 glossSpec = sunContrib * tint * (0.15 + 0.30 * fresnel);
+        // LAYER 3: physical dielectric specular lobe on the cover — the
+        // "highlights properly" term. D_GGX * F_SchlickLH * V_SmithCorrelated
+        // from microfacet.hlsli: the SAME helpers/constants as
+        // VehiclePBR_Modern main()'s clearcoat lobe (F0 = 0.04 glass). This
+        // replaces the old broad fake sheen (sunContrib * tint * (0.15+0.30*f))
+        // that read as flat wet plastic.
+        //   sun radiance = PS c5 directCol (cb upload vehiclePipe.cpp:2847-2862),
+        //   the SAME pinned sun colour VehiclePBR main() scales its spec by ->
+        //   lens highlight tracks body spec / scene exposure (incl. the 0.5x
+        //   gameplay pin) instead of a fixed additive constant.
+        //   Guards: Hlen (NaN -> black in SM3.0), NdotL already saturated,
+        //   D_GGX/V_SmithCorrelated have built-in epsilon floors.
+        float3 H = V + L;
+        float Hlen = length(H);
+        H = Hlen > 1e-6 ? H / Hlen : float3(0, 1, 0);
+        float NdotH = max(dot(N, H), 0.0);
+        float LdotH = max(dot(L, H), 0.0);
+        float3 lensF0 = float3(0.04, 0.04, 0.04);
+        float3 specLobe = D_GGX(NdotH, lensRough) * F_SchlickLH(LdotH, lensF0)
+                        * V_SmithCorrelated(NdotV, NdotL, lensRough);
+        // Hue: dielectric specular is white; blend 35% toward the lens tint so
+        // a red taillight keeps a hue hint without the old 100% tint white-wash
+        // (or a fully untinted wash). The lerp FLOOR is what makes the broken
+        // guard compose instead of double-dim: even the 0.18-dimmed broken
+        // tint keeps >= ~0.71 of the lobe, so a broken lens STILL catches the
+        // sun highlight while its interior stays dark.
+        float3 specTint = lerp(float3(1, 1, 1), tint, 0.35);
+        float3 lensSpec = specLobe * NdotL * directCol.rgb * specTint * lensSpecK;
 
-        // Composite: opaque interior + gloss overlay on top
-        float3 color = interior + glossLayer + glossSpec;
+        // Composite: opaque interior + gloss overlay + spec lobe on top
+        float3 color = interior + glossLayer + lensSpec;
 
         // Alpha: ALWAYS 1.0 — lens must be fully opaque, nothing behind it
         return float4(color, 1.0);
@@ -212,7 +262,19 @@ float4 main(PS_INPUT IN) : COLOR
     // LIGHT mode returns above and is untouched (lenses stay full brightness).
     float reflW = saturate(0.12 + 0.62 * fresnel);
     float nightDim = saturate(Luma(skyParams.rgb) * 1.8);
-    float3 color = glassBase + refl * (reflW * nightDim);
+    // ADDITIVE CEILING (@602@ follow-up, docs/reports/final-fixes-approval.md
+    // §3a): the nightDim scale alone still let the additive reflection
+    // blow out in the two windows where nightDim is PARTIAL — dusk 19-21 and
+    // dawn 05-07 (nightDim 0.27-0.81) — and on bright-sky nights (skyTop luma
+    // >= 0.556 -> nightDim 1.0). Cap the ADD (glassBase is never touched, so
+    // the interior texture always shows through) by a ceiling that tracks the
+    // same night factor:
+    //   deep night (nightDim 0.09)  -> 0.12
+    //   dusk       (nightDim 0.63)  -> 0.36   (was 0.47)
+    //   day        (nightDim 1.00)  -> 1.05   (never binds: reflW <= 0.74)
+    float3 reflAdd = refl * (reflW * nightDim);
+    reflAdd = min(reflAdd, lerp(0.12, 1.05, saturate((nightDim - 0.5) * 2.0)));
+    float3 color = glassBase + reflAdd;
 
     // LAYER 3: Sun highlight on the glass surface (tamed; was 0.08)
     color += sunContrib * 0.04;

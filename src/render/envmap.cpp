@@ -30,7 +30,10 @@ static int g_envCubePendingFaces = 0;
 static int g_envCubeNextFace = 0;
 static const int g_envCubeFaceCount = 6;
 static const int g_envCubeMaxSize = 128;
-static const unsigned g_envCubeUpdateMs = 120;
+// Reflection sync: update 1 face per frame (no 120ms gate) so the cube tracks
+// camera/light changes as quickly as per-frame specular. Full cube refresh =
+// 6 frames (~100ms@60fps) rolling, instead of 720ms.
+static const unsigned g_envCubeUpdateMs = 0;
 static const DWORD g_envCubeGray = 0xFF808080u;
 
 static const RwV3d g_envCubeFaceDir[6] = {
@@ -137,7 +140,11 @@ EnvCubeEnsure(void)
 // Camera-stationary reuse: when position delta <0.25m and rotation <0.5deg,
 // the capture is reused even if the interval is due (avoids redundant world
 // re-render while standing still). Teleport/cutscene jumps force a render.
-static const DWORD ENVMAP_UPDATE_INTERVAL_MS = 100;          // 10 Hz wall-clock gate
+// NOTE (reflection-sync): interval dropped to 1 frame cadence (0ms gate) so
+// sphere env reflections track camera/light changes as quickly as per-frame
+// specular. The frozen/stationary reuse still prevents redundant re-renders
+// while paused; moving-camera and lighting changes update every frame.
+static const DWORD ENVMAP_UPDATE_INTERVAL_MS = 0;            // per-frame (reflection sync with specular)
 static const float ENVMAP_CAM_JUMP_DIST_SQ = 30.0f * 30.0f;  // teleport/cutscene cut, not driving
 static const float ENVMAP_CAM_STILL_DIST_SQ = 0.25f * 0.25f;  // stationary reuse position threshold
 static const float ENVMAP_CAM_STILL_COS = 0.9999619f;         // cos(0.5 deg), stationary rotation threshold
@@ -846,8 +853,11 @@ EnvCadenceDecide(const CVector &camPos, RwMatrix *camLtm, bool forceRender, bool
 		stationary = posStill && rotStill;
 	}
 	bool frozen = CTimer__ms_fTimeStep <= 0.0f && !CCutsceneMgr__ms_running;
-	bool reuseProven = (frozen && stationary && envFB == envUpdateLastFB) ||
-		(stationary && envUpdateHasWallMs);
+	// Frozen world (pause/focus loss, clock stopped, not cutscene): reuse proven
+	// stationary capture. Do NOT reuse merely-stationary live frames - lighting /
+	// time-of-day / moving objects change while camera stands still, and specular
+	// responds per-frame so reflections must too (reflection-sync).
+	bool reuseProven = (frozen && stationary && envFB == envUpdateLastFB);
 
 	// No reflective consumer seen recently (see the PERF6 block at the top):
 	// skip instead of spending a render nothing will sample.

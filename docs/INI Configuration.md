@@ -3,9 +3,15 @@
 #ini #config
 
 ## Overview
-All features are configured via `skygfx.ini`. Multiple INI files supported (`skygfx.ini`, `skygfx.1.ini` through `skygfx.9.ini`). All keys live under the `[SkyGfx]` section.
+All features are configured via `skygfx.ini`. Multiple INI files supported (`skygfx.ini`, `skygfx.1.ini` through `skygfx.9.ini`). Most keys live under the `[SkyGfx]` section; `[Race]`, `[World]` and `[General]` are separate sections (see the dedicated section below).
 
 INI parsing happens in one place: `readIniFile()` / `saveConfigTo()` in `src/core/main_config.cpp` (`src/core/main.cpp` only calls `refreshIni()` / reads the resolved config). `config.cpp` and `main.cpp` key parsing are legacy/removed attributions (drift-fix, see `docs/reports/ini-key-audit.md`).
+
+> **Machine-generated key map (2026-12-31):** `docs/ini_map.md` — every key in the live
+> `skygfx.ini` (363) with consumers (file:line), code default and verdict (OK / NO-DEFAULT /
+> DEAD). It covers the ~186 parsed-but-undocumented keys that this document's hand-written
+> tables do not (register: `docs/reports/ini-key-audit.md` §B). Regenerate with
+> `python tools/ini_map.py --md docs/ini_map.md`.
 
 ## Pipeline Selection
 
@@ -326,7 +332,71 @@ If an alias changes a pipe/filter, the pipeline is re-derived from the pipes (`d
 | `[GTAIV] ivWater/ivShadows/ivPeds/ivWeather` | Dead stored keys | No render consumer (`[IVDeadKey]`) |
 | `[GTAIV] ivBuilding/ivVehicle/ivColorFilter/ivTone` | Load-time aliases | Map onto `buildingPipe`/`vehiclePipe`/`colorFilter`/`ivGradeEnable` at load, then normalise to `-1` (`[IVMigrate]`) |
 
+## [Race] / [World] / [General] sections
+
+Parsed in `readIniFile()` (`src/core/main_config.cpp:2647-2660` region; save sites `:3122-3137`).
+These sections had **zero coverage** in this document until 2026-12-31 (source-coverage-map §4).
+
+### `[Race]` (12 keys — race feature, see `race-R*` reports)
+
+| Key | Type | Default | Parsed in | Notes |
+|-----|------|---------|-----------|-------|
+| `raceEnable` | int | `0` | main_config.cpp:3122 | Master race-system lever (`legacyFaithful` forces off) |
+| `raceHudEnable` | int | `1` | main_config.cpp:3124 | Race HUD |
+| `raceRouteLineEnable` | int | `1` | main_config.cpp:3125 | Route line drawing |
+| `raceUnits` | int | `0` | main_config.cpp:3126 | Speed units |
+| `raceDifficulty` | int | `1` | main_config.cpp:3127 | AI difficulty |
+| `raceOpponentsEnable` | int | `1` | main_config.cpp:3128 | Opponent racers |
+| `raceRubberbandEnable` | int | `1` | main_config.cpp:3129 | Rubberbanding |
+| `raceRubberbandStrength` | float | `1.0` | main_config.cpp:3130 | Rubberband strength |
+| `raceDataDir` | string | `race` (INI) / `""` (code) | main_config.cpp:3131 | Path string — **no menu row** (INI-only) |
+| `raceProgress` | int | `0` | main_config.cpp:3132 | Progression state |
+| `raceGateDebug` | int | `0` | main_config.cpp:3133 | Race gate debug |
+| `raceUnlockMode` | int | `0` | main_config.cpp:3123 | Unlock mode |
+
+### `[World]` (4 keys — MCLA world packs, see `world-W*` reports)
+
+| Key | Type | Default | Parsed in | Notes |
+|-----|------|---------|-----------|-------|
+| `worldAssetPackEnable` | int | `0` | main_config.cpp:3134 | Asset-override pack loader |
+| `worldZoneEnable` | int | `0` | main_config.cpp:3135 | Zone/territory label layer |
+| `betaRestoreEnable` | int | `0` | main_config.cpp:3136 | Gates beta packs |
+| `worldDataDir` | string | `asset_packs` | main_config.cpp:3137 | Pack root directory |
+
+### `[General]` (1 key)
+
+| Key | Type | Default | Parsed in | Notes |
+|-----|------|---------|-----------|-------|
+| `NoiseQuality` | int | `0` | main_config.cpp:1261 (save `:3268`) | Noise/detail quality |
+
+**Dead key found by the machine map:** `ragdollEnable` (in `skygfx.ini`, default `1`) has **no
+consumer in `src/`** — `docs/ini_map.md` verdict `DEAD`. Ragdoll was never implemented
+(`ragdoll.*` files are still PLANNED per File Inventory). Treat as inert.
+
+## INI-only keys (no menu row)
+
+14 parsed keys have **no ImGui/native menu row** (string not present in `menu_*.cpp` /
+`debugmenu_ui.cpp`) — source-coverage-map §4. They can only be set by editing `skygfx.ini`.
+
+| Key | Class | Notes |
+|-----|-------|-------|
+| `grassInstancing` | **user-facing lever** | flag for UI affordance (menu-row backlog) |
+| `legacyFaithful` | **user-facing lever** | master vanilla-parity mode; forces many levers off |
+| `reflectionMode` | **user-facing lever** | env reflection mode |
+| `tagsBuildingPipe` | **user-facing lever** (deprecated) | follows `buildingPipe` automatically |
+| `ivGradeMask` | internal | IV grade mask path |
+| `ivMode` | read-only alias | migration alias → `ivGradeEnable` |
+| `normalBufferOffset` / `normalBufferScale` | retired | reads commented out; accepted-but-ignored |
+| `normalMapPlayerOnly` | config | ped/player-only normal maps |
+| `raceDataDir` | path string | see `[Race]` table |
+| `reflectionOverrides` | config blob | reflection override list |
+| `stochastic` | alias | alias of `stochasticTexturing` |
+| `uiPreset` | internal UI state | written by the menu itself |
+| `waterOverrides` | CSV blob | per-body water overrides |
+
 ## See Also
 - [[Vehicle Pipeline]] — Vehicle pipe options
 - [[Backwards Compatibility]] — All settings verified
 - [[Three-Codebase Comparison]] — Full INI comparison across codebases
+- `docs/ini_map.md` — machine-generated key → consumer → default map (all 363 INI keys)
+- `docs/reports/ini-key-audit.md` — key-level gap register (§A dead keys, §B undocumented)

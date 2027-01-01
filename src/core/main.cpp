@@ -322,12 +322,11 @@ void (*CCoronas__RenderSunReflection_orig)(void);
 // exactly what a foreign raw write leaves behind (see pipeEnterAlphaMode).
 // No brightness/alpha is touched, so clouds cannot over-blow when high up.
 // States are saved (pre-seeded, a failed Get never reaches the device) and
-// restored on exit. cloudRenderFix = 0 skips the whole thing.
+// restored on exit.
 // ============================================================
 extern RwUInt32 pipeAlphaFuncToD3D(RwUInt32 rwFunc);
 extern void pipeDeviceStateSet(D3DRENDERSTATETYPE state, DWORD value);
 
-bool cloudRenderFix;
 void (*CClouds__Render_orig)(void);
 
 int (*PipelinePluginAttach)(void);
@@ -688,20 +687,25 @@ DllMain(HINSTANCE hInst, DWORD reason, LPVOID lpReserved)
 		// 0x53E12B  call CCoronas::RenderSunReflection (0x6FBAA0)
 		// (CClouds::Render itself is already intercepted at 0x53DCA2 /
 		//  0x53DFA0 and forces the same block in its hygiene hook.)
-		// Vanilla-fallback doctrine: corona/state-repair intercepts only when
-		// the corona blend shield lever is on; zeroed = stock CCoronas::Render.
+		// Vanilla-fallback doctrine: corona/state-repair intercepts are
+		// unconditional now (corona-shield refactor baked the old
+		// coronaBlendShield install gate); the frame-boundary owner below
+		// always runs so CoronaWindow_Close executes regardless.
 		// Producer window (coronaShield lane, wired below): CoronaWindow_
 		// InstallHooks arms g_inCoronasRender around CCoronas/CPointLights,
 		// the CClouds hygiene above brackets g_inCloudsRender around its
 		// render body, and CoronaWindow_Close expires any leftover window at
 		// the RenderEffects exit - so effectsForceAlphaBlock defers to a live
 		// producer but never stays suppressed across frames.
-		// Frame-boundary owner: always installed so CoronaWindow_Close runs even
-		// when coronaBlendShield is off (the window-open hooks install
-		// independently under rwFixesEnable) - otherwise a latched window could
-		// suppress the effects sweep forever.
 		InterceptCall(&RenderEffects_orig, RenderEffects_hook, 0x53EAD3);
-		if(config && config->coronaBlendShield){
+		// BAKED (corona-shield refactor, hook glue): the reflection/sun-
+		// reflection intercepts were gated on coronaBlendShield (default 1);
+		// they now install unconditionally EXCEPT under legacyFaithful, which
+		// zeroed that key to keep stock CCoronas::Render (the parity mode's
+		// contract is unchanged). The hook bodies (main_scene.cpp) carry no
+		// lever of their own; their effectsForceAlphaBlock sweep stays gated
+		// on effectsAlphaBlock.
+		if(!(config && config->legacyFaithful)){
 			InterceptCall(&CCoronas__RenderReflections_orig, CCoronas__RenderReflections_hook, 0x53DCAC);
 			InterceptCall(&CCoronas__RenderReflections_orig, CCoronas__RenderReflections_hook, 0x53DFD8);
 			InterceptCall(&CCoronas__RenderSunReflection_orig, CCoronas__RenderSunReflection_hook, 0x53E12B);

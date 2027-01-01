@@ -1,0 +1,48 @@
+Windows Registry Editor Version 5.00
+
+; ---------------------------------------------------------------------------
+; WER LocalDumps for gta_sa.exe - MACHINE-WIDE (HKLM).  C4 deliverable.
+; ---------------------------------------------------------------------------
+; What: tells Windows Error Reporting to write a dump of gta_sa.exe into the
+;       game's own dumps\ folder whenever WER handles the process death.
+;
+; Why:  our VEH / unhandled filter / hang watchdog (src/core/crashhandler.cpp)
+;       can only see faults that reach a user-mode handler. A fastfail
+;       (int 29h heap-corruption abort, /GS, CFG), a CRT abort() or a kill from
+;       ANOTHER process produces no SEH at all - our handler never fires.
+;       WER still gets involved in most of those and LocalDumps makes it write
+;       a real dump instead of a silent "stopped working" event.
+;
+; Values (per Microsoft "Collecting User-Mode Dumps" defaults):
+;   DumpFolder  REG_EXPAND_SZ  E:\games\gtasa_skygfx_plus\dumps
+;       Folder WER writes "gta_sa.exe.<pid>.dmp" into. CREATE IT FIRST
+;       (see readme) - WER does not create missing folders.
+;   DumpType    REG_DWORD = 2  (0 custom, 1 mini, 2 FULL memory)
+;       Full keeps heap/globals, not just stacks: needed to chase
+;       null-global / device-reset / heap-corruption deaths. Full dumps are
+;       large (tens-hundreds of MB, up to the 32-bit address-space size).
+;   DumpCount   REG_DWORD = 5  (keep the newest 5 dumps, older ones deleted)
+;
+; Apply (must be elevated - HKEY_LOCAL_MACHINE):
+;     reg import tools\wer_localdumps.reg
+;   or double-click the file and confirm, from an ADMIN account/console.
+;   Run the game once more afterwards (WER reads the key per process start).
+;
+; Revert:
+;     reg delete "HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\gta_sa.exe" /f
+;
+; WARNING - read tools\wer_localdumps_readme.txt before applying. Two things
+;         already exist on this machine and can override / be overwritten:
+;           * HKLM\...\LocalDumps\gta_sa.exe already points at an unrelated
+;             MTA install (see tools/set_wer_localdumps.reg);
+;           * a per-user (HKCU) LocalDumps\gta_sa.exe key takes precedence for
+;             this user (same dumps folder, DumpType=2, DumpCount=20);
+;           * src/core/crashhandler.cpp "crashInstallWerBackup" rewrites
+;             DumpType=1 + DumpMonitored=1 at every launch where the game runs
+;             ELEVATED (as admin), which downgrades this file's DumpType=2.
+; ---------------------------------------------------------------------------
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\gta_sa.exe]
+"DumpFolder"=hex(2):45,00,3a,00,5c,00,67,00,61,00,6d,00,65,00,73,00,5c,00,67,00,74,00,61,00,73,00,61,00,5f,00,73,00,6b,00,79,00,67,00,66,00,78,00,5f,00,70,00,6c,00,75,00,73,00,5c,00,64,00,75,00,6d,00,70,00,73,00,00,00
+"DumpType"=dword:00000002
+"DumpCount"=dword:00000005

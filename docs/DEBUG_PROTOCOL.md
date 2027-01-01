@@ -40,7 +40,8 @@ Recorded 2026-12-19 after the 0x7F9A3C Reset-crash hunt.
 
 - First question: does the HUD render correctly? If yes it is 3D lighting/geometry, not display.
 - Suspect classes, in order: render-state desync (grep the log for `ZWRITE off/desynced`, `PipeAlpha`, `FxAlpha`, `layer drift`), temporal SMAA without velocity (`velocity: vel=0.000`), nested env-map capture with a non-screen camera raster (`non-screen raster LIVE`), unbound sampler reads, NaN in shaders (DXVK `floatEmulation=Strict` squashes NaN to 0 - a NaN WVP becomes a zero matrix and geometry collapses).
-- Bisect with INI toggles (no rebuild): smaaEnable, depthHookEnable, envMapSize, forwardPlusEnable, ragdollEnable, tonemapAutoExposure, vehiclePipe=0 (PS2), resolution.
+- Bisect with INI toggles (no rebuild): smaaEnable, depthHookEnable, envMapSize, forwardPlusEnable, tonemapAutoExposure, vehiclePipe=0 (PS2), resolution.
+  (`ragdollEnable` was removed with the ragdoll/Bullet code — it is a dead key in older INIs, `docs/ini_map.md:241`.)
 
 ## 6. Performance
 

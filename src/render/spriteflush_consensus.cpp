@@ -336,8 +336,8 @@ spriteFlushConsensusStage0(void)
 	IDirect3DDevice9 *dev = d3d9device;
 	if(!dev)
 		return;
-	if(config && !config->spriteStateShield)
-		return;	// bisect lever shared with the corona per-draw stage-0 repair
+	// BAKED (corona-shield refactor): the old spriteStateShield bisect lever
+	// is gone - the stage-0 consensus repair always runs (default-1 behaviour).
 	DWORD got[6];
 	bool ok[6];
 	bool allOk = true;

@@ -544,10 +544,12 @@ RenderScene_before(void*)
 	if(callCount++ < 5)
 		dbglog("RenderScene_before: frame %d", callCount);
 
-	// Blend custom weathers2.dat timecyc into m_CurrentColours.
-	// Must run AFTER CTimeCycle::Update() (already done at this point in the frame)
-	// but BEFORE any rendering reads the values. This was previously never called,
-	// so the alternate timecyc loaded but never applied (garages not black, dir ~0.05).
+	// Weather pass on the engine's own timecycle result (m_CurrentColours is
+	// the single source of truth: CTimeCycle::CalcColoursForPoint already ran
+	// this frame from the game dir's timecyc.dat, vanilla smog blend
+	// included). Restores ONLY the Dir column the game drops + runs the
+	// gated A1 overcast sky lift; never overwrites the colour set. The
+	// exp-19 weathers2.dat blend was removed (atmosphere-unification.md).
 	Weather_Update();
 
 	// Apply sun config multipliers (corona, core, streaks) to m_CurrentColours.
@@ -1136,25 +1138,80 @@ CClouds__RenderBottomFromHeight_hygiene(void)
 		if(dbglog_throttle("cloudbottom_hyg"))
 			dbglog("[CloudShield] RenderBottomFromHeight hygiene FAULT code=0x%08X - skipped", s_bottomFaultCode);
 	}
-	if(CClouds__RenderBottomFromHeight_orig)
-		CClouds__RenderBottomFromHeight_orig();
+
+	// Authored alpha cut for the cloudmasked deck (fog-cloud blend, 2027-01-01):
+	// the layer's crisp WHITE outline IS the GREATER@100 alpha cut - verified
+	// receipts `atest=1 afunc=5 aref=100` (angel-night-cloud-band-verify.md §3,
+	// blockgrid-receipts.md) - but live drift showed the flush inheriting
+	// ALWAYS@0 (no cut -> soft/no outline; the CClouds hygiene's ALWAYS/ref0
+	// force replaying through its capture). Pin the authored cut on all three
+	// layers (rw cache + driver cache + raw device via setAlphaTestTwoLayer)
+	// around the body and hand the caller's exact state back afterwards.
+	// legacyFaithful keeps the vanilla inherited state (same convention as
+	// sceneStage0RestoreCanonical). All locals POD (SEH-safe).
+	RwUInt32 sCutFn = rwALPHATESTFUNCTIONGREATEREQUAL;
+	RwUInt32 sCutRef = 1;
+	DWORD sCutDevFn = (DWORD)D3DCMP_GREATEREQUAL;
+	DWORD sCutDevRef = 1;
+	bool cutPinned = false;
+	if(!(config && config->legacyFaithful) && d3d9device){
+		RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTION, &sCutFn);
+		RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &sCutRef);
+		if(sCutFn < rwALPHATESTFUNCTIONNEVER || sCutFn > rwALPHATESTFUNCTIONALWAYS)
+			sCutFn = rwALPHATESTFUNCTIONGREATEREQUAL;
+		if(sCutRef > 255) sCutRef = 1;
+		d3d9device->GetRenderState(D3DRS_ALPHAFUNC, &sCutDevFn);
+		d3d9device->GetRenderState(D3DRS_ALPHAREF, &sCutDevRef);
+		if(sCutDevFn < (DWORD)D3DCMP_NEVER || sCutDevFn > (DWORD)D3DCMP_ALWAYS)
+			sCutDevFn = (DWORD)D3DCMP_GREATEREQUAL;
+		if(sCutDevRef > 255) sCutDevRef = 1;
+		setAlphaTestTwoLayer(rwALPHATESTFUNCTIONGREATER, 100);
+		cutPinned = true;
+	}
+	if(CClouds__RenderBottomFromHeight_orig){
+		__try {
+			CClouds__RenderBottomFromHeight_orig();
+		} __except((s_bottomFaultCode = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)) {
+			if(dbglog_throttle("cloudbottom_hyg"))
+				dbglog("[CloudShield] RenderBottomFromHeight FAULT code=0x%08X inside 0x7154B0 - alpha cut restored", s_bottomFaultCode);
+		}
+	}
+	if(cutPinned){
+		setAlphaTestTwoLayer(sCutFn, (int)sCutRef);
+		if(d3d9device){
+			// Raw device leg replays the device's OWN captured pair (it may
+			// legitimately differ from the rw cache - preserve it verbatim).
+			d3d9device->SetRenderState(D3DRS_ALPHAFUNC, sCutDevFn);
+			d3d9device->SetRenderState(D3DRS_ALPHAREF, sCutDevRef);
+		}
+	}
 }
 
 void
 CClouds__Render_hygiene(void)
 {
 	static int s_cloudProbeSeq = 0;	// debug probe: alternates the two call-site tags
-	// Granular sub-fix gates (ported from the expIV lineage): each defaults to
-	// 1 and disables ONLY its own piece; the legacy cloudRenderFix master
-	// still gates the whole block (off = pre-port behavior).
-	// cloudNoiseFix (s9 noise bind / SkyNoise upload) binds CloudsPS over the
-	// fixed-function cloud draw; pipeBindNoise owns the tile and c49-c52.
-	const bool cloudNoiseFixOn = cloudRenderFix && config && config->cloudNoiseFix;
-	const bool cloudFilterFixOn = cloudRenderFix && config && config->cloudFilterFix;
-	const bool cloudAlphaFixOn  = cloudRenderFix && config && config->cloudAlphaFix;
-	const bool cloudFogFixOn    = cloudRenderFix && config && config->cloudFogFix;
-	const bool cloudStage0FixOn = cloudRenderFix && config && config->cloudStage0Fix;
-	const bool cloudZFixOn      = cloudRenderFix && config && config->cloudZFix;
+	// 2026-12-31 (docs/reports/cloud-system.md §Fix-node removal): the old
+	// cloudRenderFix master + six cloud*Fix sub-keys are GONE. Every repair in
+	// this function is the system's unconditional behaviour — there is nothing
+	// left to half-enable. cloudsEnable is the only on/off (off = the minimal
+	// leak-repair path below, i.e. vanilla inherited states) and
+	// cloudStyle/cloudBlend are the only look switches. The repairs are
+	// resolved here, upstream of the draw, so no late patch can desync them.
+	const bool cloudsActive = !config || config->cloudsEnable != 0;
+	// One receipt per master/style/blend change (init log, not per-frame).
+	{
+		int styleNow  = config ? config->cloudStyle : 1;
+		float blendNow = config ? config->cloudBlend : 1.0f;
+		int sig = (cloudsActive ? 1 : 0) * 10000 + styleNow * 100 +
+			(int)(blendNow * 100.0f + 0.5f);
+		static int s_lastCloudSig = -1;
+		if(sig != s_lastCloudSig){
+			s_lastCloudSig = sig;
+			dbglog("[Clouds] master=%d style=%d blend=%.2f (fix nodes baked in)",
+				cloudsActive ? 1 : 0, styleNow, blendNow);
+		}
+	}
 	static DWORD s_cloudFaultCode;
 
 	// Sun corona / moon / streaks / lens flare draw inside this call and are
@@ -1163,8 +1220,8 @@ CClouds__Render_hygiene(void)
 	// sets SRCBLEND/DESTBLEND/VERTEXALPHA through the rw cache, so a device
 	// parked on SRCALPHA/INVSRCALPHA behind an unchanged cache turns the
 	// additive sun glow into a black square (see effectsForceAlphaBlock).
-	// Runs before the cloudRenderFix gate: the corona draw does not depend
-	// on that INI flag.
+	// Runs before the cloudsEnable gate: the corona draw does not depend on
+	// that INI flag.
 	effectsForceAlphaBlock("Clouds");
 
 	// DEBUG probe: CClouds::Render only runs outdoors, so this is the
@@ -1173,12 +1230,13 @@ CClouds__Render_hygiene(void)
 	if(config && config->postfxDumpDebug)
 		fbWp_ArmOnce();
 
-	if(!cloudRenderFix || !CClouds__Render_orig){
-		// CClouds::Render itself rw-sets ZTEST=FALSE, ZWRITE=FALSE and
-		// additive ONE/ONE blend, and binds its cloud/sprite texture on
-		// stage 0; vanilla restores none of it. Even with the master fix off
-		// we must undo those leaks or cloud/corona billboards draw over
-		// walls and the cloud atlas stays sampled by later draws.
+	if(!cloudsActive || !CClouds__Render_orig){
+		// cloudsEnable=0 path (the only off switch left): the full repair block
+		// below is skipped, but CClouds' own leaks are still undone. CClouds::
+		// Render rw-sets ZTEST=FALSE, ZWRITE=FALSE and additive ONE/ONE, and
+		// binds its cloud/sprite texture on stage 0; vanilla restores none of
+		// it, so cloud/corona billboards would draw over walls and the cloud
+		// atlas would stay sampled by later draws.
 		if(CClouds__Render_orig){
 			void *savedTexRasterRawNF = NULL;
 			RwRaster *savedTexRasterNF = NULL;
@@ -1249,11 +1307,10 @@ CClouds__Render_hygiene(void)
 		return;
 	}
 
-	// ---- stage-0 texture raster save (unconditional; W5-L2 parity) ----
-	// Captured BEFORE the original runs regardless of cloudStage0Fix (ref
-	// clouds.cpp:163-177 captures before any gate; only the restore below is
-	// sub-fix gated). L1 value + L3 texture (GetTexture AddRefs; Released
-	// after the restore, always).
+	// ---- stage-0 texture raster save (W5-L2 parity) ----
+	// Captured BEFORE the original runs (ref clouds.cpp:163-177 captures before
+	// any gate). L1 value + L3 texture (GetTexture AddRefs; Released after the
+	// restore, always).
 	void *savedTexRasterRaw = NULL;
 	RwRaster *savedTexRaster = NULL;
 	IDirect3DTexture9 *savedDevTex0 = NULL;
@@ -1295,8 +1352,7 @@ CClouds__Render_hygiene(void)
 		d3d9device->GetRenderState(D3DRS_FOGENABLE, &sFogDev);
 	}
 
-	// ---- Z-test/Z-func save (unconditional; cloudZFix gates only the
-	// disagreement guard at the restore) ----
+	// ---- Z-test/Z-func save ----
 	// CClouds::Render only rw-cache-sets ZTEST=FALSE, so raw D3DRS_ZENABLE/
 	// ZFUNC drift (DepthHook raw writes, foreign raw writes) is invisible to a
 	// cache-only restore and leaks into the sky draw. Save all layers
@@ -1328,60 +1384,73 @@ CClouds__Render_hygiene(void)
 	RwRenderStateGet(rwRENDERSTATESRCBLEND, &sSrcRw);
 	RwRenderStateGet(rwRENDERSTATEDESTBLEND, &sDstRw);
 
-	// ---- stage-0 color/alpha ops save (cloudStage0Fix) ----
-	// CClouds NEVER sets them, so whatever the previous pass left
-	// (SELECTARG1/SELECTARG2 from an Im2D pass) would govern the clouds.
-	DWORD sStageColorOp = D3DTOP_MODULATE, sStageAlphaOp = D3DTOP_MODULATE;
-	if(cloudStage0FixOn && d3d9device){
-		d3d9device->GetTextureStageState(0, D3DTSS_COLOROP, &sStageColorOp);
-		d3d9device->GetTextureStageState(0, D3DTSS_ALPHAOP, &sStageAlphaOp);
-	}
+	// stage-0 color/alpha ops: CClouds NEVER sets them, so whatever the
+	// previous pass left (SELECTARG1/SELECTARG2 from an Im2D pass) would govern
+	// the clouds. The repair is the canonical stage-0 force below plus
+	// sceneStage0RestoreCanonical() at exit — no captured copy is replayed (an
+	// untextured SELECTARG2(DIFFUSE) combine must never come back).
 
 	// ---- force (both layers; flush first so the rw sets are real
 	// transitions instead of no-ops against a desynced cache) ----
 	_rwD3D9RenderStateFlushCache();
-	// ENTRY neutralize (cloudStage0Fix): CClouds::Render draws fixed-function
-	// (it binds no shaders of its own), but in D3D9 a still-bound pixel/vertex
-	// shader runs anyway, so anything the previous frame's post chain left
-	// armed executes over the whole sky. Nulling is strictly safe: there is
-	// no game shader to preserve on this path.
-	if(cloudStage0FixOn){
-		RwD3D9SetPixelShader(NULL);
-		RwD3D9SetVertexShader(NULL);
-		if(d3d9device){
-			d3d9device->SetPixelShader(NULL);
-			d3d9device->SetVertexShader(NULL);
-		}
-	}
-	if(cloudFilterFixOn)
-		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
-	if(cloudAlphaFixOn)
-		RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONALWAYS);
-	if(cloudFogFixOn)
-		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
+	// ENTRY neutralize: CClouds::Render draws fixed-function (it binds no
+	// shaders of its own), but in D3D9 a still-bound pixel/vertex shader runs
+	// anyway, so anything the previous frame's post chain left armed would
+	// execute over the whole sky. Nulling is strictly safe: there is no game
+	// shader to preserve on this path.
+	RwD3D9SetPixelShader(NULL);
+	RwD3D9SetVertexShader(NULL);
 	if(d3d9device){
-		if(cloudFilterFixOn){
-			d3d9device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-			d3d9device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-			d3d9device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
-		}
-		if(cloudAlphaFixOn){
-			RwD3D9SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D(rwALPHATESTFUNCTIONALWAYS));
-			RwD3D9SetRenderState(D3DRS_ALPHAREF, 0);
-			d3d9device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_ALWAYS);
-			d3d9device->SetRenderState(D3DRS_ALPHAREF, 0);
-		}
-		if(cloudFogFixOn){
-			RwD3D9SetRenderState(D3DRS_FOGENABLE, FALSE);
-			d3d9device->SetRenderState(D3DRS_FOGENABLE, FALSE);
-		}
-		if(cloudStage0FixOn){
-			d3d9device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-			d3d9device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
-		}
+		d3d9device->SetPixelShader(NULL);
+		d3d9device->SetVertexShader(NULL);
+	}
+	// Fixed cloud/sprite batch draw state: LINEAR filtering (hard alpha edges
+	// otherwise), alpha test neutralised (the soft fringe survives), fog off
+	// (far clouds must not dissolve), stage-0 MODULATE + shader sanitised (the
+	// 28-quad Im3D layer and later FFP consumers must not inherit an untextured
+	// SELECTARG2 combine). Baked in — there are no per-fix gates.
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
+	RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONALWAYS);
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
+	if(d3d9device){
+		d3d9device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+		d3d9device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		d3d9device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+		RwD3D9SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D(rwALPHATESTFUNCTIONALWAYS));
+		RwD3D9SetRenderState(D3DRS_ALPHAREF, 0);
+		d3d9device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_ALWAYS);
+		d3d9device->SetRenderState(D3DRS_ALPHAREF, 0);
+		RwD3D9SetRenderState(D3DRS_FOGENABLE, FALSE);
+		d3d9device->SetRenderState(D3DRS_FOGENABLE, FALSE);
+		d3d9device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+		d3d9device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
 	}
 
-	if(cloudNoiseFixOn && GetCloudsPS()){ pipeBindNoise(9); RwD3D9SetPixelShader(GetCloudsPS()); if(d3d9device) d3d9device->SetPixelShader((IDirect3DPixelShader9*)GetCloudsPS()); }
+	// cloudStyle render switch (cloud-system.md §clash resolution):
+	//   0=vanilla — no CloudsPS bind; the batch keeps its fixed-function
+	//      MODULATE shading (pure vanilla look, hygiene states still applied).
+	//   1=skygfx  — bind with the full noise drive (shipped default, today's
+	//      enhancement-over-vanilla look).
+	//   2=blend   — bind with the drive scaled by cloudBlend toward vanilla;
+	//      cloudBlend=0 falls back to the vanilla no-bind path exactly.
+	// Scaling the c49.w/c51.w knobs through pipeBindNoise is enough: at
+	// drive 0 CloudsPS degrades to an exact vanilla MODULATE pass-through.
+	const int   cloudStyleNow = config ? config->cloudStyle : 1;
+	const float cloudBlendNow = config ? config->cloudBlend  : 1.0f;
+	float cloudDriveScale = 1.0f;
+	if(cloudStyleNow == 0)
+		cloudDriveScale = 0.0f;
+	else if(cloudStyleNow == 2)
+		cloudDriveScale = (cloudBlendNow < 0.0f) ? 0.0f :
+			((cloudBlendNow > 1.0f) ? 1.0f : cloudBlendNow);
+	// The SkyGFX noise layer IS the default cloud look (the old cloudNoiseFix
+	// name is gone): only the style switch can turn it off. pipeBindNoise owns
+	// the s9 tile + c49-c52; CloudsPS draws over the vanilla sprite batch.
+	if(cloudDriveScale > 0.0f && GetCloudsPS()){
+		pipeBindNoise(9, cloudDriveScale);
+		RwD3D9SetPixelShader(GetCloudsPS());
+		if(d3d9device) d3d9device->SetPixelShader((IDirect3DPixelShader9*)GetCloudsPS());
+	}
 
 	// SEH guard (same frame-SEH precedent as InitialiseGame_hook): if the
 	// cloud/sun-corona draw faults mid-call, the 3-layer restore below MUST
@@ -1408,28 +1477,20 @@ CClouds__Render_hygiene(void)
 
 	// ---- restore: rw cache first (so later Gets agree), then the raw force
 	// closes the gap where the cache already read the saved value ----
-	if(cloudFilterFixOn)
-		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)sFilter);
-	if(cloudAlphaFixOn){
-		RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)sAlphaFn);
-		RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)sAlphaRf);
-		RwD3D9SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D(sAlphaFn));
-		RwD3D9SetRenderState(D3DRS_ALPHAREF, sAlphaRf);
-	}
-	if(cloudFogFixOn){
-		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)sFog);
-		RwD3D9SetRenderState(D3DRS_FOGENABLE, sFogDev ? TRUE : FALSE);
-	}
-	// Z-test/Z-func restore (UNCONDITIONAL; cloudZFix gates only the
-	// disagreement guard) — three-layer (rw cache + driver cache + raw
-	// device). CClouds rw-sets ZTEST=FALSE and vanilla restores nothing, so
-	// cloudZFix=0 must still repair the leak (and any raw ZENABLE/ZFUNC
-	// drift): gating the whole restore on the sub-fix left the device dirty.
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)sFilter);
+	RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)sAlphaFn);
+	RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)sAlphaRf);
+	RwD3D9SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D(sAlphaFn));
+	RwD3D9SetRenderState(D3DRS_ALPHAREF, sAlphaRf);
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)sFog);
+	RwD3D9SetRenderState(D3DRS_FOGENABLE, sFogDev ? TRUE : FALSE);
+	// Z-test/Z-func restore — three-layer (rw cache + driver cache + raw
+	// device). CClouds rw-sets ZTEST=FALSE and vanilla restores nothing.
 	// Sanitize the saved values first: a failed Get must never push garbage
 	// Z state onto the device.
 	if(sZEn > D3DZB_USEW) sZEn = TRUE;
 	if(sZFunc < D3DCMP_NEVER || sZFunc > D3DCMP_ALWAYS) sZFunc = D3DCMP_LESSEQUAL;
-	if(cloudZFixOn){
+	{
 		// Disagreement guard: the depth legs are captured per layer, so a
 		// device-only drift at window entry (raw dev says zen=0 zfunc=8 while
 		// rw/drv claim canonical) must NOT be replayed verbatim — that would
@@ -1483,46 +1544,30 @@ CClouds__Render_hygiene(void)
 		pipeDeviceStateSet(D3DRS_DESTBLEND, (DWORD)dstRw);
 	}
 	if(d3d9device){
-		if(cloudFilterFixOn){
-			d3d9device->SetSamplerState(0, D3DSAMP_MINFILTER, sMinF);
-			d3d9device->SetSamplerState(0, D3DSAMP_MAGFILTER, sMagF);
-			d3d9device->SetSamplerState(0, D3DSAMP_MIPFILTER, sMipF);
-		}
-		if(cloudAlphaFixOn){
-			d3d9device->SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D(sAlphaFn));
-			d3d9device->SetRenderState(D3DRS_ALPHAREF, sAlphaRf);
-		}
-		if(cloudFogFixOn)
-			d3d9device->SetRenderState(D3DRS_FOGENABLE, sFogDev ? TRUE : FALSE);
-		if(cloudStage0FixOn){
-			// Never replay a captured untextured SELECTARG2(DIFFUSE) combine:
-			// the 28-quad Im3D cloud layer and later FFP consumers inherit it
-			// (pale-blue cloud rectangles). Force canonical stage-0 instead.
-			sceneStage0RestoreCanonical();
-		}
+		d3d9device->SetSamplerState(0, D3DSAMP_MINFILTER, sMinF);
+		d3d9device->SetSamplerState(0, D3DSAMP_MAGFILTER, sMagF);
+		d3d9device->SetSamplerState(0, D3DSAMP_MIPFILTER, sMipF);
+		d3d9device->SetRenderState(D3DRS_ALPHAFUNC, pipeAlphaFuncToD3D(sAlphaFn));
+		d3d9device->SetRenderState(D3DRS_ALPHAREF, sAlphaRf);
+		d3d9device->SetRenderState(D3DRS_FOGENABLE, sFogDev ? TRUE : FALSE);
+		// Never replay a captured untextured SELECTARG2(DIFFUSE) combine:
+		// the 28-quad Im3D cloud layer and later FFP consumers inherit it
+		// (pale-blue cloud rectangles). Force canonical stage-0 instead.
+		sceneStage0RestoreCanonical();
 	}
-	if(cloudNoiseFixOn){
-		RwD3D9SetPixelShader(NULL);
-		if(d3d9device)
-			d3d9device->SetPixelShader(NULL);
+	// EXIT neutralize: a leaked pixel/vertex shader or the s5 cluster texture
+	// would ride the clouds' raw state into the next draw. RW API + raw device
+	// both, so raw-set drift can't hide behind RW's shader cache.
+	RwD3D9SetPixelShader(NULL);
+	RwD3D9SetVertexShader(NULL);
+	if(d3d9device){
+		d3d9device->SetPixelShader(NULL);
+		d3d9device->SetVertexShader(NULL);
+		d3d9device->SetTexture(5, NULL);
 	}
-	// Shader/stage neutralize on EXIT (cloudStage0Fix): a leaked pixel/vertex
-	// shader or the s5 cluster texture would ride the clouds' raw state into
-	// the next draw. RW API + raw device both, so raw-set drift can't hide
-	// behind RW's shader cache.
-	if(cloudStage0FixOn){
-		RwD3D9SetPixelShader(NULL);
-		RwD3D9SetVertexShader(NULL);
-		if(d3d9device){
-			d3d9device->SetPixelShader(NULL);
-			d3d9device->SetVertexShader(NULL);
-			d3d9device->SetTexture(5, NULL);
-		}
-	}
-	// Stage-0 tex restore is unconditional: CClouds binds its cloud/sprite
-	// raster and vanilla never puts it back. Save is unconditional (and the
-	// dev tex is AddRef'd/Released here), so leaving restore gated by
-	// cloudStage0FixOn leaks the cloud atlas into later draws.
+	// Stage-0 tex restore: CClouds binds its cloud/sprite raster and vanilla
+	// never puts it back (the dev tex is AddRef'd/Released here) — leaves the
+	// cloud atlas leaking into later draws otherwise.
 	restoreStage0Tex(savedTexRaster, savedDevTex0, "cloud_texraster_normal");
 	if(savedDevTex0){
 		savedDevTex0->Release();

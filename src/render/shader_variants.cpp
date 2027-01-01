@@ -123,7 +123,7 @@ const ShaderVariantRow s_rows[] = {
 	{ IDR_SIMPLEDETAILSTOCHASTICPS, "simpleDetailStochasticPS", "main",              SVQ_HIGH, SVF_NONE, 74 },
 	{ IDR_SIMPLEFOGPS,            "simpleFogPS",             "main",                SVQ_HIGH, SVF_NONE, 75 },
 	{ IDR_BUILDINGPBRVS,          "buildingPBRVS",           "main",                SVQ_HIGH, SVF_NONE, 76 },
-	{ IDR_BUILDINGPBRPS,          "VehiclePBR_Modern",       "main_building",       SVQ_HIGH, SVF_ENV_REFLECTION, 77 },
+	{ IDR_BUILDINGPBRPS,          "BuildingPBRPS",           "main_building",       SVQ_HIGH, SVF_ENV_REFLECTION, 77 },
 	{ IDR_TERRAINSPLATPS,         "buildingPipePS",          "main_terrainSplat",   SVQ_HIGH, SVF_NONE, 78 },
 	// Atmospheric
 	{ IDR_HEIGHTFOG,              "HeightFog",               "main",                SVQ_HIGH, SVF_NONE, 79 },

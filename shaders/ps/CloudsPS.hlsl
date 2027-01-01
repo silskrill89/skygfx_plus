@@ -143,21 +143,6 @@
 sampler2D cloudSrcTex : register(s0);
 
 // ---------------------------------------------------------------------------
-// Authored-knob presence. All zero (nothing uploaded) => 0 => vanilla
-// pass-through on the sprite entry. Any nonzero knob => 1 => the procedural
-// erosion field drives the output.
-// abs()+dp4 keeps this to a handful of slots; time (c50.z) is deliberately
-// excluded so a shader running at t=0 is not mistaken for "unconfigured".
-// ---------------------------------------------------------------------------
-float CloudKnobDrive()
-{
-    // c52 is dither/jitter only (its zero case is already a no-op), so the
-    // field is "configured" iff c49 or c51 was uploaded. Saves 2 slots.
-    float4 k = abs(uniNoiseParams0) + abs(uniNoiseParams2);
-    return saturate(dot(k, float4(1.0, 1.0, 1.0, 1.0)));
-}
-
-// ---------------------------------------------------------------------------
 // Tile quality: combine the c52.w resolution signal with a LIVE s9 probe.
 // The resolution signal (SkyNoise::UniversalSize) is authoritative for size,
 // but it must NOT override a dead/unbound/black s9: a signalled-but-missing
@@ -243,7 +228,6 @@ float4 main_clouds(float2 uv : TEXCOORD0, float4 vcol : COLOR0,
     float time      = uniNoiseParams1.z;              // c50.z, no new constant
     float frame     = uniNoiseParams1.w;              // c50.w, grain crawl
     float ditherAmt = saturate(uniNoiseParams3.y);    // c52.y
-    float drive     = CloudKnobDrive();               // 0 = nothing uploaded
 
     // Source cloud/sprite texture as bound by the batch. READ-ONLY: the
     // cloud/sprite path already has the current texture at s0 and must not

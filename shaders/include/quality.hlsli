@@ -35,8 +35,11 @@
 //                                 (PBR_EnvComposite)
 //   SFX_SOFT_CUTOUT       MEDIUM  shaders/ps/TreeAlpha.hlsl
 //                                 (kCutoutBandLo/kCutoutBandHi stipple band)
-//   SFX_CLUSTER_LIGHTS    HIGH    shaders/ps/VehiclePBR_Modern.hlsl
-//                                 (ClusterResolve2), src/render/forwardplus.cpp
+//   SFX_CLUSTER_LIGHTS    HIGH    shaders/include/PBRSharedPS.hlsl
+//                                 (ClusterResolve2; consumers
+//                                 VehiclePBR_Modern.hlsl main/main_rubber and
+//                                 BuildingPBRPS.hlsl main_building),
+//                                 src/render/forwardplus.cpp
 //   SFX_MULTI_WAVE        HIGH    shaders/vs/Water_VS.hlsl (two Gerstner waves),
 //                                 shaders/include/VegBend.hlsl (wave sums)
 //   SFX_PAINT_RAMP        HIGH    shaders/ps/VehiclePBR_Modern.hlsl paint tint

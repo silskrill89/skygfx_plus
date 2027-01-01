@@ -52,39 +52,66 @@ PIPELINE_GTAIV(4) → buildingPipe=BUILDING_GTAIV(2), vehiclePipe=CAR_GTAIV(9)
 | `src/core/main.cpp` | DLL entry, INI config, pipeline switch, hooks |
 | `src/render/buildingPipe.cpp` | Building render callbacks (PS2/Xbox/PBR) |
 | `src/render/vehiclePipe.cpp` | Vehicle render callbacks (PS2/Xbox/PBR/modern) |
-| `src/render/pipelinecommon.cpp` | Shared: matrix math, light uploads, shader loading (`CreateShaders`) |
+| `src/render/pipelinecommon.cpp` | Shared: matrix math, light uploads, `pipeUploadPBR()` |
+| `src/render/pipeline_shaders.cpp` | Shader loader (`CreateShaders`) + shader-handle dispatch |
 | `src/render/postfx.cpp` | PostFX chain: SSAO, colour filter, SSS blur, SMAA, radiosity |
+| `src/render/shadow_system.cpp` / `.h` | Shadow style resolver (auto/legacy/modern/MCLA/IV/V), composes shadow levers into Config before facade apply |
+| `src/render/vehicle_system.cpp` / `.h` | Vehicle style/material resolver (VehParams/VehRoute) for the Env/Modern PBR callback family |
 | `src/skygfx.h` | Enums, config struct, all externs, debug macros |
 | `src/rw/gta.h` | RW SDK globals (`pDirect`, `pAmbient`, `Scene`, `d3d9device`) |
 | `src/rw/gta.cpp` | WRAPPER/EAXJMP declarations for RW SDK functions |
 
 ### PBR Shader Register Layout
 
-**VS (buildingPBRVS / vehiclePBRVS):**
-- c0-c3: WVP matrix
-- c4: ambient color
-- c5-c11: 7 direct light colors (VS)
-- c12-c18: 7 direct light directions (VS)
-- c19: material color
-- c20: surface properties
-- c24-c27: world matrix
-- c29: shader params (color scale)
-- c30-c31: day/night params
-- c32-c35: texture transform
-- c36: eye position
+Verified against `shaders/vs/buildingPBRVS.hlsl`, `shaders/vehiclePipeVS.hlsl` (`main_vehiclePBR` → `vehiclePBRVS.cso`), and `shaders/ps/VehiclePBR_Modern.hlsl` (2026-12-31).
 
-**PS (VehiclePBR_Modern):**
-- c0: surfProps {ambient, 0, diffuse, prelit_flag}
-- c1: fxParams {fresnel, shininess, specularity, lightmult}
-- c2: eyePos
-- c3: iblParams
-- c4: cloudShadow
-- c5-c11: directCol/lightCol (PS)
-- c12-c18: directDir/lightDir (PS)
-- c19: matCol
-- c22: pbrParams — **MUST use `pipeUploadPBR()`** — NEVER upload manually
-- c23: paintNoise — **MUST use `pipeUploadPBR()`**
-- c24: ambientColor — used by BOTH vehicle `main()` AND building `main_building()` (uploaded by both callbacks)
+**VS — buildingPBRVS (`shaders/vs/buildingPBRVS.hlsl`):**
+- c0-c3: `combined` WVP matrix
+- c4: `ambient`
+- c5-c11: `directCol[7]`
+- c12-c18: `directDir[7]`
+- c19: `matCol`
+- c20: `surfProps` (x ambient scale, y dynamic-light scale, z prelight scale)
+- c24-c27: `worldMat`
+- c30: `dayparam`, c31: `nightparam`
+- c32-c35: `texmat`
+- c36: `eyePos` (camera position)
+- c38-c40: `envmat` (object→camera 3x3, used for camera-space normal / env UV basis)
+
+**VS — vehiclePBRVS (`shaders/vehiclePipeVS.hlsl`, entry `main_vehiclePBR`):**
+- c0-c3: `combined` WVP matrix
+- c4: `ambient`
+- c5-c11: `directCol[7]`
+- c12-c18: `directDir[7]`
+- c19: `matCol`
+- c20: `surfProps` (x ambient, z diffuse, w prelit flag)
+- c21: `fxParams` (x fresnel, w shininess)
+- c28: `vehLitFallback` (x = `vehPrelightFallback`)
+- c30-c33: `world` matrix
+- c34: `eyePos`
+- (no c24-c27 world, no c29, no c30-c31 day/night, no c32-c35 texmat, no c36 eye — those building-only slots are not declared here)
+
+**PS (VehiclePBR_Modern.hlsl, all 7 entries, ps_3_0):**
+- c1: `fxParams` (.y envPow/env-lerp, .w carcols shininess; .x/.z unread)
+- c3: `iblParams`
+- c5: `directCol` + c6-c11 `lightCol[6]`
+- c12: `directDir` + c13-c18 `lightDir[6]`
+- c19: `matCol`
+- c20: `iblAmbient` (x sky-hemisphere ambient weight; y vehEnvFallback, z WetRoads, w vehEnvMask — y/z/w read by vehicle main path)
+- c22: `pbrParams {glossiness, specularF0, specTint, metallicness}` — **MUST use `pipeUploadPBR()`** — NEVER upload manually
+- c23: `paintNoise` (x wheel, y noiseScale, z edgeBlend) — **MUST use `pipeUploadPBR()`**
+- c24: `ambientColor` (xyz ambient rgb, w normalBuf enable) — used by BOTH vehicle `main()` AND building `main_building()`
+- c25-c27: `viewRight/viewUp/viewFwd` (view basis)
+- c28: `skyParams` (xyz skyTop, w skyReflect strength)
+- c43: `vehAlphaParams` (w = force-opaque-alpha override; main() only)
+- c44: `chromeParams` (x chromeClearcoat, y envSpecularityMult, z vehEnvStrengthMode, w vehEnvGlint)
+- c45: `clusterParams` (tileSize, gridW, gridH, lightCount)
+- c46: `layerCfg` (x vehPBRLayers bitmask, y iblTex bound, z env cube bound)
+- c47: `bldEnv` (x enable, y material env-map weight, z sky reflect strength; building PBR env)
+- c48-c79: `clusterLightPos[32]`, c80-c111: `clusterLightCol[32]`
+- c112: `edgeParams` (x edge-smooth strength, building main_building)
+
+*Deleted/retired (do not re-add):* c0 `surfProps`, c2 `eyePos`, c4 `cloudShadow`, c29 `screenSize`, s4 normal buffer — no PS entry reads them (`VehiclePBR_Modern.hlsl:54-111,104-107`).
 
 ### Texture Registers
 
@@ -215,3 +242,28 @@ Two Obsidian vault MCP servers configured in `~/.config/mimocode/mimocode.jsonc`
 - `obsidian-skygfx-docs` — SKYGFXPLUS_DOCS vault
 
 Both use `obsidian-mcp-server.exe` via Obsidian Local REST API plugin.
+
+## Subsystem map (appended 2026-12-31 — documentation sweep)
+
+`src/` = **281 files** (170 `.cpp` + 111 `.h`, ~161k LOC). Full inventory, hook list, receipt
+catalog and INI key map: `docs/reports/source-coverage-map.md` · `docs/reports/hook-inventory.md`
+· `docs/reports/receipt-catalog.md` · `docs/ini_map.md` · router: `docs/INDEX.md`.
+
+| Subsystem | Purpose | Key files |
+|---|---|---|
+| `src/core/` (33.6k LOC) | DLL entry, hook install, THE INI parser, two menus, presets, weather, guards, diagnostics, crash handler | `main.cpp`, `main_hooks.cpp`, `main_config.cpp` (4115), `menu_settings/native/presets`, `diagnostics.cpp`, `crashhandler.cpp`, `main_guards.cpp` |
+| `src/render/` (98.9k LOC) | All render pipelines + postfx + shadows + shields | `buildingPipe.cpp`, `vehiclePipe.cpp`, `postfx*.cpp` (43 TUs), `shadowContract.cpp`, `shadows.cpp`, `sunShadow.cpp`, `pipeline_*.cpp`, `forwardplus*`, `coronaShield.cpp`, `spriteFlushShield.cpp`, `envmap.cpp`, `waterPipe.cpp` |
+| `src/race/` (11.5k LOC) | Racing feature R01–R28 (core/state/checkpoints/markers/HUD/AI/rewards) | `race_core.cpp`, `race_state.cpp`, `race_gate.cpp`, 16 cpp total — every header cites its `race-R*` report |
+| `src/world/` (3.1k LOC) | MCLA world asset packs + zone registry (W01–W13) | `world_assets.cpp`, `world_zones.cpp` |
+| `src/entities/` | Ped render/ambient/contract/texture span + PlantSurfPropMgr | `chars_render.cpp`, `chars_ambient.cpp`, `chars_contract.cpp`, `chars_texture.cpp` |
+| `src/extras/` (4.3k LOC) | Vehicle registry, veh_shaders bridge, wheels DFF, texdb | `vehicles.cpp`, `texdb*.cpp`, `wheels*` |
+| `src/rw/` (4.5k LOC) | RW 3.6 wrappers baked into the exe (WRAPPER/EAXJMP), normalmap plugin, pipe plugins | `gta.cpp`, `normalmap.cpp`, `pipeplg.cpp`, `MemoryMgr.h` (hook primitives) |
+
+Gotchas tied to subsystems (details in `docs/reports/source-coverage-map.md` §5/§7):
+- Dead embedded shaders: `IDR_CLOUDSSKYPS`, `IDR_CUSTOMBUILDINGVS`, `IDR_NORMMAPBUILDINGPS`,
+  `IDR_NORMMAPVEHICLEPS` are never referenced in `src/`; `IDR_SKINPBR` loader line is commented
+  out. 13 `.cso` files are never embedded — see `docs/reports/dead-shader-resources.md`.
+- `modeManager.h` is an inert BACKPORT-TODO stub (all `ModeManager_*` are no-ops);
+  `gta5_mode.cpp` is a stub too.
+- `IDR_GRASSPS`/`IDR_NEOVEHICLEONEVS` are loaded via raw `FindResource`, not `ownPS`/`ownVS`.
+- `docs/File Inventory.md` is stale (67-file era) — superseded by source-coverage-map.md.

@@ -92,28 +92,14 @@ float3 applyAmbient(float3 color, float ambientStrength)
     return color;
 }
 
-// Vignette effect (GTA IV dark edges)
-float3 applyVignette(float3 color, float2 uv)
-{
-    float intensity = saturate(postParams.z);
-    // radius = 0 makes the smoothstep edges coincide (division by zero in
-    // the rcp lowering); floor it. Identity for any legal radius.
-    float radius = max(postParams.w, 1e-4);
-    float contrast = max(vignetteData.x, 0.0);
-
-    float2 center = uv - 0.5;
-    float dist = length(center);
-    // Ordered smoothstep edges (edge0 <= edge1; reversed edges are undefined
-    // in HLSL). 1 - smoothstep(0.5r, r, d) is algebraically identical to
-    // smoothstep(r, 0.5r, d) for all finite inputs.
-    float vig = 1.0 - smoothstep(radius * 0.5, radius, dist);
-    vig = pow(max(vig, 1e-6), contrast);
-
-    // Dark blue vignette (GTA IV signature)
-    float3 vigColor = saturate(vignetteData.yzw);
-    color = lerp(vigColor, color, vig * intensity + (1.0 - intensity));
-    return color;
-}
+// VIGNETTE: REMOVED (vignette-darkening cleanup 2027-01-01) ---------------
+// This file is a DEAD shader (no IDR_ loader references it in src/ - the
+// dormant UV-space vignette formula that used to live here, radius/contrast
+// from postParams.zw / vignetteData.x, was a duplicate of the mod's vignette
+// math and is deleted with it). THE vignette geometry is now owned by ONE
+// file: shaders/include/VignetteCommon.hlsli (inscribed clean circle touching
+// top + bottom, quintic falloff to the corners).
+// (vignetteData.yzw below is still the shadow colour tint - unrelated.)
 
 float4 main(PS_INPUT IN) : COLOR
 {
@@ -170,8 +156,8 @@ float4 main(PS_INPUT IN) : COLOR
         color = lerp(color, color * saTint, saBlend * tintStrength);
     }
     
-    // Step 9: Apply vignette
-    color = applyVignette(color, uv);
+    // Step 9: vignette removed (dead shader; see the note at the top of this
+    // file - the live vignette is shaders/include/VignetteCommon.hlsli).
     
     // Step 10: Shadow color tinting (blue shadows like GTA IV)
     float3 shadowColor = saturate(vignetteData.yzw);

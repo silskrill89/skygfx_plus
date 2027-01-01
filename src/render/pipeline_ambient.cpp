@@ -214,8 +214,8 @@ ClampAmbientToSky(RwRGBAReal &c)
 // Gates (all must hold, else this path is bit-identical to before):
 //   g_bldSkyGate > 0 - weather.cpp A1 gate: clock 08-17, low-chroma
 //                      overcast sky, skyL > 0.25, not legacyFaithful, not a
-//                      cutscene (it is 0 at night, on blue weather 0, in
-//                      altTimecyc mode and on every early return);
+//                      cutscene (it is 0 at night, on blue weather 0 and on
+//                      every early return);
 //   exterior         - interiors have no sky to measure against.
 // The cut is scaled by the gate strength so the weather-16 -> weather-0
 // blend ramps the cap off instead of popping it.

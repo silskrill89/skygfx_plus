@@ -148,24 +148,48 @@ void CullLightsToTiles(int screenW, int screenH,
 			// the slot cap: placement still stops, but the remaining tests are
 			// only counted (over), so the stats readout shows how many matches
 			// the cap actually evicted.
+			// Nearest-N selection (vehicle-lamp-lighting): the old loop kept
+			// the FIRST four matches in collect order, so once a tile held
+			// four lights (many cars + lamps + emitters at night) a nearer
+			// lamp/signal was dropped for whatever happened to be collected
+			// first -> "some lights feel brighter/others don't hit at all".
+			// Keep the four lights whose view-space sphere is nearest to the
+			// tile box instead: deterministic and distance-ranked.
 			int lightCount = 0;
 			int over = 0;
+			int bestIdx[FP_LIGHTS_PER_TILE];
+			float bestD2[FP_LIGHTS_PER_TILE];
+			for(int k = 0; k < FP_LIGHTS_PER_TILE; k++){ bestIdx[k] = 0; bestD2[k] = 1e30f; }
 			for(int li = 0; li < nLights; li++){
 				float cx = lvx[li], cy = lvy[li], cz = lvz[li];
 				float dx = (cx < tileMinX) ? (tileMinX - cx) : ((cx > tileMaxX) ? (cx - tileMaxX) : 0.0f);
 				float dy = (cy < tileMinY) ? (tileMinY - cy) : ((cy > tileMaxY) ? (cy - tileMaxY) : 0.0f);
 				float dz = (cz < tileMinZ) ? (tileMinZ - cz) : ((cz > tileMaxZ) ? (cz - tileMaxZ) : 0.0f);
-				if(dx*dx + dy*dy + dz*dz <= lr2[li]){
+				const float d2 = dx*dx + dy*dy + dz*dz;
+				if(d2 <= lr2[li]){
 					if(lightCount < FP_LIGHTS_PER_TILE){
-						// 1-indexed (0 = no light). MAX_GAME_LIGHTS (32)
-						// bounds li, so the byte never wraps to 0 and the
-						// shader's 32-entry constant array always covers it.
-						g_fpTileData[tileIdx + lightCount] = (unsigned char)(li + 1);
+						bestIdx[lightCount] = li;
+						bestD2[lightCount] = d2;
 						lightCount++;
-						lightKept[li] = 1;
-					}else
+					}else{
+						// full: replace the farthest of the four when closer
+						int worst = 0;
+						for(int k = 1; k < FP_LIGHTS_PER_TILE; k++)
+							if(bestD2[k] > bestD2[worst]) worst = k;
 						over++;
+						if(d2 < bestD2[worst]){
+							bestIdx[worst] = li;
+							bestD2[worst] = d2;
+						}
+					}
 				}
+			}
+			for(int k = 0; k < lightCount; k++){
+				// 1-indexed (0 = no light). MAX_GAME_LIGHTS (32)
+				// bounds li, so the byte never wraps to 0 and the
+				// shader's 32-entry constant array always covers it.
+				g_fpTileData[tileIdx + k] = (unsigned char)(bestIdx[k] + 1);
+				lightKept[bestIdx[k]] = 1;
 			}
 			statInst += nLights;
 			// Only touch the per-tile bookkeeping when the tile is non-empty:

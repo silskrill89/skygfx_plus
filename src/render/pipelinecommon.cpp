@@ -8,8 +8,15 @@ extern void *overrideIm2dPixelShader;	// postfx.cpp — Im2D override pixel shad
 // Binds the packed utility-noise tile to `samplerStage` (s9 is the project-wide
 // reservation) and uploads the shared c49-c52 knob block. Idempotent; null
 // device safe. Same seed (1337) and default knobs as the source lineage.
+// driveScale (cloud-system.md clash switch, default 1.0): scales the two
+// knobs the CloudsPS sprite path erodes with — c49.w (erosion depth, both
+// the Worley high band and the legacy-grain low band) and c51.w (densityK,
+// how much the field drives the sprite). 0 leaves both at 0, which the
+// shader documents as an exact vanilla MODULATE pass-through. Other
+// consumers of c49-c52 (only CloudsPS reads them; NoiseTileLive reads
+// c52.w) are unaffected by the scaling of .w.
 void
-pipeBindNoise(int samplerStage)
+pipeBindNoise(int samplerStage, float driveScale)
 {
 	static bool s_noiseInit = false;
 	if(!s_noiseInit){
@@ -21,24 +28,31 @@ pipeBindNoise(int samplerStage)
 	if(!d3d9device)
 		return;
 
+	// Clamp the blend toward vanilla: NaN (from a bad INI write) and
+	// negatives both land on 0 = vanilla, >1 clamps to full drive.
+	if(!(driveScale > 0.0f))
+		driveScale = 0.0f;
+	else if(driveScale > 1.0f)
+		driveScale = 1.0f;
+
 	float timeSeconds = (float)(GetTickCount() & 0x7FFFFFFFu) * 0.001f;
 	unsigned frameIndex = (unsigned)RWSRCGLOBAL(renderFrame);
 
-	float p49[4] = { 8.0f, 4.0f, 0.45f, 0.35f };
+	float p49[4] = { 8.0f, 4.0f, 0.45f, 0.35f * driveScale };
 	float p50[4] = { 16.0f, 32.0f, timeSeconds, (float)frameIndex };
-	float p51[4] = { 0.10f, 0.32f, 1.0f, 0.6f };
+	float p51[4] = { 0.10f, 0.32f, 1.0f, 0.6f * driveScale };
 	// c52.w = tile size in texels (Noise.hlsl NoiseTileOK signal).
 	float p52[4] = { 0.012f, 0.35f, 0.5f, (float)SkyNoise::UniversalSize() };
 
 	SkyNoise::BindAndUpload(samplerStage, d3d9device, timeSeconds, frameIndex,
 	                        p49, p50, p51, p52);
 
-	static bool s_noiseBindLogged = false;
-	if(!s_noiseBindLogged){
-		s_noiseBindLogged = true;
-		dbglog("[Pipeline] pipeBindNoise: first bind stage=%d size=%d "
+	static float s_lastDriveScale = -1.0f;
+	if(driveScale != s_lastDriveScale){
+		s_lastDriveScale = driveScale;
+		dbglog("[Pipeline] pipeBindNoise: driveScale=%.2f stage=%d size=%d "
 		       "c49={%.2f %.2f %.2f %.2f} time=%.3f frame=%u",
-		       samplerStage, SkyNoise::UniversalSize(),
+		       driveScale, samplerStage, SkyNoise::UniversalSize(),
 		       p49[0], p49[1], p49[2], p49[3], timeSeconds, frameIndex);
 	}
 }

@@ -71,7 +71,7 @@ enum ShadowMode
 	SHADOW_MODE_OFF = 0,   // module inert: no hooks, no profiles, no legacy patches
 	SHADOW_MODE_LEGACY,    // today's default: legacy patches + game passes untouched
 	SHADOW_MODE_CONTRACT,  // Legacy + three-layer state contract on shadow passes
-	SHADOW_MODE_MAP,       // reserved (M5): Contract + single-cascade sun shadow map
+	SHADOW_MODE_MAP,       // M5: Contract + single-cascade sun shadow map (sunShadow.cpp)
 	SHADOW_MODE_COUNT
 };
 
@@ -249,10 +249,11 @@ const char *Shadows_ModeName(ShadowMode mode);
 
 // Restart policy for a mode change (design §3.3). Only Legacy <-> Contract is
 // live: both share the installed hooks and merely gate them. Any transition
-// touching Off re-installs or un-gates the legacy patches, and any transition
-// touching Map needs map resources that do not exist yet (reserved, M5), so
-// both are restart-only. Shadows_SetMode() refuses a restart-only change and
-// records that it was requested in Shadows_RestartPending(); the actual
+// touching Off re-installs or un-gates the legacy patches. Map is live too
+// (M5): the sun-map scaffold (sunShadow.cpp) creates its resources on demand,
+// so a Map edge only flips policy and the enable switch. Shadows_SetMode()
+// refuses a restart-only change and records that it was requested in
+// Shadows_RestartPending(); the actual
 // restart decision/flag belongs to main.cpp, which owns startup. Hooks are
 // never uninstalled by a mode change.
 int Shadows_TransitionNeedsRestart(ShadowMode from, ShadowMode to);

@@ -16,6 +16,7 @@
 #include "postfx.h"
 #include "postfx_temporal.h"
 #include "postfx_internal.h"
+#include "atmos_system.h"	// ONE atmosphere system: Atmos_Resolve (single weather/altitude/timecycle resolver)
 
 // DrawHeightFog is a full-screen post pass that samples ONLY the front buffer
 // (s0) now - the fog field is depth-INDEPENDENT (analytic view-ray horizon /
@@ -68,35 +69,341 @@ HeightFogDepthReceipt(void)
 		(void*)g_ssaoDepthTex);
 }
 
+// -----------------------------------------------------------------------------
+// Distance / height fog resolver — SINGLE SOURCE OF TRUTH (hybrid curve,
+// 2027-01-01). All fog parameters are resolved here once per frame from
+// (a) the timecycle colour set (farClip / fogStart / skyTop / skyBot),
+// (b) the live weather blend (old/new type + interpolation + CWeather::Foggyness)
+// and (c) the sky luminance (day/night).
+//
+// Distance term is a HYBRID: first half of [FogSt, FarClp] follows the
+// VANILLA law (RenderWare rwFOGTYPELINEAR, Main.cpp:1897-1922), beyond the
+// join+window it follows the original Koschmieder exponential
+// (distance-fog.md), lerped in optical depth across a 12.5 % smoothstep
+// window (C0+C1, no seam) — see docs/reports/fog-vanilla-match.md.
+//
+// The consumer is the full-screen post pass below, which runs on the FINAL
+// composited frame (after colour filter / tonemap / IV grade / motion blur, before
+// god rays). Every pipe (buildings, vehicles, peds, world, water, sky, clouds)
+// is therefore fogged by the same field by construction: the PBR ps_3_0 draws
+// never write oFog and the game's RW fog only reaches fixed-function draws, so
+// this pass is the one place a uniform distance fog can exist.
+// -----------------------------------------------------------------------------
+static float
+FogFinite(float v, float def)
+{
+	if(!(v >= -1e30f)) return def;
+	if(!(v <=  1e30f)) return def;
+	return v;
+}
+
+static float
+FogClamp(float v, float lo, float hi)
+{
+	if(!(v >= lo)) return lo;	// NaN folds to lo
+	if(v > hi) return hi;
+	return v;
+}
+
+// Resolved fog field for one frame (see HeightFog.hlsl register map).
+struct FogParams {
+	float heightDensity;	// 1/m   exp height-fog extinction (c0.x)
+	float H;				// m     height scale (c0.y)
+	float startH;			// m     height-fog start height (c0.z)
+	float maxFog;			// 0..1  opacity ceiling (c0.w)
+	float skyCap;			// 0..1  sky/cloud-family ceiling (c3.w; 0.40 - keeps
+							//       the native cloud layer visible, fog-cloud blend)
+	float distStart;		// m     fog onset (c8.x) = vanilla FogSt (may be <0)
+	float distBeta;			// 1/m   segment-B Koschmieder beta incl. wx (c8.y)
+	float skyFalloff;		//       elevation fade (c8.z)
+	float distEnd;			// m     horizon distance (c8.w) = vanilla FarClp
+	float r, g, b;			// fog colour rgb (c1)
+	// Vanilla LA smog (gta-reversed TimeCycle.cpp:308,317-343 CalcColoursForPoint):
+	// weathers 2 EXTRASUNNY_SMOG_LA / 3 SUNNY_SMOG_LA blend their timecycle row
+	// toward the clean twin (2->0, 3->1) by f = clamp((camZ-20)/200, 0, 1) —
+	// full smog at/below 20 m, clean air at/above 220 m. smogAlt mirrors (1-f).
+	float smogAlt;			// 0..1  vanilla altitude gate (1 <=20m, 0 >=220m)
+	float smogAmt;			// 0..1  smog weather weight * smogAlt
+	float camZ;				// m     camera world z (receipt only)
+	// receipt-only diagnostics
+	float visDist;			// m     segment-B visibility anchor (original law)
+	float visOp;			// 0..1  opacity at visDist (original law)
+	float opacityBase;		// 0..1  density-key anchor (0.80 at shipped 0.0018)
+	float wxMult;			// combined density multiplier
+	float wxFog, wxRain, wxSand, wxSmog, wxFoggy;
+	float skyLuma, night;
+	int   wxOld, wxNew;
+	float wxInterp;
+	int   fromConfig;
+};
+
+// =============================================================================
+// ONE atmosphere system - single-source resolver (atmos_system.h).
+//
+// Every atmospheric consumer (fog pass, smog, IBL boost, colourcycle grade,
+// A1 sky lift / A2 ambient cap, cloud coverage) reads THIS resolution instead
+// of re-reading weather ids / the camera altitude on its own. Weather-type
+// classes of GTA SA (eWeatherType ids 0..22, gta-reversed eWeatherType.h):
+//   9 FOGGY_SF, 8/16 RAINY_SF/RAINY_COUNTRYSIDE, 19 SANDSTORM_DESERT,
+//   2 EXTRASUNNY_SMOG_LA + 3 SUNNY_SMOG_LA = the ONLY vanilla smog weathers
+//   (CalcColoursForPoint TimeCycle.cpp:317-343), 4 CLOUDY_LA (NOT smog).
+// Weighted by the old->new interpolation. One classification table, one
+// altitude gate, one smog amount, one receipt ([Atmos]).
+// =============================================================================
+bool Atmos_IsSmogWeather(int id){ return id == 2 || id == 3; }
+bool Atmos_IsFogWeather(int id){ return id == 9; }
+bool Atmos_IsRainWeather(int id){ return id == 8 || id == 16; }
+bool Atmos_IsSandWeather(int id){ return id == 19; }
+bool Atmos_IsCloudyWeather(int id){ return id == 4; }
+int  Atmos_SmogCleanTwin(int id){ return (id == 2) ? 0 : ((id == 3) ? 1 : -1); }
+
+static void
+AtmosAddWeather(int id, float w, AtmosFrame &at)
+{
+	if(!(w > 0.0f)) return;
+	if(Atmos_IsFogWeather(id)) at.wFog += w;
+	else if(Atmos_IsRainWeather(id)) at.wRain += w;
+	else if(Atmos_IsSandWeather(id)) at.wSand += w;
+	else if(Atmos_IsSmogWeather(id)) at.wSmog += w;
+	else if(Atmos_IsCloudyWeather(id)) at.wCloudy += w;
+}
+
+// Bounded [Atmos] correlation matrix receipt - the ONE line that ties every
+// atmospheric input to every atmospheric effect this frame. Change-gated on
+// quantized fields (timecycle interpolation jitters at sub-1% precision, so
+// exact float compare would burn the budget) and hard-capped per session.
+struct AtmosReceiptSnap {
+	int valid;
+	int wxOld, wxNew, wi;
+	int wFog, wRain, wSand, wSmog, wCloudy, foggy, cloudCov;
+	int camZ, altF, smogAlt, smogAmt;
+	int fogMult, skyLuma, night, liftGate, refL;
+	int tcTop[3], tcBot[3], tcFog, tcFar;
+};
+static AtmosReceiptSnap s_atmosLast;
+static int s_atmosLines = 0;
+static const int kAtmosReceiptMax = 96;
+
+static int
+AtmosQ(float v, float scale)
+{
+	float q = FogFinite(v, 0.0f) * scale;
+	return (int)(q >= 0.0f ? q + 0.5f : q - 0.5f);
+}
+
+static void
+AtmosReceipt(const AtmosFrame &at)
+{
+	AtmosReceiptSnap cur;
+	memset(&cur, 0, sizeof(cur));
+	cur.valid = 1;
+	cur.wxOld = at.oldW; cur.wxNew = at.newW;
+	cur.wi = AtmosQ(at.wInterp, 100.0f);
+	cur.wFog = AtmosQ(at.wFog, 100.0f); cur.wRain = AtmosQ(at.wRain, 100.0f);
+	cur.wSand = AtmosQ(at.wSand, 100.0f); cur.wSmog = AtmosQ(at.wSmog, 100.0f);
+	cur.wCloudy = AtmosQ(at.wCloudy, 100.0f);
+	cur.foggy = AtmosQ(at.foggy, 100.0f); cur.cloudCov = AtmosQ(at.cloudCoverage, 100.0f);
+	cur.camZ = AtmosQ(at.camZ, 1.0f);
+	cur.altF = AtmosQ(at.altF, 100.0f); cur.smogAlt = AtmosQ(at.smogAlt, 100.0f);
+	cur.smogAmt = AtmosQ(at.smogAmt, 100.0f);
+	cur.fogMult = AtmosQ(at.fogDensityMult, 100.0f);
+	cur.skyLuma = AtmosQ(at.skyLuma, 100.0f); cur.night = AtmosQ(at.night, 100.0f);
+	cur.liftGate = AtmosQ(at.skyLiftGate, 100.0f); cur.refL = AtmosQ(at.skyRefL, 100.0f);
+	cur.tcTop[0] = at.tcSkyTop[0]; cur.tcTop[1] = at.tcSkyTop[1]; cur.tcTop[2] = at.tcSkyTop[2];
+	cur.tcBot[0] = at.tcSkyBot[0]; cur.tcBot[1] = at.tcSkyBot[1]; cur.tcBot[2] = at.tcSkyBot[2];
+	cur.tcFog = AtmosQ(at.tcFogStart, 1.0f); cur.tcFar = AtmosQ(at.tcFarClip, 1.0f);
+
+	if(s_atmosLast.valid && memcmp(&s_atmosLast, &cur, sizeof(cur)) == 0)
+		return;
+	if(s_atmosLines >= kAtmosReceiptMax)
+		return;
+	if(!dbglog_throttle("atmos"))
+		return;
+	s_atmosLines++;
+	s_atmosLast = cur;
+	// Correlation matrix: inputs (wx/class/gate/camZ/tc) -> effects (smog,
+	// fogMult, iblSmogBoost, ccCleanW, ambCapGate). Field names preserve the
+	// former [Fog] / [Smog] grep tokens (wx=, w=(...), foggy=, skyLuma=, night=,
+	// smogAlt=, smogAmt=, camZ=, pipes=, legacy=) plus the new cross-effect
+	// columns, so existing log greps still match; one line, one receipt.
+	dbglog("[Atmos] wx=%d->%d@%.2f class=(fog=%.2f rain=%.2f sand=%.2f smog=%.2f cloudy=%.2f) foggy=%.2f cloudCov=%.2f camZ=%.0fm alt=(f=%.2f smogAlt=%.2f) smog=(wx=%.2f amt=%.2f) sky=(luma=%.2f night=%.2f liftGate=%.2f refL=%.2f) tc=(skyTop=%d,%d,%d skyBot=%d,%d,%d fogStart=%.0f farClip=%.0f) fx=(fogMult=%.2f iblSmogBoost=%.2f ccCleanW=%.2f ambCapGate=%.2f) pipes=all(postfx:building+vehicle+ped+world+water+sky) consumers=fog,smog,ibl,colorcycle,sky,ambient,weather,clouds interior=0 legacy=0 n=%d/%d",
+		at.oldW, at.newW, at.wInterp,
+		at.wFog, at.wRain, at.wSand, at.wSmog, at.wCloudy,
+		at.foggy, at.cloudCoverage, at.camZ,
+		at.altF, at.smogAlt, at.wSmog, at.smogAmt,
+		at.skyLuma, at.night, at.skyLiftGate, at.skyRefL,
+		(int)at.tcSkyTop[0], (int)at.tcSkyTop[1], (int)at.tcSkyTop[2],
+		(int)at.tcSkyBot[0], (int)at.tcSkyBot[1], (int)at.tcSkyBot[2],
+		at.tcFogStart, at.tcFarClip,
+		at.fogDensityMult, at.iblSmogBoost, at.ccSmogCleanW, at.skyLiftGate,
+		s_atmosLines, kAtmosReceiptMax);
+}
+
+void
+Atmos_Resolve(AtmosFrame &at)
+{
+	memset(&at, 0, sizeof(at));
+	at.oldW = at.newW = -1;
+
+	extern int16 &CWeather__OldWeatherType;
+	extern int16 &CWeather__NewWeatherType;
+	extern float &CWeather__InterpolationValue;
+	extern float &CWeather__Foggyness;
+	extern float &CWeather__CloudCoverage;
+	const int o = (int)CWeather__OldWeatherType;
+	const int n = (int)CWeather__NewWeatherType;
+	at.oldW = (o >= 0 && o <= 22) ? o : -1;
+	at.newW = (n >= 0 && n <= 22) ? n : -1;
+	at.wxValid = (at.oldW >= 0 && at.newW >= 0);
+	at.wInterp = FogClamp(FogFinite(CWeather__InterpolationValue, 0.0f), 0.0f, 1.0f);
+	at.foggy = FogClamp(FogFinite(CWeather__Foggyness, 0.0f), 0.0f, 1.0f);
+	at.cloudCoverage = FogClamp(FogFinite(CWeather__CloudCoverage, 0.0f), 0.0f, 1.0f);
+
+	// Weather-class weights: old -> new blend over the ONE id table (ids out of
+	// range contribute nothing, NaN interp folds to 0).
+	at.wFog = at.wRain = at.wSand = at.wSmog = at.wCloudy = 0.0f;
+	if(at.oldW >= 0) AtmosAddWeather(at.oldW, 1.0f - at.wInterp, at);
+	if(at.newW >= 0) AtmosAddWeather(at.newW, at.wInterp, at);
+	at.wFog = FogClamp(at.wFog, 0.0f, 1.0f); at.wRain = FogClamp(at.wRain, 0.0f, 1.0f);
+	at.wSand = FogClamp(at.wSand, 0.0f, 1.0f); at.wSmog = FogClamp(at.wSmog, 0.0f, 1.0f);
+	at.wCloudy = FogClamp(at.wCloudy, 0.0f, 1.0f);
+
+	// Camera world Z for the vanilla smog altitude gate: the game's
+	// CTimeCycle::CalcColoursForPoint blends the smog weather row toward the
+	// clean row by f = clamp((camZ - 20) / 200, 0, 1) (gta-reversed
+	// TimeCycle.cpp:308,317-343) - smog is an LA-basin ground layer.
+	float camZ = 0.0f;
+	{
+		RwFrame *camF = Scene.camera ? RwCameraGetFrame(Scene.camera) : NULL;
+		RwMatrix *camM = camF ? RwFrameGetLTM(camF) : NULL;
+		if(camM) camZ = FogFinite(camM->pos.z, 0.0f);
+	}
+	at.camZ = FogClamp(camZ, -10000.0f, 10000.0f);
+	{
+		// camZ <= 20 m -> altF 0 (smog row, ground-level LA haze)
+		// camZ >= 220 m -> altF 1 (clean row, above the smog layer)
+		// NaN camera folds to 0 m = ground level, the same value the
+		// timecycle smog blend uses for a missing camera.
+		float f = (camZ - 20.0f) / 200.0f;
+		if(!(f >= 0.0f)) f = 0.0f;
+		if(f > 1.0f) f = 1.0f;
+		at.altF = f;
+		at.smogAlt = 1.0f - f;
+		at.smogAmt = FogClamp(at.wSmog * at.smogAlt, 0.0f, 1.0f);
+	}
+	at.iblSmogBoost = at.smogAmt;	// IBL c8.w / DynamicSky: same smog amount
+	at.ccSmogCleanW = at.altF;		// colourcycle: weight of the clean twin row
+	at.ccSmogActive = Atmos_IsSmogWeather(at.oldW) || Atmos_IsSmogWeather(at.newW);
+
+	// Sky luminance (the same "sky the player sees" signal pipeline_ambient and
+	// water_upload use - ambient is pinned near 0 by the custom timecycle, so
+	// it cannot separate day from night). Reads the engine's colour set.
+	const CColourSet &tc = CTimeCycle__m_CurrentColours;
+	{
+		float topL = 0.2126f * FogFinite(tc.skyTopR / 255.0f, 0.4f)
+		           + 0.7152f * FogFinite(tc.skyTopG / 255.0f, 0.5f)
+		           + 0.0722f * FogFinite(tc.skyTopB / 255.0f, 0.6f);
+		float botL = 0.2126f * FogFinite(tc.skyBotR / 255.0f, 0.5f)
+		           + 0.7152f * FogFinite(tc.skyBotG / 255.0f, 0.5f)
+		           + 0.0722f * FogFinite(tc.skyBotB / 255.0f, 0.5f);
+		at.skyLuma = FogClamp(0.5f * (topL + botL), 0.0f, 1.0f);
+		at.night = FogClamp((0.20f - at.skyLuma) / 0.20f, 0.0f, 1.0f);
+	}
+	at.tcSkyTop[0] = tc.skyTopR; at.tcSkyTop[1] = tc.skyTopG; at.tcSkyTop[2] = tc.skyTopB;
+	at.tcSkyBot[0] = tc.skyBotR; at.tcSkyBot[1] = tc.skyBotG; at.tcSkyBot[2] = tc.skyBotB;
+	at.tcFogStart = FogFinite(tc.fogStart, 0.0f);
+	at.tcFarClip = FogFinite(tc.farClip, 0.0f);
+
+	// Overcast A1 gate (weather.cpp): pre-lift sky luminance drives the A2
+	// building ambient cap and the A4 CF tint. Correlation only - computed there.
+	extern float g_bldSkyGate;
+	extern float g_bldSkyRefL;
+	at.skyLiftGate = FogClamp(FogFinite(g_bldSkyGate, 0.0f), 0.0f, 1.0f);
+	at.skyRefL = FogClamp(FogFinite(g_bldSkyRefL, 0.0f), 0.0f, 1.0f);
+
+	// Density multiplier: fog weather > sandstorm > LA smog (ground layer,
+	// altitude-gated) > rain > ambient foggyness > night. The smog term
+	// rides smogAmt, so climbing out of the basin fades it exactly like the
+	// timecycle colours the engine already blends.
+	at.fogDensityMult = 1.0f + 0.45f * at.wFog + 0.22f * at.wSand + 0.18f * at.wRain
+	                  + 0.26f * at.smogAmt + 0.30f * at.foggy + 0.10f * at.night;
+	if(!(at.fogDensityMult >= 1.0f)) at.fogDensityMult = 1.0f;
+	if(at.fogDensityMult > 1.80f) at.fogDensityMult = 1.80f;
+
+	AtmosReceipt(at);	// ONE [Atmos] correlation receipt (change-gated, capped)
+}
+
+// ==== Fix A: sky-ray elevation fade bounds (docs/reports/aces20-official-
+// alignment.md §15.3 snippet A, user-signed-off 2027-01-01) ==================
+// The sky/cloud family already carries the landed fog-cloud-blend split
+// (skyCap = 0.40, HeightFog.hlsl family split), but the far-field veil still
+// rode UP the sky with elevation: the sky-family opacity only fell off via
+// exp(-z * skyFalloff), so mid sky kept ~0.12-0.29 of the warm-grey fog colour
+// on top of the graded timecycle colour (the noon "flat dead grey" evidence,
+// §15.2). Fix A fades the sky-family fog with the per-pixel view-ray
+// elevation (smoothstep lo..hi of rayDir.z = sin(elevation)), so the sky
+// above the horizon keeps its graded colour.
+//   - BELOW the fade start (~8.6°) nothing moves: the horizon/cloud band
+//     keeps the landed skyCap = 0.40 behaviour exactly (fog-cloud-blend.md
+//     F2/F3 - do NOT fight it), and the geometry family is untouched (its
+//     rays point down -> fade factor = 1 by construction).
+//   - UPLOADED as c2.z/c2.w by the draw below: HeightFog.hlsl does not
+//     depth-linearize, so its projInfo.z/w slots are free FOR THIS PASS ONLY
+//     (all c0-c8 are saved and restored around the draw - no other pass ever
+//     sees these values). Single source of truth for shader + receipt.
+//   - MIRROR/GUARD CONTRACT: the shader falls back to these same 0.15/0.45
+//     when the upload is stale/zero/non-finite (the skyCap guard pattern).
+// Night anchor, weather/night colour shifts, legacyFaithful (postfx_lf early
+// return in DrawHeightFog) and the receipt's legacy field order are all
+// untouched by this block.
+static const float kSkyElevFadeLo = 0.15f;	// fade start, sin(elev) ~ 8.6 deg
+static const float kSkyElevFadeHi = 0.45f;	// fade end,   sin(elev) ~ 26.8 deg
+
 // Bounded [PostFX] DrawHeightFog receipt: emitted on parameter change only,
-// with a hard per-session line cap (steady config => one line).
+// with a hard per-session line cap (steady config => one line). Values are
+// quantized before the change test: the colour comes from the live timecycle
+// interpolation and jitters every frame at sub-1% precision - the old exact
+// float compare burned the whole 64-line budget in 3 seconds (live log
+// 18:45:56-59: n=35..64/64).
 struct HFogReceiptSnap {
 	int valid;
-	float density, H, startH, maxFog, distStart, distEnd, r, g, b;
+	int density, H, startH, maxFog, distStart, distEnd, r, g, b, beta;
 	const void *shader;
 	int fromConfig;
 };
 static HFogReceiptSnap s_hfogLast;
 static int s_hfogReceiptLines = 0;
-static const int kHFogReceiptMax = 64;
+static const int kHFogReceiptMax = 96;
+
+static int
+HFogQ(float v, float scale)
+{
+	float q = FogFinite(v, 0.0f) * scale;
+	return (int)(q >= 0.0f ? q + 0.5f : q - 0.5f);
+}
 
 static void
-HeightFogDrawReceipt(float density, float H, float startH, float maxFog,
-                     float distStart, float distEnd, float fogFracFar,
-                     int interior, int fromConfig,
-                     float r, float g, float b, const void *shader)
+HeightFogDrawReceipt(const FogParams &fp, float fogFracFar, int interior,
+                     const void *shader)
 {
 	HFogReceiptSnap cur;
+	memset(&cur, 0, sizeof(cur));
 	cur.valid = 1;
-	cur.density = density; cur.H = H; cur.startH = startH; cur.maxFog = maxFog;
-	cur.distStart = distStart; cur.distEnd = distEnd;
-	cur.r = r; cur.g = g; cur.b = b;
-	cur.shader = shader; cur.fromConfig = fromConfig;
+	cur.density = HFogQ(fp.heightDensity, 100000.0f);
+	cur.H = HFogQ(fp.H, 1.0f);
+	cur.startH = HFogQ(fp.startH, 10.0f);
+	cur.maxFog = HFogQ(fp.maxFog, 100.0f);
+	cur.distStart = HFogQ(fp.distStart, 1.0f);
+	cur.distEnd = HFogQ(fp.distEnd, 1.0f);
+	cur.beta = HFogQ(fp.distBeta, 100000.0f);
+	cur.r = HFogQ(fp.r, 100.0f); cur.g = HFogQ(fp.g, 100.0f); cur.b = HFogQ(fp.b, 100.0f);
+	cur.shader = shader; cur.fromConfig = fp.fromConfig;
 	const HFogReceiptSnap &p = s_hfogLast;
 	if(p.valid
 	   && p.density == cur.density && p.H == cur.H
 	   && p.startH == cur.startH && p.maxFog == cur.maxFog
 	   && p.distStart == cur.distStart && p.distEnd == cur.distEnd
+	   && p.beta == cur.beta
 	   && p.r == cur.r && p.g == cur.g && p.b == cur.b
 	   && p.shader == cur.shader && p.fromConfig == cur.fromConfig)
 		return;
@@ -104,11 +411,27 @@ HeightFogDrawReceipt(float density, float H, float startH, float maxFog,
 		return;
 	s_hfogReceiptLines++;
 	s_hfogLast = cur;
-	dbglog("[PostFX] DrawHeightFog: density=%.5f (key+tc*%.2f) H=%.0fm startH=%.1f maxFog=%.2f dist=%.0f..%.0fm fogFracFar=%.3f interior=%d colour=%s (%.2f,%.2f,%.2f) shader=%p depth=none n=%d/%d",
-		density, 0.05f, H, startH, maxFog,
-		distStart, distEnd, fogFracFar, interior,
-		fromConfig ? "config" : "timecycle", r, g, b, shader,
-		s_hfogReceiptLines, kHFogReceiptMax);
+	// Hybrid seam verification (throttled by the change gate above): join =
+	// midpoint of [FogSt, FarClp]; fVan/fKosch are the two RAW segment values
+	// AT the join - the window traverses exactly this gap, C0/C1 hold at the
+	// window edges (see docs/reports/fog-vanilla-match.md continuity proof).
+	float spanR = max(fp.distEnd - fp.distStart, 1.0f);
+	float joinR = fp.distStart + 0.5f * spanR;
+	float fVanR = 1.0f - expf(-fp.wxMult * 0.6931472f);			// seg A at join (tauV = ln2 x wx)
+	float fKoschR = 1.0f - expf(-fp.distBeta * 0.5f * spanR);		// seg B at join
+	// Legacy grep contract (field order preserved; new fields appended:
+	// skyCap, then elevFade - fix A sky-ray elevation fade bounds).
+	dbglog("[PostFX] DrawHeightFog: density=%.5f (key+tc*%.2f) H=%.0fm startH=%.1f maxFog=%.2f dist=%.0f..%.0fm fogFracFar=%.3f interior=%d colour=%s (%.2f,%.2f,%.2f) shader=%p depth=none n=%d/%d beta=%.5f vis=%.0fm seg=%.0fm fVan=%.3f fKosch=%.3f skyCap=%.2f elevFade=%.2f..%.2f",
+		fp.heightDensity, 0.05f, fp.H, fp.startH, fp.maxFog,
+		fp.distStart, fp.distEnd, fogFracFar, interior,
+		fp.fromConfig ? "config" : "timecycle", fp.r, fp.g, fp.b, shader,
+		s_hfogReceiptLines, kHFogReceiptMax, fp.distBeta, fp.visDist,
+		joinR, fVanR, fKoschR, fp.skyCap,
+		kSkyElevFadeLo, kSkyElevFadeHi);
+	// The former [Fog] and [Smog] correlation lines are folded into the ONE
+	// [Atmos] correlation receipt emitted by Atmos_Resolve() (same tokens:
+	// wx=, w=(...), foggy=, skyLuma=, night=, smogAlt=, smogAmt=, camZ=,
+	// pipes=, legacy=). This line stays the per-draw pass proof only.
 }
 
 void
@@ -172,104 +495,176 @@ DrawHeightFog(void)
 		return;
 	}
 
+	// Underwater / tunnel / extra-colour interiors replace the colour set with
+	// their own values (same gate weather.cpp:261 uses): the horizon fog would
+	// fight the game's underwater blue or a tunnel's authored colour. Skip
+	// cleanly (no state touched yet).
+	{
+		static float &CWeather__InTunnelness = *(float*)0xC81334;
+		static float &CTimeCycle__m_ExtraColourInter = *(float*)0xB79E3C;
+		float uw = FogFinite(CWeather__UnderWaterness, 0.0f);
+		float tun = FogFinite(CWeather__InTunnelness, 0.0f);
+		float extra = FogFinite(CTimeCycle__m_ExtraColourInter, 0.0f);
+		if(uw > 0.0f || tun > 0.0f || extra > 0.0f){
+			if(dbglog_throttle("hfog_skip_special"))
+				dbglog("[Fog] SKIP special colour state uw=%.2f tunnel=%.2f extraColour=%.2f (distance fog off)",
+					uw, tun, extra);
+			return;
+		}
+	}
+
 	// Re-sync the front buffer: ColourFilter_Modern leaves pRasterFrontBuffer
 	// at the pre-tonemap graded intermediate. Without this the fog pass
 	// repaints the camera from that stale buffer, which made enabling height
 	// fog look like it was replacing the colour filter / tonemapper output.
 	CPostEffects::UpdateFrontBuffer();
 
-	// Effective fog params — sanitize the values skygfx.h's comments promised
-	// but readIni never defaulted (INI ships heightFogEnable only, so falloff
-	// read as 0 => heightFactor == 1.0 at EVERY height, and menu-dragged
-	// density 0.042 => near-opaque fog at 100m: a full-screen blue wash
-	// stacked on top of the game's own distance fog).
-	CColourSet &tc = CTimeCycle__m_CurrentColours;
-	float fogDensity = config->heightFogDensity;
-	if(fogDensity <= 0.0f) fogDensity = 0.0015f;   // documented default
-	if(fogDensity > 0.004f) fogDensity = 0.004f;    // never a near-opaque wall
-	float fogFalloff = config->heightFogHeightFalloff;
-	if(!(fogFalloff > 0.0f)) fogFalloff = 0.1f;     // 0/NaN = no height falloff anywhere
+	// ---- Resolve the frame's atmosphere + fog field (ONE system) ---------
+	// Atmos_Resolve (atmos_system.h) is the single resolver: timecycle
+	// snapshot + weather classes + altitude gate + smog amount + sky luma +
+	// fog density multiplier. The same call feeds IBL / colourcycle / sky /
+	// ambient, so the field below and every other atmospheric effect derive
+	// from one frame snapshot (and emit one [Atmos] correlation receipt).
+	AtmosFrame at;
+	Atmos_Resolve(at);
+	FogParams fp;
+	memset(&fp, 0, sizeof(fp));
+	const float kFogDensityScale = 0.05f;	// INI density key -> m^-1 (unchanged)
+	const float kFogMax = 0.94f;			// hybrid ceiling 94 % (spec; vanilla = 100 %)
+	const float kSkyFogCap = 0.40f;		// sky/cloud-family ceiling (fog-cloud blend):
+							// the native cloud layer draws fog-free in vanilla
+							// (clouds force FOGENABLE=0), so the post fog must
+							// never erase it; 0.40 keeps ~60 % cloud contrast
+							// over the horizon haze. Geometry is NOT capped
+							// here - the shader's far-edge ramp swallows it to
+							// 1.0 at distEnd (vanilla reaches 100 % at FarClp).
+	const float kSkyFalloff = 8.0f;			// sky elevation falloff exp(-z*8)
+
+	// Height-fog term (Crytek exponential): unchanged mapping of the INI key,
+	// with the heightFogHeightFalloff dimensionless key mapped to H metres.
+	float fogDensityKey = FogFinite(config->heightFogDensity, 0.0018f);
+	if(fogDensityKey <= 0.0f) fogDensityKey = 0.0018f;	// shipped default
+	if(fogDensityKey > 0.004f) fogDensityKey = 0.004f;	// never a near-opaque wall
+	float fogFalloff = FogFinite(config->heightFogHeightFalloff, 0.8f);
+	if(!(fogFalloff > 0.0f)) fogFalloff = 0.1f;
 	if(fogFalloff > 8.0f) fogFalloff = 8.0f;
-	// heightFogHeightFalloff is a dimensionless key (menu 0..5, shipped 0.8),
-	// NOT a height in metres. Map it to a height scale H in metres so 0.8
-	// yields ~125 m (real aerial haze) instead of 0.8 m.
-	float fogHeightScale = 100.0f / fogFalloff;
-	if(fogHeightScale < 5.0f) fogHeightScale = 5.0f;
-	if(fogHeightScale > 2000.0f) fogHeightScale = 2000.0f;
-
+	float fogHeightScale = FogClamp(100.0f / fogFalloff, 5.0f, 2000.0f);
+	float tcScale = FogFinite(config->heightFogTimecycleScale, 1.0f);
 	float tcDensity = 0.0f;
-	if(config->heightFogTimecycleScale > 0.0f && tc.fogStart > 1.0f){
-		tcDensity = config->heightFogTimecycleScale / tc.fogStart;
-		if(tcDensity > 0.001f) tcDensity = 0.001f; // capped: was the grey-wash term
+	if(tcScale > 0.0f && FogFinite(at.tcFogStart, 0.0f) > 1.0f){
+		tcDensity = tcScale / FogFinite(at.tcFogStart, 1.0f);
+		if(tcDensity > 0.001f) tcDensity = 0.001f;
 	}
-	float effectiveDensity = fogDensity + tcDensity;
-	// Calibration (2026-12-25): the INI density key is an artistic 0..0.004
-	// scale, NOT a per-metre extinction coefficient. Uploaded raw it gave
-	// tau ~ 3.3 at 800 m. Scaled 0.05 -> ~0.00024 /m at shipped values:
-	// fog ~0.6% at 30 m, ~4% at 200 m, capped at maxFog 15% from farClip on
-	// (see docs/reports/heightfog-mosaic-fix.md).
-	const float kFogDensityScale = 0.05f;
-	effectiveDensity *= kFogDensityScale;
-	// Subtle headroom: the shader caps totalFog at this (was .35 pale wash,
-	// before that .8 beige wash).
-	const float kFogMax = 0.15f;
-
-	// Distance-fog range (metres): timecycle far clip drives the horizon
-	// distance (clamped to a sane 400..2500 m band). Start from the
-	// timecycle fogStart when it is sane, else 10% of farClip.
-	float distEnd = atmosFinite(tc.farClip, 0.0f);
-	if(!(distEnd >= 400.0f)) distEnd = 800.0f;
-	if(distEnd > 2500.0f) distEnd = 2500.0f;
-	float distStart = atmosFinite(tc.fogStart, 0.0f);
-	if(distStart > distEnd * 0.6f) distStart = distEnd * 0.6f;
-	if(!(distStart >= 30.0f)) distStart = distEnd * 0.10f;
-	if(distStart < 30.0f) distStart = 30.0f;
-	const float kSkyFalloff = 8.0f;	// sky elevation falloff (exp(-elev*8))
-
-	// Colour: explicit config RGB wins, else calibrated timecycle horizon.
-	// Raw skyBot is a bright cyan at daytime (tinted the horizon pale cyan);
-	// blend it toward skyTop, desaturate 25% and darken 15% so the fog reads
-	// as a muted aerial-haze tone instead of a cyan/white veil.
-	float fogR = config->heightFogR, fogG = config->heightFogG, fogB = config->heightFogB;
-	bool fogFromConfig = (fogR + fogG + fogB) > 0.001f;
-	if(fogFromConfig){
-		fogR = atmosFinite(fogR, 0.0f);
-		fogG = atmosFinite(fogG, 0.0f);
-		fogB = atmosFinite(fogB, 0.0f);
-	}else{
-		float br = atmosFinite(tc.skyBotR / 255.0f, 0.5f);
-		float bg = atmosFinite(tc.skyBotG / 255.0f, 0.5f);
-		float bb = atmosFinite(tc.skyBotB / 255.0f, 0.5f);
-		float tr = atmosFinite(tc.skyTopR / 255.0f, 0.4f);
-		float tg = atmosFinite(tc.skyTopG / 255.0f, 0.5f);
-		float tb = atmosFinite(tc.skyTopB / 255.0f, 0.6f);
-		fogR = br + (tr - br) * 0.35f;
-		fogG = bg + (tg - bg) * 0.35f;
-		fogB = bb + (tb - bb) * 0.35f;
-		float luma = 0.2126f * fogR + 0.7152f * fogG + 0.0722f * fogB;
-		fogR = (fogR + (luma - fogR) * 0.25f) * 0.85f;
-		fogG = (fogG + (luma - fogG) * 0.25f) * 0.85f;
-		fogB = (fogB + (luma - fogB) * 0.25f) * 0.85f;
-	}
-	if(!(fogR >= 0.0f)) fogR = 0.0f; if(fogR > 1.0f) fogR = 1.0f;
-	if(!(fogG >= 0.0f)) fogG = 0.0f; if(fogG > 1.0f) fogG = 1.0f;
-	if(!(fogB >= 0.0f)) fogB = 0.0f; if(fogB > 1.0f) fogB = 1.0f;
-
-	// Inert guard: at zero density the height term vanishes but the tauD
-	// horizon ramp still applies (shader), so only a non-finite density
-	// aborts; shader guards keep the math safe.
+	float effectiveDensity = (fogDensityKey + tcDensity) * kFogDensityScale;
 	if(!(effectiveDensity >= 0.0f)) effectiveDensity = 0.0f;
+	fp.heightDensity = effectiveDensity;
+	fp.H = fogHeightScale;
+	fp.startH = FogFinite(config->heightFogStartHeight, 0.0f);
+	fp.maxFog = kFogMax;
+	fp.skyCap = kSkyFogCap;
+	fp.skyFalloff = kSkyFalloff;
 
-	// Approx fog factor at far clip for receipt (level ray: height + tauD),
-	// capped by the shader's maxFog.
-	float tauFar = effectiveDensity * max(0.0f, distEnd) + 0.10f;
+	// Distance range (metres): the VANILLA law - RenderWare runs linear fog
+	// (rwFOGTYPELINEAR) between the camera fog distance = timecycle FogSt and
+	// the far clip = FarClp (Main.cpp:1897-1922 sets both every frame; handy.cpp:129
+	// sets FOGCOLOR = skyBot). Authored FarClp floor is 150 m (FOGGY/SANDSTORM
+	// rows) - the old 400 m floor pushed those weathers' horizon 650 m past
+	// vanilla. FogSt is used raw (vanilla values: 10 clear LA, 5 rain, 0 vegas
+	// dawn, negative -22..-200 cloudy/foggy/sandstorm = fog from the camera);
+	// only sanity clamps remain.
+	float distEnd = FogFinite(at.tcFarClip, 0.0f);
+	if(!(distEnd >= 150.0f)) distEnd = 800.0f;
+	if(distEnd > 2500.0f) distEnd = 2500.0f;
+	float distStart = FogFinite(at.tcFogStart, 0.0f);
+	if(distStart > distEnd * 0.6f) distStart = distEnd * 0.6f;
+	if(distStart < -500.0f) distStart = -500.0f;
+	fp.distStart = distStart;
+	fp.distEnd = distEnd;
+
+	// All weather / altitude / sky / smog inputs below come from the ONE
+	// AtmosFrame snapshot (Atmos_Resolve above) - the fog pass does not read
+	// raw weather ids or the camera altitude on its own.
+	fp.wxOld = at.oldW; fp.wxNew = at.newW; fp.wxInterp = at.wInterp;
+	fp.wxFog = at.wFog; fp.wxRain = at.wRain; fp.wxSand = at.wSand;
+	fp.wxSmog = at.wSmog; fp.wxFoggy = at.foggy;
+	fp.camZ = at.camZ;
+	fp.smogAlt = at.smogAlt; fp.smogAmt = at.smogAmt;
+	fp.skyLuma = at.skyLuma; fp.night = at.night;
+	fp.wxMult = at.fogDensityMult;
+
+	// Distance curve: HYBRID (scope extension) - segment A (t <= join) is the
+	// VANILLA LINEAR RAMP (RenderWare rwFOGTYPELINEAR FogSt->FarClp), so the
+	// first half of the range is bit-faithful to vanilla; segment B (beyond
+	// join+window) is the ORIGINAL Koschmieder exponential from
+	// distance-fog.md, so the far field keeps its accuracy. The two raw
+	// formulas differ at the join, so a one-sided 12.5 %-of-range smoothstep
+	// window lerps their OPTICAL DEPTH across [join, join+window] - C0 AND C1
+	// hold at both edges (smoothstep has zero slope there), no seam line.
+	// Join = midpoint of [distStart, distEnd] (spec). Segment B keeps the
+	// ORIGINAL anchor exactly:
+	//   opacityAtVis = 0.62 + 0.20*(densityKey/0.002)  -> 0.80 at 0.0018
+	//   visFrac      = clamp(0.75 - 0.20*tcScale, .30, .75) -> 0.65 at 0.5
+	//   visDist      = distStart + visFrac*(distEnd - distStart)
+	//   distBeta     = -ln(1 - opacityAtVis)/visDist * wxMult   (uploaded c8.y)
+	// wxMult (weather/night/smog/rain/sand/foggy, 1..1.80) is applied ONCE:
+	// it rides inside distBeta for segment B and scales tauV for segment A
+	// (c3.z) - lerp is linear, so tau0 = wx*lerp(tauV0, tauK0, s), i.e. the
+	// multiplier hits the COMBINED optical depth exactly once, never twice.
+	// The density key enters only via opacityBase (segment B anchor) and the
+	// height term - segment A stays vanilla-pure at wxMult 1.
+	fp.opacityBase = FogClamp(0.62f + 0.20f * (fogDensityKey / 0.002f), 0.45f, 0.93f);
+	float visFrac = FogClamp(0.75f - 0.20f * tcScale, 0.30f, 0.75f);
+	float span = distEnd - distStart;
+	if(!(span >= 1.0f)) span = 1.0f;
+	fp.visDist = distStart + visFrac * span;
+	// Guard: negative-FogSt rows (foggy -200 etc) can push the anchor <= 0;
+	// fall back to the mid-range anchor so beta stays positive and finite.
+	if(!(fp.visDist >= 1.0f)) fp.visDist = max(0.65f * span, 1.0f);
+	fp.distBeta = FogClamp((-logf(1.0f - fp.opacityBase) / fp.visDist) * fp.wxMult, 0.0f, 0.05f);
+	if(!(fp.distBeta >= 0.0f)) fp.distBeta = 0.0f;
+	fp.visOp = FogClamp(1.0f - expf(-fp.distBeta * fp.visDist), 0.0f, 0.95f);
+
+	// Colour: explicit config RGB wins (exact, no weather tint - the user asked
+	// for that colour); else the VANILLA law: pure timecycle skyBot, nothing
+	// else. gta-reversed TimeCycle.h:165-167 GetFogRed/Green/Blue() return
+	// GetSkyBottomRed/Green/Blue() exactly, and RenderSkyPolys paints the
+	// sky's horizon band from the same FOGCOLOR=skyBot (Main.cpp:1811-1878),
+	// so fog colour == sky horizon colour BY CONSTRUCTION. That equality is
+	// what lets the far-edge swallow (shader family split) meet the sky with
+	// no step: the previous "muted aerial haze" recipe (skyTop mix 35 %,
+	// desat 25 %, x0.85, rain/sand/smog grading) sat ~13 % luma below
+	// vanilla's horizon (fog-vanilla-match.md §7.1) and drew a visible
+	// colour step wherever fog coverage changed - the 14:17 draw-distance
+	// line. Weather character still arrives through skyBot itself (the
+	// timecycle row already blends smog/rain/sand sky colours).
+	{
+		float fogR = FogFinite(config->heightFogR, 0.0f);
+		float fogG = FogFinite(config->heightFogG, 0.0f);
+		float fogB = FogFinite(config->heightFogB, 0.0f);
+		bool fogFromConfig = (fogR + fogG + fogB) > 0.001f;
+		fp.fromConfig = fogFromConfig ? 1 : 0;
+		if(!fogFromConfig){
+			fogR = FogFinite(at.tcSkyBot[0] / 255.0f, 0.5f);
+			fogG = FogFinite(at.tcSkyBot[1] / 255.0f, 0.5f);
+			fogB = FogFinite(at.tcSkyBot[2] / 255.0f, 0.5f);
+		}
+		fp.r = FogClamp(fogR, 0.0f, 1.0f);
+		fp.g = FogClamp(fogG, 0.0f, 1.0f);
+		fp.b = FogClamp(fogB, 0.0f, 1.0f);
+	}
+
+	// Level-ray fog opacity at the horizon distance for the receipt - the
+	// window ends at join+0.125*span = 0.625*span, so t = distEnd always lies
+	// inside segment B: original Koschmieder tauD + height term, maxFog cap.
+	float tauFar = fp.distBeta * max(0.0f, fp.distEnd - fp.distStart)
+	             + fp.heightDensity * max(0.0f, fp.distEnd);
 	float fogFracFar = 1.0f - expf(-tauFar);
 	if(fogFracFar < 0.0f) fogFracFar = 0.0f;
 	if(fogFracFar > kFogMax) fogFracFar = kFogMax;
 	if(!(fogFracFar >= 0.0f) || !(fogFracFar <= 1.0f)) fogFracFar = 0.0f; // NaN/inf guard
-	HeightFogDrawReceipt(effectiveDensity, fogHeightScale,
-		atmosFinite(config->heightFogStartHeight, 0.0f), kFogMax, distStart, distEnd, fogFracFar,
-		(int)isInterior, fogFromConfig ? 1 : 0, fogR, fogG, fogB, HeightFog);
+	HeightFogDrawReceipt(fp, fogFracFar, (int)isInterior, HeightFog);
+	// Correlation receipt: ONE [Atmos] line emitted by Atmos_Resolve() above
+	// (supersedes the former separate [Fog] / [Smog] lines).
 
 	// PS constants c0-c8 are shared by the whole postfx chain — save them so
 	// the fog pass can't leak state into later same-frame/next-frame passes
@@ -307,44 +702,49 @@ DrawHeightFog(void)
 		// shader has no depth sampler.
 		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void*)CPostEffects::pRasterFrontBuffer);
 
-		// c0: fogParams — sanitized values computed above. x extinction (1/m),
-		// y height scale H in metres (100/falloff), z startHeight, w maxFog.
-		float startH = atmosFinite(config->heightFogStartHeight, 0.0f);
+		// c0: fogParams — resolved height-fog values (fp).
+		// x extinction (1/m), y height scale H in metres, z startHeight, w maxFog.
 		float c0[4] = {
-			effectiveDensity,
-			fogHeightScale,
-			startH,
-			kFogMax
+			fp.heightDensity,
+			fp.H,
+			fp.startH,
+			fp.maxFog
 		};
 		RwD3D9SetPixelShaderConstant(0, c0, 1);
 
 		// c1: fog colour (config RGB or calibrated timecycle horizon)
-		float c1[4] = { fogR, fogG, fogB, 1.0f };
+		float c1[4] = { fp.r, fp.g, fp.b, 1.0f };
 		RwD3D9SetPixelShaderConstant(1, c1, 1);
 
-		// c2: projInfo (same as SSAO pattern) — finite-guarded; the f-n
-		// denominator is floored at epsilon (division safety, NaNs finite-fell).
+		// c2: projInfo (same as SSAO pattern) — the xy pair (recipViewWindow,
+		// finite-guarded) drives this pass's view-ray build.
+		// FIX A: HeightFog never depth-linearizes, so its projInfo.z/w slots
+		// are repurposed THIS PASS ONLY for the sky-ray elevation-fade bounds
+		// (kSkyElevFadeLo/Hi above -> HeightFog.hlsl sky family). c0-c8 are
+		// saved before the draw and restored after it, so no other pass ever
+		// observes these two values (the former -nf/(f-n)/f/(f-n) pair was
+		// uploaded here but never read by HeightFog.hlsl).
 		RwCamera *cam = Scene.camera;
-		float n = atmosFinite(cam->nearPlane, 0.1f);
-		float f = atmosFinite(cam->farPlane, 500.0f);
-		float nf = f - n;
-		if(!(nf >= 1e-7f)) nf = 1e-7f;
 		float c2[4] = {
 			atmosFinite(cam->recipViewWindow.x, 1.0f),
 			atmosFinite(cam->recipViewWindow.y, 1.0f),
-			atmosFinite(-n * f / nf, 0.0f),
-			atmosFinite(f / nf, 1.0f)
+			kSkyElevFadeLo,
+			kSkyElevFadeHi
 		};
 		RwD3D9SetPixelShaderConstant(2, c2, 1);
 
-		// c3: front-buffer UV scale — s0 is the padded 2048² front buffer
-		// while the quad is camera-sized; the shader fetches scene x fbParams.xy.
+		// c3: front-buffer UV scale + the combined weather/night multiplier +
+		// the sky/cloud-family fog ceiling (w, see kSkyFogCap).
+		// s0 is the padded 2048² front buffer while the quad is camera-sized;
+		// the shader fetches scene x fbParams.xy. fbParams.z = wxMult scales
+		// segment A's optical depth (segment B carries wx inside c8.y) - the
+		// lerp is linear, so wx lands on the COMBINED curve exactly once.
 		float fbU = 1.0f, fbV = 1.0f;
 		if(CPostEffects::pRasterFrontBuffer){
 			fbU = (float)w / max((float)CPostEffects::pRasterFrontBuffer->width, 1.0f);
 			fbV = (float)h / max((float)CPostEffects::pRasterFrontBuffer->height, 1.0f);
 		}
-		float c3[4] = { fbU, fbV, 0.0f, 0.0f };
+		float c3[4] = { fbU, fbV, fp.wxMult, fp.skyCap };
 		RwD3D9SetPixelShaderConstant(3, c3, 1);
 
 		// c4: camera position
@@ -378,13 +778,21 @@ DrawHeightFog(void)
 		RwD3D9SetPixelShaderConstant(6, c6, 1);
 		RwD3D9SetPixelShaderConstant(7, c7, 1);
 
-		// c8: distance fog range + sky elevation falloff (w unused / 0: no depth)
-		float c8[4] = { distStart, distEnd, kSkyFalloff, 0.0f };
+		// c8: distance fog (x onset m = FogSt, y segment-B Koschmieder beta
+		// 1/m incl. wx, z sky elevation falloff, w horizon m = FarClp) — HeightFog.hlsl
+		float c8[4] = { fp.distStart, fp.distBeta, fp.skyFalloff, fp.distEnd };
 		RwD3D9SetPixelShaderConstant(8, c8, 1);
 
 		// Render fullscreen quad — RT-sized with UV 0..1 (colorfilterVerts are a
 		// hardcoded 2048² quad whose /2048 UVs misalign every screen-sized buffer)
 		SetupFullscreenQuad((float)w, (float)h);
+		// Defensive: a prior pass (e.g. half-res normal/bloom) can leak a
+		// non-full viewport; HeightFog must cover the whole camera RT or a
+		// timecycle-coloured fog band/line appears at the viewport boundary.
+		{
+			D3DVIEWPORT9 hfVP = { 0, 0, (DWORD)w, (DWORD)h, 0.0f, 1.0f };
+			dev->SetViewport(&hfVP);
+		}
 		// Bump BEFORE the draw: if the draw faults, the pass's end-sync still
 		// runs instead of leaving a stale front buffer behind.
 		UFB_MarkCameraDirty(); // height fog renders into the camera raster

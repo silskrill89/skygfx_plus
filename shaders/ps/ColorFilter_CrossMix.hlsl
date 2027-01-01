@@ -149,49 +149,22 @@ float3 FilterGTAIV(float3 color, float4 rgb1, float4 rgb2, float2 uv)
     gamma = clamp(gamma, 0.2, 4.0);
     color = pow(max(color, 0.0), 1.0 / gamma);
     
-    // Vignette (BP-style gradient transplant: Burnout Paradise rwgpfxvignette /
-    // BrnPostFxShader.cpp). Mapped to existing ivParams (no new config keys):
-    //   centre=(0.5,0.5) angle=0 (fixed), radius from vignetteRadius,
-    //   contrast sharpness from vignetteContrast, intensity from vignetteInten.
-    // BP gradient: sharpParam=sharpness*0.5+0.5;
-    //   g=pow(sharpParam, KF_VIGNETTE_GRADIENT_POWER); mul=g*500+1; add=-(g*500).
-    // Inner/outer RGB are contrast-scaled (BP contrastScale) with neutral defaults.
-    float2 vigCenter = float2(0.5, 0.5);
-    float2 vigDelta = uv - vigCenter;
-    float vigDist = length(vigDelta);
-    float vigRadius = max(vignetteRadius, 0.05);
-    float bpSharpness = saturate(max(vignetteContrast, 0.0) / 2.5);
-    float bpSharpParam = bpSharpness * 0.5 + 0.5;
-    static const float kKfVignetteGradientPower = 2.0;
-    float bpG = pow(saturate(bpSharpParam), kKfVignetteGradientPower);
-    // UV-space gradient (BP mul/add concept, scaled from projected-space 500).
-    // edgeStart matches legacy smoothstep(radius-0.3, radius, dist).
-    float edgeStart = saturate(1.0 - 0.3 / vigRadius);
-    float bpEdgeWidth = max(1.0 - edgeStart, 1e-4);
-    float bpGradientMul = (1.0 / bpEdgeWidth) * lerp(0.85, 1.25, bpG);
-    float bpGradientAdd = -(edgeStart * bpGradientMul);
-    // Normalized radial distance (0 centre .. 1 at radius).
-    float vigNormDist = vigDist / vigRadius;
-    // BP gradient weight from mul/add (sharpness-shaped radial profile).
-    float bpGradWeight = saturate(vigNormDist * bpGradientMul + bpGradientAdd);
-    // Legacy smoothstep mask preserved as base for default-look stability.
-    float vigMaskLegacy = 1.0 - smoothstep(vigRadius - 0.3, vigRadius, vigDist);
-    // BP gradient edge profile (mul/add). BP sharpness shapes the edge.
-    float vigMaskBP = 1.0 - bpGradWeight;
-    // Blend: keep legacy-dominant at defaults for no-regression (bpSharpness=0.5 -> 15% BP).
-    float vigMask = lerp(vigMaskLegacy, vigMaskBP, saturate(bpSharpness) * 0.30);
-    vigMask = pow(max(vigMask, 1e-6), max(vignetteContrast, 0.0));
-    // BP inner/outer RGB gradient (contrastScale=contrast, neutral colours).
-    // innerRGBPlusMul.w = gradientMul, outerRGBPlusAdd.w = gradientAdd (BP packing).
-    float3 bpContrastScale = float3(1.0, 1.0, 1.0);
-    float3 bpInnerRGB = float3(1.0, 1.0, 1.0) * bpContrastScale;
-    float3 bpOuterRGB = float3(0.0, 0.0, 0.0) * bpContrastScale;
-    float3 vigGrad = lerp(bpOuterRGB, bpInnerRGB, saturate(vigMask));
-    vignetteInten = saturate(vignetteInten);
-    color *= lerp(float3(1.0, 1.0, 1.0), vigGrad, vignetteInten);
-    
-    return color;
-}
+    // VIGNETTE: REMOVED (vignette-darkening cleanup 2027-01-01) ------------
+    // The 40-line BP-style gradient transplant below (centre 0.5, UV-space
+    // radial distance, radius/contrast/intensity from ivParams1.zw +
+    // ivParams2.x) was the DUPLICATE vignette formula: a UV-space radial mask
+    // that darkens the top/bottom edge band as well as the corners. It only
+    // ever ran in this shader, which is a dead handle (pipeline_shaders
+    // ownPS(IDR_COLORFILTER_CROSSMIX) is never bound), so it is deleted.
+    // THE vignette geometry is owned by ONE file:
+    // shaders/include/VignetteCommon.hlsli - clean INSCRIBED circle touching
+    // the top and bottom edges (zero darkening in the centre) + quintic
+    // falloff to the corners, executed by the tonemap pass from ivVignette*
+    // (postfx_colourfilter_modern.cpp c4).
+    // Unused now: vignetteInten / vignetteRadius / vignetteContrast reads.
+    // (they stay decoded from ivParams1.zw / ivParams2.x: nothing else uses
+    // them, HLSL does not warn.)
+    return color;}
 
 // Apply a specific filter by index
 float3 ApplyFilter(float3 color, int filterIndex, float4 rgb1, float4 rgb2, float2 uv)

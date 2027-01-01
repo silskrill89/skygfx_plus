@@ -184,20 +184,10 @@ coronaForceDepthTest(const char *where)
 	if(dbglog_throttle("corona_depth"))
 		dbglog("[CoronaDepth] repaired was zen=%u zf=%u at %s",
 		       (unsigned)devZen, (unsigned)devZf, where ? where : "?");
-#if CORONA_HAS_ZSTATE
 	// The module owns the pair: it re-reads all three layers and writes only
 	// on a diff (the same contract as the block below), so the gate and the
 	// receipt above stay the only local logic.
 	ZState_ForceDepthTest(where);
-#else
-	if(!zenHeld)
-		coronaParkSet(D3DRS_ZENABLE, rwRENDERSTATEZTESTENABLE,
-			FALSE, TRUE, D3DZB_FALSE, D3DZB_TRUE);
-	if(!zfHeld){
-		pipeL2ParkSet(D3DRS_ZFUNC, D3DCMP_ALWAYS, D3DCMP_LESSEQUAL);
-		pipeL3Set(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-	}
-#endif
 	// Read-back verification AT THE DRAW: the force above only proves the
 	// intent. If the device still does not hold ZENABLE=TRUE/ZFUNC=LESSEQUAL
 	// (a stale L3 shadow after a Reset, or a raw game write between the force
@@ -207,17 +197,7 @@ coronaForceDepthTest(const char *where)
 	DWORD zenNow = 0, zfNow = 0;
 	if(coronaDepthHeld(&zenNow, &zfNow))
 		return;
-#if CORONA_HAS_ZSTATE
 	ZState_Force(NULL, (DWORD)D3DZB_TRUE, (DWORD)D3DCMP_LESSEQUAL, where);
-#else
-	if(zenNow == 0)
-		coronaParkSet(D3DRS_ZENABLE, rwRENDERSTATEZTESTENABLE,
-			FALSE, TRUE, D3DZB_FALSE, D3DZB_TRUE);
-	if(zfNow != (DWORD)D3DCMP_LESSEQUAL){
-		pipeL2ParkSet(D3DRS_ZFUNC, D3DCMP_ALWAYS, D3DCMP_LESSEQUAL);
-		pipeL3Set(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-	}
-#endif
 	if(!coronaDepthHeld(&zenNow, &zfNow) && dbglog_throttle("corona_depth_fail"))
 		dbglog("[CoronaDepth] STILL DRIFT at %s zen=%u zf=%u after retry "
 		       "(want zen=1 zf=4)",
@@ -246,44 +226,12 @@ spriteEnforceDepthContract(const char *path)
 		       "enforcing ZTEST=1 ZFUNC=LESSEQUAL (3L, no rw zfunc twin); "
 		       "victims if leaked: dead depth testing",
 		       path ? path : "?", (unsigned)devZen, (unsigned)devZFunc);
-#if CORONA_HAS_ZSTATE
 	// Canonical contract (ZTEST=1, ZFUNC=LESSEQUAL) through the module.
 	ZState_ForceDepthTest(path);
-#else
-	pipeDeviceStateSet(D3DRS_ZENABLE, stateProfileValue(SP_Opaque, SC_ZEnable));
-	pipeDeviceStateSet(D3DRS_ZFUNC, stateProfileValue(SP_Opaque, SC_ZFunc));
-#endif
 }
 
-// Replay a captured ZWRITEENABLE through L1 + L2 + raw L3. The rw/driver
-// caches may already hold the target (a value-compare no-op), so the
-// unconditional raw L3 leg is what repairs the device state the Im2D glyph
-// draw parks OFF in between. The captured entry value is replayed - the font
-// contract is "ZWRITE OFF while the glyphs rasterise, the entry value after",
-// never a forced TRUE. Exception: when the two caches agree, their consensus
-// wins over the device leg (see the guard below), so the replay follows the
-// caches, never a value they disagree with.
-void
-spriteRestoreZWrite(DWORD devZw, DWORD drvZw, RwUInt32 rwZw)
-{
-	if(!d3d9device)
-		return;
-	// Cross-layer disagreement guard: whenever BOTH caches agree they are the
-	// single source and the device leg is the drifted one. Replaying the
-	// device leg verbatim would publish the split under pending[]==applied[],
-	// the one split RW's applied[]-gated pre-draw flush can NEVER repair.
-	// Healed in BOTH polarities: the ON-only form (caches ON + device OFF) left
-	// the polarity the capture log actually shows (caches OFF + device ON, the
-	// pre-draw device still holding the previous window's ZWRITE) unhealed, so
-	// a device ZWRITE stuck ON kept z-writing translucent sprites. Caches
-	// disagree -> replay the device leg verbatim.
-	{
-		const DWORD rwLeg = rwZw ? TRUE : FALSE;
-		const DWORD drvLeg = drvZw ? TRUE : FALSE;
-		if(rwLeg == drvLeg && (devZw ? TRUE : FALSE) != rwLeg)
-			devZw = rwLeg;
-	}
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)rwZw);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, drvZw ? TRUE : FALSE);
-	pipeL3Set(D3DRS_ZWRITEENABLE, devZw ? TRUE : FALSE);
-}
+// Replay a captured ZWRITEENABLE: REMOVED with the non-zstate fallback path
+// (corona-shield refactor). The zstate module (zstate.h ZState_ForceZWrite /
+// ZState_Restore) is the single owner of ZWRITEENABLE writes; the flush lane
+// keeps its own SpriteRestoreZWrite (spriteflush_state.cpp) with the
+// cross-layer disagreement guard for the flush snapshot.

@@ -19,6 +19,11 @@
 //   c2: projInfo = {recipViewWindow.x, recipViewWindow.y, -n*f/(f-n), f/(f-n)}
 //   c4: histFlags = {prevDepthAvail, disocclusionThreshold, prevNormalAvail,
 //                    grain frame counter}
+//   c5: lightDirView = {view-space unit dir TOWARD the directional light
+//                       (xyz), light-available amount 0..1 (w)} - the
+//                       lighting-aware AO gate (see SSAO_ApplyLightGate)
+//   c6: aoGateParams = {lightGate 0..1, depthBias metres, intensity 0..1,
+//                       debugView}
 
 // Shared noise base: canonical hash + the film-grain lattice/hash family.
 // (s1 was the private 4x4 noise texture - no longer sampled.)
@@ -45,6 +50,9 @@ uniform float4 histFlags  : register(c4);  // x=prevDepthAvail, y=disocclusionTh
 // AO is kept at/below x, smoothly faded to zero (white = no occlusion) by y.
 // See docs/reports/distant-prop-shimmer.md (distant-prop shimmer root cause).
 uniform float4 fadeParams  : register(c3);  // x=fadeStart (m), y=fadeEnd (m)
+// Lighting-aware gate (2026-12-31): see SSAO_ApplyLightGate in SSAO.hlsli.
+uniform float4 lightDirView : register(c5);  // xyz=toward light (view space), w=light amount
+uniform float4 aoGateParams : register(c6);  // x=lightGate, y=depthBias (m), z=intensity, w=debugView
 
 struct PS_INPUT
 {
@@ -133,17 +141,19 @@ float4 main(PS_INPUT IN) : COLOR
     float occlusion = 0.0;
     float radius = ssaoParams.x;
     float power = ssaoParams.y;
+    float depthBias = max(aoGateParams.y, 0.0);
 
     // --- 16-sample hemisphere kernel ---
     for (int i = 0; i < 16; ++i)
     {
+        // KernelHash already returns [-1,1]^3 (NoiseHash3*2-1). The old code
+        // remapped it a SECOND time (x*2-1 -> [-3,1], abs(z)*2-0.5 ->
+        // [-0.5,1.5]) - the exact bug SSAO.hlsl documented and fixed, still
+        // live here because SSAO_Temporal is the path that actually runs.
+        // That skewed every hemisphere sample off-axis and let z go negative
+        // (below the surface = self-occlusion on every pixel).
         float3 tapHash = KernelHash(i);
-
-        float3 tapSample = float3(
-            tapHash.x * 2.0 - 1.0,
-            tapHash.y * 2.0 - 1.0,
-            abs(tapHash.z) * 2.0 - 0.5   // bias towards hemisphere
-        );
+        float3 tapSample = float3(tapHash.x, tapHash.y, abs(tapHash.z));
         float tapLen = length(tapSample);
         float3 unitSample = tapLen > 1e-7 ? tapSample / tapLen : float3(0.0, 0.0, 1.0);
         float3 kernelDir = mul(unitSample, TBN);
@@ -186,8 +196,13 @@ float4 main(PS_INPUT IN) : COLOR
         float normalDotDir = kernelLen > 1e-7 ? max(dot(normal, kernelDir), 0.0) : 0.0;
         // Compare against the kernel-LIFTED point (hemisphere test),
         // matching SSAO.hlsl - centerPos over-occludes on tilted surfaces.
+        // Bias (c6.y, metres, view-Z): the kernel point must sit BEHIND the
+        // occluder surface by at least the bias. Without it, glancing-angle
+        // surfaces (lift's view-Z component ~0) sat on the fp tie of the raw
+        // step and self-occluded across whole walls/floors = screen-wide
+        // darkening. View-Z grows with distance, so "behind" = larger z.
         occlusion += zMask * boundsMask * depthMask *
-                     rangeCheck * step(sampleViewPos.z, samplePos.z) * normalDotDir;
+                     rangeCheck * step(sampleViewPos.z + depthBias, samplePos.z) * normalDotDir;
     }
 
     // saturate BEFORE pow: a negative/NaN base makes pow() NaN in SM3.0 and
@@ -226,7 +241,11 @@ float4 main(PS_INPUT IN) : COLOR
     // current-frame AO only. Occlusion is identical to the previous no-history
     // result; confidence is set to 1.0 (history is not consumed when w==0).
     if (ssaoParams.w <= 0.0)
+    {
+        // Lighting-aware gate + intensity (AO only where not directly lit).
+        occlusion = SSAO_ApplyLightGate(occlusion, normal, lightDirView, aoGateParams);
         return float4(occlusion, 1.0, 0.0, 1.0);
+    }
 
     // s3 (velocity) is bound only when g_velocityTex exists (postfx.cpp leaves
     // the stage empty otherwise). Decode [0,1] -> [-1,1] and reject the values
@@ -301,6 +320,11 @@ float4 main(PS_INPUT IN) : COLOR
 
     // Clamp output
     occlusion = saturate(occlusion);
+
+    // Lighting-aware gate + intensity AFTER the temporal blend: the history
+    // (s4.r) keeps the raw occlusion, so a past gate can never be re-blended
+    // in and the gate always re-evaluates against this frame's light.
+    occlusion = SSAO_ApplyLightGate(occlusion, normal, lightDirView, aoGateParams);
 
     return float4(occlusion, confidence, 0.0, 1.0);
 }

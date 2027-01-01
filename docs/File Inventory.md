@@ -1,6 +1,14 @@
 # File Inventory
 
-## Source Files (src/) — 67 files
+> **⚠️ STALE — superseded 2026-12-31 by [`docs/reports/source-coverage-map.md`](reports/source-coverage-map.md)**
+> (§1 architecture map, §5 shader inventory). The counts below are from an early snapshot and are
+> wrong by 3–4×. Correct current figures: **`src/` = 281 files** (170 `.cpp` + 111 `.h`, ~161k LOC;
+> `render/` alone = 107 `.cpp`) · **`shaders/` = 98 HLSL** · **105 `IDR_*` resources** ·
+> **≈214 hook install addresses** (see `docs/reports/hook-inventory.md` — enumeration of record; the older "107" is its approximate literal-scan subset) · **~400 receipt tags**
+> (see `docs/reports/receipt-catalog.md`) · **363 INI keys** (see `docs/ini_map.md`).
+> Keep this file only as a historical snapshot; do not extend it.
+
+## Source Files (src/) — 67 files *(STALE: actual 281 — see banner)*
 
 ### Root
 | File | Lines | Purpose |

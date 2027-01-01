@@ -1,28 +1,25 @@
-// weather.h — Multi-timecyc weather system
-// Sits on top of game's CTimeCycle, overrides m_CurrentColours
-// RW-style: uses game's CColourSet interpolation, adds hash-based set selection
+// weather.h — Weather/timecycle bridge (single timecyc source)
+// Sits on top of the game's CTimeCycle: the engine's
+// CTimeCycle::CalcColoursForPoint -> m_CurrentColours IS the source of truth
+// for every timecycle colour (it reads whatever data\timecyc.dat sits in the
+// game dir, vanilla or modded, and already applies the vanilla smog altitude
+// blend). weather.cpp only restores the timecyc "Dir" column into
+// Weather__Dir* (the column has no CColourSet slot) and runs the gated A1
+// overcast sky lift.
+//
+// The exp-19 alt-timecyc test path (weathers2.dat set-2 overwrite of
+// m_CurrentColours, hash/set selection, build-time blend) was removed - see
+// docs/reports/atmosphere-unification.md.
 
 #pragma once
 
-// Weather set IDs
-enum WeatherSet {
-	WEATHER_SET_DEFAULT = 0,  // timecyc.dat (main)
-	WEATHER_SET_2 = 1,        // weathers2.dat (alternate)
-	NUM_WEATHER_SETS
-};
-
-// Initialize weather system (loads timecyc files)
+// Initialize weather system (parses the game dir data\timecyc.dat for the
+// Dir-column restore only; never overwrites the engine's colour set)
 void Weather_Init(const char *gameDir);
 
-// Called each frame after CTimeCycle::Update()
-// Overrides m_CurrentColours with blended values from both sets
+// Called each frame after CTimeCycle::Update(), BEFORE rendering reads
+// m_CurrentColours. Restores the Dir column + runs the overcast sky lift.
 void Weather_Update(void);
-
-// Select weather set for a given weather type + time slot (deterministic hash)
-int Weather_SelectSet(int weatherType, int timeSlot);
-
-// Get the blend factor between sets (0.0 = set1, 1.0 = set2)
-float Weather_GetBlendFactor(int weatherType, int timeSlot);
 
 // Apply sun config multipliers (corona, core, streaks) to m_CurrentColours.
 // Called every frame from RenderScene_hook, AFTER CTimeCycle::Update() writes

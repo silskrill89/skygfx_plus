@@ -13,6 +13,9 @@
 // c6 = cloudClumpParams (clumpScale, clumpDensity, clumpSoftness, clumpCount)
 // c7 = weatherFog (fogR, fogG, fogB, fogDensity)
 // c8 = weatherType (currentWeather, oldWeather, weatherInterp, smogBoost)
+//      smogBoost = vanilla smog weight of weather 2/3 (EXTRASUNNY/SUNNY_SMOG_LA)
+//      * the vanilla altitude gate (1 at/below 20 m -> 0 at/above 220 m,
+//      gta-reversed TimeCycle.cpp:308,317-343).
 // c9 = mieParams (miePhase, lobeStrength, mieScatter, reserved)
 //      R-22 Mie sun lobe. lobeStrength 0 makes the lobe a no-op and the old sun
 //      glow stays bit-identical, but c9 MUST still be uploaded explicitly:
@@ -248,8 +251,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR0
     skyColor += float3(1.0, 1.0, 0.9) * stars;
 
     // ---- Volumetric cloud clumps ----
-    // Smog weather (type 4): boost coverage, add yellow-brown tint
-    float adjustedCoverage = saturate(cov + smogBoost * 0.4);
+    // Vanilla smog restore: smogBoost (c8.w) is the smog weather 2/3 weight
+    // times the vanilla altitude gate. The smog timecycle rows carry
+    // cloudAlpha 0, so smog does NOT add cloud coverage (the old path boosted
+    // coverage and painted a yellow-brown tint keyed on weather 4 CLOUDY_LA).
+    float adjustedCoverage = saturate(cov);
 
     float3 cloudPos = float3(uv, time * cloudSpeed);
     float clumps = cloudField(cloudPos, time, adjustedCoverage);
@@ -263,10 +269,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR0
     // Combine clumps + layered
     float totalClouds = saturate(clumps + layeredClouds * 0.5);
     totalClouds *= cloudA; // cloudA is already saturated
-
-    // Smog: add low-altitude haze layer
-    float haze = saturate(1.0 - height * 2.0) * smogBoost * 0.5;
-    totalClouds = saturate(totalClouds + haze);
 
     // Cloud lighting (no normal map — use procedural normal from noise)
     float2 normUV = uv * 4.0 + time * 0.01;
@@ -287,16 +289,15 @@ float4 main(float2 uv : TEXCOORD0) : COLOR0
     float3 cloudColor = lerp(float3(0.95, 0.97, 1.0), float3(1.0, 0.9, 0.7), sunFacing * 0.3);
     cloudColor *= cloudLight;
 
-    // Smog tint: yellowish-brown for low clouds
-    float3 smogTint = float3(0.85, 0.75, 0.55);
-    cloudColor = lerp(cloudColor, smogTint, smogBoost * 0.6);
-
     // Apply clouds to sky
     skyColor = lerp(skyColor, cloudColor, totalClouds * 0.8);
 
-    // Smog: haze the sky color itself
-    float3 smogFogColor = float3(0.7, 0.65, 0.5);
-    skyColor = lerp(skyColor, smogFogColor, smogBoost * 0.3 * saturate(1.0 - height * 2.0));
+    // Vanilla smog haze: lift the low sky toward the horizon colour (c4 =
+    // timecycle skyBot, which in smog weather IS the lightened grey the
+    // engine's CalcColoursForPoint blends toward the ground). No synthetic
+    // tint - the look comes from the timecycle row, altitude-gated by
+    // smogBoost (c8.w) exactly like the game's colour set.
+    skyColor = lerp(skyColor, horizon, smogBoost * 0.45 * saturate(1.0 - height * 2.0));
 
     // Cloud shadow factor (for PBR pipeline)
     float cloudShadow = lerp(0.5, 1.0, 1.0 - totalClouds * 0.5);

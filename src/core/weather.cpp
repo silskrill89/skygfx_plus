@@ -1,7 +1,17 @@
-// weather.cpp — Multi-timecyc weather system
-// Sits on top of game's CTimeCycle, overrides m_CurrentColours
-// Pattern: hash-based deterministic set selection (same as veh_shaders paint/tire)
-// RW-style: reads game's CColourSet arrays, blends between two timecyc sets
+// weather.cpp — Timecycle bridge on top of the game's CTimeCycle
+//
+// SINGLE timecyc source: the engine's CTimeCycle::CalcColoursForPoint writes
+// CTimeCycle__m_CurrentColours from whatever data\timecyc.dat sits in the
+// game dir (vanilla or installed mod) and already applies the vanilla smog
+// altitude blend (weathers 2/3 -> clean twin 2->0, 3->1 over camZ 20..220 m).
+// We NEVER overwrite m_CurrentColours from a mod-side re-parse. This file:
+//   1. restores ONLY the timecyc "Dir" column into Weather__Dir* (the column
+//      has no CColourSet slot - Weather_ApplyDirColumn),
+//   2. runs the gated A1 overcast-day sky lift (Weather_OvercastSkyLift),
+//   3. emits the [WxHour] correlation receipt.
+// The exp-19 alt-timecyc test machinery (weathers2.dat set-2 overwrite,
+// hash/set selection, blend state, alt branches) was removed - see
+// docs/reports/atmosphere-unification.md.
 
 #include "skygfx.h"
 #include "weather.h"
@@ -9,37 +19,11 @@
 #include <string.h>
 #include "weather_internal.h"
 
-static bool g_altLoaded = false;
 static bool g_baseLoaded = false;
 static bool g_weatherInitialized = false;
 
-// Current blend state (smooth transition)
-static float g_currentBlend = 0.0f;
-static float g_targetBlend = 0.0f;
-
 // ============================================================
-// Hash-based randomizer (same pattern as veh_shaders)
-// ============================================================
-
-// Select which weather set to use for a given type+slot
-// ALWAYS returns WEATHER_SET_2 (weathers2.dat) so the custom timecyc drives
-// lighting every frame. Previously hash-based (~30% alternate), which meant the
-// custom low-ambient/Dir=255 values only applied intermittently — garages were
-// not consistently black and reflections were unreliable. User confirmed
-// always-apply is the desired behavior.
-int Weather_SelectSet(int weatherType, int timeSlot){
-	(void)weatherType; (void)timeSlot;
-	return WEATHER_SET_2;
-}
-
-// Get blend factor (smooth transition)
-float Weather_GetBlendFactor(int weatherType, int timeSlot){
-	int set = Weather_SelectSet(weatherType, timeSlot);
-	return (set == WEATHER_SET_2) ? 1.0f : 0.0f;
-}
-
-// ============================================================
-// Init — loads alternate timecyc
+// Init — parses the game dir data\timecyc.dat (Dir-column restore only)
 // ============================================================
 
 void Weather_Init(const char *gameDir){
@@ -52,22 +36,20 @@ void Weather_Init(const char *gameDir){
 
 	char path[MAX_PATH];
 
-	// Load alternate timecyc (weathers2.dat)
-	snprintf(path, sizeof(path), "%s\\data\\weathers2.dat", gameDir);
-	g_altLoaded = ParseTimecycFile(path, g_altTimecyc);
-	dbglog("Weather_Init: weathers2=%s", g_altLoaded ? "OK" : "FAIL");
-
-	// Load the vanilla timecyc too (altTimecycEnable=0 path: Dir-column
-	// restore only, see Weather_ApplyDirColumn).
+	// Single timecyc source: whatever data\timecyc.dat is in the game dir
+	// (vanilla or modded). The engine already loaded the same file into
+	// m_CurrentColours; our copy exists ONLY for the Dir column, which the
+	// game parses but does not store into CColourSet.
 	snprintf(path, sizeof(path), "%s\\data\\timecyc.dat", gameDir);
 	g_baseLoaded = ParseTimecycFile(path, g_baseTimecyc);
-	dbglog("Weather_Init: timecyc=%s", g_baseLoaded ? "OK" : "FAIL");
+	dbglog("Weather_Init: timecyc=%s (engine m_CurrentColours is SoT; Dir-column restore only, weathers2.dat not read)",
+	       g_baseLoaded ? "OK" : "FAIL");
 }
 
 
 // ============================================================
 // Update — called each frame after CTimeCycle::Update()
-// Blends game's m_CurrentColours with alternate timecyc values
+// m_CurrentColours is read-only here: Dir-column restore + A1 lift
 // ============================================================
 
 
@@ -102,8 +84,8 @@ void Weather_LogHour(const char *path, float time, int curSlot, int nextSlot,
 // SKY IS THE REFERENCE: this only RAISES the game's own grey overcast-day
 // sky colours toward a brighter blue-grey gradient. It never dims the sky
 // (every delta is positive), never touches exposure/timecycle ambient/Dir,
-// and never runs at night, on blue weather 0, inside a cutscene, under
-// legacyFaithful or in altTimecycEnable=1 mode.
+// and never runs at night, on blue weather 0, inside a cutscene or under
+// legacyFaithful.
 //
 // Gate inputs are the GAME's own m_CurrentColours (rewritten every frame by
 // CTimeCycle::CalcColoursForPoint before RenderScene_before calls us), so
@@ -236,21 +218,12 @@ Weather_OvercastSkyLift(void)
 
 void Weather_Update(void){
 	// A1 shared-gate reset FIRST: this function has several early returns
-	// (missing timecyc, special colour states, out-of-range weather id) and
-	// a stale gate would keep A2 (building ambient cap) / A4 (CF tint)
-	// engaged through the next night, interior or cutscene frame. The
-	// vanilla branch below re-computes it from the live sky each frame.
+	// (special colour states, out-of-range weather id) and a stale gate
+	// would keep A2 (building ambient cap) / A4 (CF tint) engaged through
+	// the next night, interior or cutscene frame. The tail below re-computes
+	// it from the live sky each frame.
 	g_bldSkyGate = 0.0f;
 	g_bldSkyRefL = 0.0f;
-
-	if(!g_altLoaded && !g_baseLoaded){
-		static bool s_loggedNoTimecyc = false;
-		if(!s_loggedNoTimecyc){
-			s_loggedNoTimecyc = true;
-			dbglog("[wx_skip] no timecyc loaded (weathers2=FAIL timecyc=FAIL) - override inactive");
-		}
-		return;
-	}
 
 	// Respect the game's special colour states: underwater (uses weather 20),
 	// tunnels and extra-colour interiors each replace the colour set with their
@@ -319,214 +292,32 @@ void Weather_Update(void){
 	float nextHour = (float)timecycleHours[curSlot+1];
 	float timeInterp = (time - curHour) / (nextHour - curHour);
 
-	// altTimecycEnable=0 (default): vanilla behavior. The weathers2.dat
-	// set-2 overwrite below forces g_currentBlend=1.0 and replaces the
-	// game's CColourSet ambient (near-black daytime) — skip the entire
-	// overwrite block so the game's own ambient/sky/water values flow
-	// through. EXCEPTION: directional. The game NEVER carries the timecyc
-	// Dir column into m_CurrentColours, so restore ONLY that colour from
-	// data\timecyc.dat (see Weather_ApplyDirColumn -> Weather__Dir*), or the
-	// Rockstar illumination scalar under WX_SUNLIGHT_SOURCE_ILLUMINATION.
-	if(!config || !config->altTimecycEnable){
-		static bool s_loggedDisabled = false;
-		if(!s_loggedDisabled){
-			s_loggedDisabled = true;
-			dbglog("[wx_amb] alt timecyc DISABLED (altTimecycEnable=0) - vanilla ambient in use");
-		}
-		if(g_baseLoaded){
-			Weather_ApplyDirColumn(g_baseTimecyc, oldW, newW, curSlot, nextSlot, timeInterp, wInterp);
-		}else{
-			static bool s_loggedNoBase = false;
-			if(!s_loggedNoBase){
-				s_loggedNoBase = true;
-				dbglog("[wx_skip] timecyc.dat unavailable - vanilla Dir-column restore skipped");
-			}
-		}
-		// A1: gated overcast-day sky lift (brighter/richer grey daytime sky;
-		// no-op gate = bit-identical). Runs before the receipt so [WxHour]
-		// and [SysDump] print the lifted values.
-		Weather_OvercastSkyLift();
-		Weather_LogHour("vanilla", time, curSlot, nextSlot, timeInterp, oldW, newW, wInterp, 0.0f);
-		return;
-	}
-	if(!g_altLoaded){
-		static bool s_loggedNoAlt = false;
-		if(!s_loggedNoAlt){
-			s_loggedNoAlt = true;
-			dbglog("[wx_skip] altTimecycEnable=1 but weathers2.dat failed to load - weather override inactive");
-		}
-		return;
-	}
-
-	// Get blend target from hash-based selector
-	// Use old weather type for selection (the "current" weather)
-	g_targetBlend = Weather_GetBlendFactor(oldW, curSlot);
-
-	// Always apply weathers2.dat (set 2) immediately. Weather_SelectSet now
-	// always returns WEATHER_SET_2, so g_targetBlend is always 1.0. The old
-	// slow lerp (* 0.01f) ramped g_currentBlend 0→1 over ~7.6s, leaving a
-	// startup transient where garages weren't yet black. Set directly instead.
-	g_currentBlend = g_targetBlend;
-
-	// If blend is negligible, skip override
-	if(fabs(g_currentBlend) < 0.01f && fabs(g_targetBlend) < 0.01f){
-		if(dbglog_throttle("wx_noblend"))
-			dbglog("[wx_skip] blend negligible (current=%.3f target=%.3f) - override skipped",
-			       g_currentBlend, g_targetBlend);
-		return;
-	}
-
-	// Read game's current interpolated colour set
-	extern CColourSet &CTimeCycle__m_CurrentColours;
-	CColourSet &tc = CTimeCycle__m_CurrentColours;
-
-	// Cache the game's original values for this frame. Blending in place from
-	// tc would, at t<1, blend from last frame's already-blended output and
-	// decay geometrically; always start from the original copy.
-	CColourSet orig = tc;
-
-	// Hour-interpolated alternate values for old and new weather
-	TimecycF altOld, altNew;
-	InterpTimecycEntry(oldW, curSlot, nextSlot, timeInterp, altOld);
-	InterpTimecycEntry(newW, curSlot, nextSlot, timeInterp, altNew);
-
-	// Blend game values with alternate values
-	float t = g_currentBlend;
-	float altR, altG, altB;
-
-	// Sky top
-	altR = altOld.skyTopR * (1.0f - wInterp) + altNew.skyTopR * wInterp;
-	altG = altOld.skyTopG * (1.0f - wInterp) + altNew.skyTopG * wInterp;
-	altB = altOld.skyTopB * (1.0f - wInterp) + altNew.skyTopB * wInterp;
-	tc.skyTopR = (short)(orig.skyTopR * (1.0f - t) + altR * t);
-	tc.skyTopG = (short)(orig.skyTopG * (1.0f - t) + altG * t);
-	tc.skyTopB = (short)(orig.skyTopB * (1.0f - t) + altB * t);
-
-	// Sky bottom
-	altR = altOld.skyBotR * (1.0f - wInterp) + altNew.skyBotR * wInterp;
-	altG = altOld.skyBotG * (1.0f - wInterp) + altNew.skyBotG * wInterp;
-	altB = altOld.skyBotB * (1.0f - wInterp) + altNew.skyBotB * wInterp;
-	tc.skyBotR = (short)(orig.skyBotR * (1.0f - t) + altR * t);
-	tc.skyBotG = (short)(orig.skyBotG * (1.0f - t) + altG * t);
-	tc.skyBotB = (short)(orig.skyBotB * (1.0f - t) + altB * t);
-	// Clamp to valid range (0-255)
-	if(tc.skyBotR < 0) tc.skyBotR = 0; if(tc.skyBotR > 255) tc.skyBotR = 255;
-	if(tc.skyBotG < 0) tc.skyBotG = 0; if(tc.skyBotG > 255) tc.skyBotG = 255;
-	if(tc.skyBotB < 0) tc.skyBotB = 0; if(tc.skyBotB > 255) tc.skyBotB = 255;
-
-	// Also clamp sky top
-	if(tc.skyTopR < 0) tc.skyTopR = 0; if(tc.skyTopR > 255) tc.skyTopR = 255;
-	if(tc.skyTopG < 0) tc.skyTopG = 0; if(tc.skyTopG > 255) tc.skyTopG = 255;
-	if(tc.skyTopB < 0) tc.skyTopB = 0; if(tc.skyTopB > 255) tc.skyTopB = 255;
-
-	// Ambient
-	altR = altOld.ambR * (1.0f - wInterp) + altNew.ambR * wInterp;
-	altG = altOld.ambG * (1.0f - wInterp) + altNew.ambG * wInterp;
-	altB = altOld.ambB * (1.0f - wInterp) + altNew.ambB * wInterp;
-	tc.ambientR = orig.ambientR * (1.0f - t) + (altR / 255.0f) * t;
-	tc.ambientG = orig.ambientG * (1.0f - t) + (altG / 255.0f) * t;
-	tc.ambientB = orig.ambientB * (1.0f - t) + (altB / 255.0f) * t;
-	// Clamp ambient (float, 0.0-1.0 range typically)
-	if(tc.ambientR < 0.0f) tc.ambientR = 0.0f; if(tc.ambientR > 1.0f) tc.ambientR = 1.0f;
-	if(tc.ambientG < 0.0f) tc.ambientG = 0.0f; if(tc.ambientG > 1.0f) tc.ambientG = 1.0f;
-	if(tc.ambientB < 0.0f) tc.ambientB = 0.0f; if(tc.ambientB > 1.0f) tc.ambientB = 1.0f;
-
-	// Directional: the timecyc Dir column has no CColourSet slot (+0x18 is
-	// ambient-before-brightness), so it is carried in Weather__Dir* instead.
-	if(WX_SUNLIGHT_SOURCE == WX_SUNLIGHT_SOURCE_ILLUMINATION){
-		// Rockstar source: one grey scalar for all three channels, no Dir
-		// column and no blend from the previous value (see WX_SUNLIGHT_SOURCE).
-		Weather_ApplyRockstarSunScalar();
+	// m_CurrentColours is the engine's own result for this frame
+	// (CTimeCycle::CalcColoursForPoint, run inside CTimeCycle::Update):
+	// timecyc.dat from the game dir wherever it sits, vanilla smog altitude
+	// blend included. We only restore the one column the game drops:
+	// directional. The game never carries the timecyc Dir column into
+	// m_CurrentColours, so restore ONLY that colour from data\timecyc.dat
+	// (see Weather_ApplyDirColumn -> Weather__Dir*), or the Rockstar
+	// illumination scalar under WX_SUNLIGHT_SOURCE_ILLUMINATION.
+	if(g_baseLoaded){
+		Weather_ApplyDirColumn(g_baseTimecyc, oldW, newW, curSlot, nextSlot, timeInterp, wInterp);
 	}else{
-		// Invariant: the Dir column blends only from its own previous value,
-		// never from ambient-before-brightness (that belongs to the Amb
-		// column); at the forced t=1.0 the base drops out, so the result is
-		// the pure alternate Dir.
-		const float dirBaseR = Weather__DirRed;
-		const float dirBaseG = Weather__DirGreen;
-		const float dirBaseB = Weather__DirBlue;
-		altR = altOld.dirR * (1.0f - wInterp) + altNew.dirR * wInterp;
-		altG = altOld.dirG * (1.0f - wInterp) + altNew.dirG * wInterp;
-		altB = altOld.dirB * (1.0f - wInterp) + altNew.dirB * wInterp;
-
-		// Sanity floor: Weather_SelectSet always picks set 2, so a zero/garbage
-		// Dir column (unparsed entry, bad data) in weathers2.dat would black out
-		// the sun light. Fall back to the previous good value (seeded from
-		// pDirect) and warn once. This never reads ambient: the Dir column
-		// blends only from its own previous value (L63/M2 contract).
-		if(!(altR > 0.0f) && !(altG > 0.0f) && !(altB > 0.0f)){
-			static bool s_loggedBadDir = false;
-			if(!s_loggedBadDir){
-				s_loggedBadDir = true;
-				dbglog("[wx_dir] bad Dir column (%.1f,%.1f,%.1f) w=%d/%d slot=%d - falling back",
-				       altR, altG, altB, oldW, newW, curSlot);
-			}
-			if(Weather__DirRed > 0.0f || Weather__DirGreen > 0.0f || Weather__DirBlue > 0.0f){
-				altR = Weather__DirRed   * 255.0f;
-				altG = Weather__DirGreen * 255.0f;
-				altB = Weather__DirBlue  * 255.0f;
-			}else if(pDirect){
-				altR = pDirect->color.red   * 255.0f;
-				altG = pDirect->color.green * 255.0f;
-				altB = pDirect->color.blue  * 255.0f;
-			}
+		static bool s_loggedNoBase = false;
+		if(!s_loggedNoBase){
+			s_loggedNoBase = true;
+			dbglog("[wx_skip] timecyc.dat unavailable - vanilla Dir-column restore skipped");
 		}
-
-		Weather__DirRed   = dirBaseR * (1.0f - t) + (altR / 255.0f) * t;
-		Weather__DirGreen = dirBaseG * (1.0f - t) + (altG / 255.0f) * t;
-		Weather__DirBlue  = dirBaseB * (1.0f - t) + (altB / 255.0f) * t;
-		// Clamp directional
-		if(Weather__DirRed < 0.0f) Weather__DirRed = 0.0f; if(Weather__DirRed > 1.0f) Weather__DirRed = 1.0f;
-		if(Weather__DirGreen < 0.0f) Weather__DirGreen = 0.0f; if(Weather__DirGreen > 1.0f) Weather__DirGreen = 1.0f;
-		if(Weather__DirBlue < 0.0f) Weather__DirBlue = 0.0f; if(Weather__DirBlue > 1.0f) Weather__DirBlue = 1.0f;
 	}
-	// The RpLight consumer needs the colour pushed explicitly.
-	Weather_SyncDirectionalLight();
-
-	// Sun core
-	altR = altOld.sunCoreR * (1.0f - wInterp) + altNew.sunCoreR * wInterp;
-	altG = altOld.sunCoreG * (1.0f - wInterp) + altNew.sunCoreG * wInterp;
-	altB = altOld.sunCoreB * (1.0f - wInterp) + altNew.sunCoreB * wInterp;
-	tc.sunCoreR = (short)(orig.sunCoreR * (1.0f - t) + altR * t);
-	tc.sunCoreG = (short)(orig.sunCoreG * (1.0f - t) + altG * t);
-	tc.sunCoreB = (short)(orig.sunCoreB * (1.0f - t) + altB * t);
-	if(tc.sunCoreR < 0) tc.sunCoreR = 0; if(tc.sunCoreR > 255) tc.sunCoreR = 255;
-	if(tc.sunCoreG < 0) tc.sunCoreG = 0; if(tc.sunCoreG > 255) tc.sunCoreG = 255;
-	if(tc.sunCoreB < 0) tc.sunCoreB = 0; if(tc.sunCoreB > 255) tc.sunCoreB = 255;
-
-	// Sun corona
-	altR = altOld.sunCoronaR * (1.0f - wInterp) + altNew.sunCoronaR * wInterp;
-	altG = altOld.sunCoronaG * (1.0f - wInterp) + altNew.sunCoronaG * wInterp;
-	altB = altOld.sunCoronaB * (1.0f - wInterp) + altNew.sunCoronaB * wInterp;
-	tc.sunCoronaR = (short)(orig.sunCoronaR * (1.0f - t) + altR * t);
-	tc.sunCoronaG = (short)(orig.sunCoronaG * (1.0f - t) + altG * t);
-	tc.sunCoronaB = (short)(orig.sunCoronaB * (1.0f - t) + altB * t);
-	if(tc.sunCoronaR < 0) tc.sunCoronaR = 0; if(tc.sunCoronaR > 255) tc.sunCoronaR = 255;
-	if(tc.sunCoronaG < 0) tc.sunCoronaG = 0; if(tc.sunCoronaG > 255) tc.sunCoronaG = 255;
-	if(tc.sunCoronaB < 0) tc.sunCoronaB = 0; if(tc.sunCoronaB > 255) tc.sunCoronaB = 255;
-
-	// NOTE: sun corona/core/streak config multipliers are applied once, in
-	// Weather_ApplySunConfig(). Do not scale them here or the effect doubles.
-
-	// Fog — clamp fogStart to valid range
-	float altFog = altOld.fogSt * (1.0f - wInterp) + altNew.fogSt * wInterp;
-	tc.fogStart = orig.fogStart * (1.0f - t) + altFog * t;
-	if(tc.fogStart < 0.0f) tc.fogStart = 0.0f;
-
-	// Low clouds
-	altR = altOld.lowCloudsR * (1.0f - wInterp) + altNew.lowCloudsR * wInterp;
-	altG = altOld.lowCloudsG * (1.0f - wInterp) + altNew.lowCloudsG * wInterp;
-	altB = altOld.lowCloudsB * (1.0f - wInterp) + altNew.lowCloudsB * wInterp;
-	tc.lowCloudsR = (short)(orig.lowCloudsR * (1.0f - t) + altR * t);
-	tc.lowCloudsG = (short)(orig.lowCloudsG * (1.0f - t) + altG * t);
-	tc.lowCloudsB = (short)(orig.lowCloudsB * (1.0f - t) + altB * t);
-	if(tc.lowCloudsR < 0) tc.lowCloudsR = 0; if(tc.lowCloudsR > 255) tc.lowCloudsR = 255;
-	if(tc.lowCloudsG < 0) tc.lowCloudsG = 0; if(tc.lowCloudsG > 255) tc.lowCloudsG = 255;
-	if(tc.lowCloudsB < 0) tc.lowCloudsB = 0; if(tc.lowCloudsB > 255) tc.lowCloudsB = 255;
-
-	Weather_LogHour("alt", time, curSlot, nextSlot, timeInterp, oldW, newW, wInterp, t);
+	// A1: gated overcast-day sky lift (brighter/richer grey daytime sky;
+	// no-op gate = bit-identical). Runs before the receipt so [WxHour]
+	// and [SysDump] print the lifted values.
+	Weather_OvercastSkyLift();
+	Weather_LogHour("vanilla", time, curSlot, nextSlot, timeInterp, oldW, newW, wInterp, 0.0f);
 }
 
-// W5 backport: altTimecycEnable gate + Dir-column restore.
-// RAGE-8 #3: selectable sun-light source (Dir column vs Rockstar illumination
-// scalar) - WX_SUNLIGHT_SOURCE at the top of this file.
+// Dir-column restore lives in weather_dir.cpp; the exp-19 alt-timecyc
+// overwrite (weathers2.dat set-2 blend into m_CurrentColours) was removed
+// (docs/reports/atmosphere-unification.md). RAGE-8 #3: selectable sun-light
+// source (Dir column vs Rockstar illumination scalar) - WX_SUNLIGHT_SOURCE
+// at the top of weather_internal.h.

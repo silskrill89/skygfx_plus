@@ -6,7 +6,9 @@
 #include "vehicle_env.h"
 #include "vehicle_specular.h"
 #include "vehicle_glass.h"
+#include "vehicle_system.h"	// ONE vehicle resolver (docs/reports/vehicle-unification.md)
 #include "depthPrepass.h"
+#include "sunShadow.h"		// sun-map caster batch (shadow overhaul lane)
 #include "texalpha.h"
 
 extern void *Glass_Vehicle;
@@ -20,11 +22,105 @@ extern float &CWeather__WetRoads;	// buildingPipe.cpp — 0..1 rain/wetness for 
 void vehLensGlassTint(int modelID, float *r, float *g, float *b, float *strength);
 void vehLensLightTint(int modelID, bool isTaillight, float *r, float *g, float *b,
 	float *lightBoost);
+// TOD night factor + geometry-side probe, both defined in vehicle_glass.cpp
+// (final-fixes-approval §3a). The factor is the ONE owner of the night law for
+// the lens boost ([VehLightTod] below reports the same value the upload used);
+// the probe returns the classifier's geoLightSide (+1 head, -1 tail, 0
+// unknown), cached per (material, geometry).
+float vehLightNightK(void);
+int vehLightSideProbe(RpAtomic *atomic, const RpMaterial *material);
 extern int VehShaders_GetLensPolicy(int modelID);
 extern const char *VehShaders_GetLensPolicyName(int modelID);
 extern bool IsVehicleCopByID(int modelID);	// vehicles.cpp
 extern bool IsVehicleTaxiByID(int modelID);	// vehicles.cpp
 extern int VehShaders_ClassifyPaintMarker(unsigned int rgb, int *outIdx);	// veh_shaders.cpp
+// Cabin/interior surface predicate - defined in vehicle_glass.cpp (same
+// predicate the glass classifier vetoes on; docs/reports/vehicle-cabin-dark.md).
+extern bool vehNameIsCabin(const char *n);
+
+static inline bool vehFinite(float v);   // defined below (finite-value filters)
+
+// ---------------------------------------------------------------------------
+// Vehicle headlight emitter (vehicle-lamp-lighting).
+//
+// SA never registers vehicle headlights in CPointLights: the vanilla headlight
+// "pool" is a flat CShadows decal on the ground plane, so a car's headlights
+// only ever exist on asphalt and never on the paint of the car parked next to
+// it. Every vehicle whose headlight lens is drawn at night therefore submits
+// ONE point light at its front bumper into the Forward+ cluster
+// (ForwardPlus_SubmitVehicleLight), which the next frame's CollectLights
+// appends after the game's own lamps. The light is vehicle-domain only
+// (intensity 0 -> the building/road upload drops it), so the accepted
+// road/building look does not move.
+//
+// Bounded and defensive: night-only (vehLightNightK >= 0.10, the same TOD law
+// the lens boost uses), keyed on the vehicle clump so the left/right lens
+// meshes collapse to one light, SEH-free pure reads of the clump frame LTM
+// (null-guarded, length-guarded, 1e-6 fallbacks), no game-struct access.
+static void
+vehSubmitHeadlightEmitter(RpAtomic *atomic, int side, float nightK)
+{
+	// Crash 2027-01-01_145118 (EIP=0x8D, night, VEH[1] AV READ fault=0x8D):
+	// this emitter reads game-owned clump/frame/LTM pointers during the
+	// vehicle draw. The null checks below reject the obvious bad cases, but a
+	// dangling clump/frame (or a transiently corrupt atomic) would still
+	// dereference garbage inside the RW macros / RwFrameGetLTM wrapper and can
+	// manifest as an arbitrary control-flow fault. SEH-fence the whole submit
+	// so a bad frame never takes down the game; the feature is opportunistic
+	// (one extra cluster light) and must never be a crash source.
+	if(!atomic) return;
+	if(!(nightK >= 0.10f)) return;      // daylight: traffic runs with lights off
+	if(side == -1) return;              // tail lens: no forward spill
+	if(!config || !config->forwardPlusEnable) return; // cluster is the only consumer
+	__try {
+		// Sanity-range the pointer before the first deref. Valid RW heap
+		// objects live well above the first 64K; a small integer (e.g. 0x8D)
+		// is never a real atomic/clump/frame.
+		if((unsigned int)atomic < 0x10000) return;
+		RpClump *clump = RpAtomicGetClump(atomic);
+		if(!clump || (unsigned int)clump < 0x10000) return;
+		RwFrame *vf = RpClumpGetFrame(clump);
+		if(!vf || (unsigned int)vf < 0x10000) return;
+		RwMatrix *ltm = RwFrameGetLTM(vf);
+		if(!ltm || (unsigned int)ltm < 0x10000) return;
+		// RW model axes: SA vehicle model space faces +Y (vehicle_glass.cpp:505),
+		// so world forward = ltm->up and world up = ltm->at.
+		float fx = ltm->up.x, fy = ltm->up.y, fz = ltm->up.z;
+		if(!vehFinite(fx) || !vehFinite(fy) || !vehFinite(fz)) return;
+		float fl = sqrtf(fx*fx + fy*fy + fz*fz);
+		if(!(fl > 1e-6f) || !(fl < 1e6f)) return;
+		fx /= fl; fy /= fl; fz /= fl;
+		float ux = ltm->at.x, uy = ltm->at.y, uz = ltm->at.z;
+		float ul = vehFinite(ux) && vehFinite(uy) && vehFinite(uz)
+		         ? sqrtf(ux*ux + uy*uy + uz*uz) : 0.0f;
+		if(ul > 1e-6f && ul < 1e6f){ ux /= ul; uy /= ul; uz /= ul; }
+		else { ux = 0.0f; uy = 0.0f; uz = 1.0f; }
+		if(!vehFinite(ltm->pos.x) || !vehFinite(ltm->pos.y) || !vehFinite(ltm->pos.z))
+			return;
+		// Front bumper, slightly above the vehicle origin (pos is at ground level).
+		const float x = ltm->pos.x + fx * 2.4f + ux * 0.70f;
+		const float y = ltm->pos.y + fy * 2.4f + uy * 0.70f;
+		const float z = ltm->pos.z + fz * 2.4f + uz * 0.70f;
+		// Warm-white headlight, brightness follows the same TOD factor the lens
+		// boost uses (0.55 day-lens .. 1.0 full night) and is uniform for every
+		// model - no per-model special case.
+		float scale = 0.55f + 0.45f * (nightK < 1.0f ? nightK : 1.0f);
+		const float er = 0.90f * scale, eg = 0.86f * scale, eb = 0.70f * scale;
+		ForwardPlus_SubmitVehicleLight(clump, x, y, z, fx, fy, fz, 16.0f, er, eg, eb);
+
+		static int s_submits = 0;
+		s_submits++;
+		if(dbglog_throttle("vehlamp")){
+			dbglog("[VehLamp] submits=%d gain=%.1f nightK=%.2f radius=%.1f col=(%.2f,%.2f,%.2f)",
+				s_submits, VEH_CLUSTER_LAMP_GAIN, nightK, 16.0f, er, eg, eb);
+			s_submits = 0;
+		}
+	} __except(EXCEPTION_EXECUTE_HANDLER) {
+		static int s_bad = 0;
+		if(++s_bad <= 4)
+			dbglog("[VehLamp] submit SEH-fenced (bad clump/frame) count=%d", s_bad);
+	}
+}
 
 // ---- finite-value filters for shader constants ----------------------------
 // Same idiom as buildingPipe.cpp (bldFinite/bldFiniteOr0) and
@@ -1408,12 +1504,18 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *ob
 	}
 
 	// Interior/garage dampening for ambient
-	extern bool CCullZones__PlayerNoRain(void);
 	extern int* CGame__currArea;
 	// Null guard matches uploadLights()/EnvPBR: a stale global reads as
 	// exterior, never faults.
 	bool isInterior = CGame__currArea && *CGame__currArea != 0;
-	bool isSheltered = CCullZones__PlayerNoRain() && !isInterior;
+	// vehicle-lamp-lighting (darkening-disable.md §2.7 residual 1): the
+	// position-dependent NO_RAIN darkening class is KILLED. isSheltered used
+	// CCullZones::PlayerNoRain() (tunnels/awnings/bridges/garages) to multiply
+	// the PBR vehicle ambient by 0.55, so cars went dark under cover while the
+	// road and peds beside them kept full light. Neutralised: false, the
+	// dampening block is deleted, CCullZones::PlayerNoRain() is no longer
+	// called here at all (vehicles now receive the same ambient as roads/peds).
+	const bool isSheltered = false;
 	// PBR floored ambient: main_xboxCar (c25 = sunAmb) consumes this as its
 	// ONLY ambient (amb = sunAmb * surfAmb * matCol), so the un-floored
 	// timecycle value left a vehicle unlit black while the world was lit.
@@ -1444,9 +1546,8 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_Xbox(RwResEntry *repEntry, void *ob
 			ambBeforeHardFloor.red, ambBeforeHardFloor.green, ambBeforeHardFloor.blue,
 			ambColor.red, ambColor.green, ambColor.blue);
 	if(isSheltered){
-		ambColor.red *= 0.55f;
-		ambColor.green *= 0.55f;
-		ambColor.blue *= 0.55f;
+		// KILLED (vehicle-lamp-lighting): was ambient x0.55 inside NO_RAIN
+		// volumes. isSheltered is a compile-time false; nothing here.
 	}
 	ambColor.red   = vehFiniteOr0(ambColor.red);
 	ambColor.green = vehFiniteOr0(ambColor.green);
@@ -2443,8 +2544,13 @@ vehBodyAlphaReceipt(const char *cls, int matA, int hasAlpha, int tac,
 // c22/c23 branch-boundary invalidate (Glass_Vehicle vs VehiclePBR_Modern).
 // ---------------------------------------------------------------------------
 // PS c22/c23 are shared device registers with TWO vehicle contracts:
-//   Glass_Vehicle       c22 = glassParams {tint rgb, opacity}
-//                       c23 = lightParams {isLight, lightBoost, tintStrength, 0}
+//   Glass_Vehicle       c22 = glassParams {tint rgb, opacity | LIGHT draws:
+//                                cover roughness in .w — alpha forced 1.0,
+//                                opacity unread on the light branch}
+//                       c23 = lightParams {isLight, lightBoost,
+//                                LENS-SPEC strength (was tintStrength, hard-0
+//                                on light draws), 0}; glass draws keep
+//                                c23.z = gtStr * glassFresnel
 //   VehiclePBR_Modern   main(): c22 = pbrParams {gloss, spec, specTint, metal}
 //                               c23 = paintNoise {wheel, noiseScale, edgeBlend, 0}
 //                       main_rubber(): c22 = tireParams {roughness, F0, tintR, tintG}
@@ -2758,6 +2864,14 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 	// Reflection profile resolved ONCE per draw (water-profile pattern); every
 	// env/reflection upload below reads this copy instead of config/literals.
 	const ReflectionProfile refl = ResolveReflectionProfile();
+	// ONE vehicle resolver (docs/reports/vehicle-unification.md): title style
+	// preset + sliders -> per-draw param block. MODERN (default) is the
+	// identity row (every gain 1.0, layers = config->vehPBRLayers), so every
+	// consumer below is bit-identical at the shipped defaults; ps2/xbox/vc/
+	// sa_classic apply the documented preset deltas. legacyFaithful never
+	// reaches this callback (the head forwards to the game's own callback).
+	VehParams vp;
+	Veh_ResolveParams(vp);
 	// envFresnel is NOT uploaded on this path: VehiclePBR_Modern main() never
 	// reads c1.x, and no PS bound here (main/Glass_Vehicle/main_rubber) reads
 	// COLOR1 (the VS c21.x rim), so the value had no consumer. The legacy Env
@@ -2778,8 +2892,8 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		//     of env content (energy-consistent; identical at intensity 1.0)
 		//   w vehEnvGlint (0..1): standalone Mobile-style sun glint, 0 = off
 		float chromeParams[4] = {
-			refl.chromeClearcoat,
-			refl.envSpecularityMult,
+			refl.chromeClearcoat * vp.clearcoatGain,	// c44.x (*1.0 = identity on modern)
+			refl.envSpecularityMult * vp.specGain,		// c44.y (*1.0 = identity on modern)
 			refl.strengthMode,
 			refl.envGlint
 		};
@@ -2947,6 +3061,77 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		}
 	}
 
+	// ---- Sun-map caster batch (shadow overhaul lane; report section 5) ----
+	// Mirrors buildingPipe.cpp's per-mesh M1 caster so VEHICLES cast into the
+	// sun map, not just buildings: depth-only draw of every opaque/cutout mesh
+	// of this atomic from the sun (sunShadow.cpp R32F map). Same geometry gate
+	// as the quarter-res prepass above (PBR VS, main camera, not spheremap)
+	// PLUS the prepass consumer gate: with no receiver depth (g_ssaoDepthTex)
+	// the composite can never run, so the caster draws would be pure waste.
+	// SunShadow_Enabled() is the master switch (shadowStyle umbrella /
+	// sunShadowEnable), so off is zero work. Begin saves VS c0-c3 (the camera
+	// WVP this callback uploaded at :2638), RT/DS/viewport/states/PS
+	// c210-c214; End restores all of it, so the main mesh loop below sees
+	// exactly the state this callback set up. The WVP and world matrix are
+	// recomputed locally (pure math, same values as :2638/:2639 - `transform`
+	// itself was overwritten with the world matrix for the c30 upload).
+	if(SunShadow_Enabled() && vehiclePBRVS && VehiclePBR_Modern && !gRenderingSpheremap
+	   && Scene.camera && (RwCamera*)RWSRCGLOBAL(curCamera) == Scene.camera
+	   && config
+	   && (config->depthPrepassEnable || config->ssaoEnable
+	       || config->smaaEnable || config->velocityBufferEnable)){
+		void *shadowPS = SunShadow_GetCasterPS();
+		if(shadowPS){
+			float casterWVP[16], casterWorld[16];
+			pipeGetComposedTransformMatrix(atomic, casterWVP);
+			vehSanitizeMatrix16(casterWVP);
+			pipeGetWorldMatrix(casterWorld);
+			vehSanitizeMatrix16(casterWorld);
+			RxD3D9InstanceData *di = (RxD3D9InstanceData *)(resEntryHeader + 1);
+			int scMeshes = 0;
+			for(int n = resEntryHeader->numMeshes; n--; di++){
+				RpMaterial *mat = di->material;
+				if(!mat) continue;
+				const char *texNameS = mat->texture ? mat->texture->name : "";
+				int surfTypeS = VehShaders_GetSurfaceType(texNameS);
+				bool hasAlphaS = di->vertexAlpha != 0 || mat->color.alpha != 255;
+				int modelIndexS = VehShaders_GetModelIndex(object);
+				const VehMeshClass mc = vehClassifyMesh(mat, texNameS, surfTypeS,
+				                                        hasAlphaS, di->vertexAlpha,
+				                                        modelIndexS, nodeName);
+				if(mc.skip) continue;
+				if(mc.path == VEHMESH_GLASS || mc.path == VEHMESH_LIGHT) continue;
+				int tacClsS = TAC_UNKNOWN;
+				if(config->texAlphaClassify && mat->texture && mat->texture->raster)
+					tacClsS = vehClassifyTextureAlpha(mat->texture);
+				const bool matPaintMarkerS = (mat->color.alpha == 16);
+				const bool matTranslucentS = (mat->color.alpha != 255 && !matPaintMarkerS);
+				int blendS = (di->vertexAlpha != 0) || matTranslucentS;
+				if(tacClsS == TAC_FADED) blendS = 1;
+				else if(tacClsS == TAC_OPAQUE || tacClsS == TAC_CUTOUT) blendS = 0;
+				if(blendS != 0) continue;
+				// s0 = this mesh's diffuse (the caster PS clips on its alpha
+				// for cutouts; stage 0 is unbound by SunShadow_* themselves).
+				vehDedupeTexture(&vehDedupe, mat->texture, 0);
+				if(SunShadow_Begin(casterWVP, casterWorld,
+				                   tacClsS == TAC_CUTOUT ? 1 : 0)){
+					vehBindPS(shadowPS, "sunshadow_veh_caster_ps");
+					D3D9Render(resEntryHeader, di);
+					vehBindPS(VehiclePBR_Modern, "vehpbr_ps_after_sunshadow");
+					SunShadow_End();
+					scMeshes++;
+				}
+			}
+			// The shadow binds dirtied the dedupe caches: reset exactly like
+			// the prepass bracket above so the main loop rebinds cleanly.
+			vehDedupeInit(&vehDedupe);
+			vehConstFamily = VEH_CONST_FAMILY_NONE;
+			if(scMeshes && dbglog_throttle("SunShadowVeh"))
+				dbglog("[SunShadow] veh atomic caster: meshes=%d drawn=%d",
+				       (int)resEntryHeader->numMeshes, scMeshes);
+		}
+	}
+
 	for(; numMeshes--; instancedData++){
 		material = instancedData->material;
 		if(!material)
@@ -3021,7 +3206,9 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 	// c28 (lit-colour floor, :1747); both are uploaded before the mesh loop,
 	// so all three paths inherit them. (VS c28 and PS c28 are separate
 	// register spaces.)
-	if((isGlassMesh || isLightMesh) && Glass_Vehicle){		float opacity = (float)material->color.alpha / 255.0f;
+	if((isGlassMesh || isLightMesh) && Glass_Vehicle){		// Resolver: glass opacity gain (vehGlassOpacity slider / style preset;
+		// MODERN = 1.0 -> exact material alpha/255 as before).
+		float opacity = (float)material->color.alpha / 255.0f * vp.glassOpacity;
 
 		// Glass_Vehicle is NOT a PBR shader: its c22 = glassParams and
 		// c23 = lightParams (see Glass_Vehicle.hlsl). Both sub-branches fill
@@ -3034,7 +3221,9 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// "never upload c22/c23 manually" rule targets the PBR shaders
 		// (VehiclePBR_Modern / buildingPBRPS), not this glass path.
 		float glassC22[3] = { 1.0f, 1.0f, 1.0f };	// tint rgb
-		float glassC23[3] = { 0.0f, 0.0f, 0.0f };	// isLight, lightBoost, tintStrength
+		float glassC23[3] = { 0.0f, 0.0f, 0.0f };	// isLight, lightBoost, lensSpecStrength
+		float coverRough = 0.0f;			// light draws: c22.w cover roughness
+									// (glass draws upload opacity instead)
 		if(isLightMesh){
 			float ltR, ltG, ltB, lightBoost;
 			// The getters already return the de-yellowed lens tints
@@ -3044,10 +3233,36 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			// :3747-3757).
 			vehLensLightTint(modelIndex, isTaillight, &ltR, &ltG, &ltB, &lightBoost);
 
-			// c22 = lens tint + opacity, c23 = {isLight, light boost,
-			// tint strength, 0}.
+			// Broken/damaged light guard: a missing texture (NULL raster) is
+			// substituted with gpWhiteTexture (vehicle_specular.cpp
+			// vehMaterialTexture), so the lens path samples WHITE and combines
+			// with full boost into a flat white blob. Keep lens hue but dim the
+			// INTERIOR (tint x0.18, boost <=0.25) so damaged lights read as dark
+			// lens-coloured glass, never flat white. Textured lights keep the
+			// normal emissive boost. Composition with the new cover spec
+			// (Glass_Vehicle light branch): this dim rides the tint exactly once;
+			// the spec lobe's white-tint floor lerp(1,tint,0.35) keeps >= ~0.71
+			// of the lobe, so a broken lens STILL catches the sun highlight
+			// (no double-dim), and its cover roughness goes 0.18 -> 0.45.
+			const bool lightTexMissing = vehMaterialTexMissing(material);
+			coverRough = 0.18f;	// intact cover: low-roughness glass/plastic
+			if(lightTexMissing){
+				ltR *= 0.18f; ltG *= 0.18f; ltB *= 0.18f;
+				lightBoost = min(lightBoost, 0.25f);
+				coverRough = 0.45f;	// broken cover: rougher, broader/dimmer lobe
+			}
+
+			// c22 = lens tint + COVER ROUGHNESS in .w (opacity is NOT read by
+			// the light branch — alpha is forced 1.0 in Glass_Vehicle — so .w
+			// is free on light draws), c23 = {isLight, light boost,
+			// LENS-SPEC STRENGTH, 0}.
+			// c23.z was hard-0 here (tintStrength had no light consumer); the
+			// shader now reads it as the cover GGX spec strength, driven by the
+			// existing slider vehGlassFresnel (the cover IS glass — sliders
+			// win; modern preset 1.0 = identity), x0.6 on a broken lens.
 			glassC22[0] = ltR; glassC22[1] = ltG; glassC22[2] = ltB;
-			glassC23[0] = 1.0f; glassC23[1] = lightBoost; glassC23[2] = 0.0f;
+			glassC23[0] = 1.0f; glassC23[1] = lightBoost;
+			glassC23[2] = vp.glassFresnel * (lightTexMissing ? 0.6f : 1.0f);
 			// Diagnostic: which path/tint the light mesh actually took. surf +
 			// matCol are what a future capture needs to decide the shared-atlas
 			// front/rear case (vehiclelights128 is one texture and its runtime
@@ -3086,6 +3301,50 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 						(unsigned)material->color.red, (unsigned)material->color.green, (unsigned)material->color.blue);
 				}
 			}
+			// [VehLightTod] - NEW line, own gate (final-fixes-approval §3a).
+			// [VehLight] and [VehPBRConst] above keep their exact formats
+			// (frozen contracts); this only adds the two fields the lens
+			// capture-first plan needs:
+			//   side   = geoLightSide value (+1 head, -1 tail, 0 unknown).
+			//            The side=0 count is the lenscrack/misclass evidence:
+			//            those lenses are split by the name / material-colour
+			//            hint instead of geometry.
+			//   nightK = the TOD factor the boost actually used (0 = day ->
+			//            boost byte-identical to the constant 1.5 / 1.2;
+			//            1 = full night -> tail 2.025, head 1.5).
+			// Bounded: first 8 receipts, then on a side/head/tail/nightK
+			// change after ~5 s, else one forced ~10 s summary (same
+			// vehReceiptGate shape as [VehLight]). nightK is quantised to
+			// 1/100 so the continuous timecycle interpolation does not
+			// re-arm the gate every frame.
+			{
+				static vehReceiptGate s_ltodGate = { 0, 0 };
+				static int s_ltodSide = 99, s_ltodHead = -1, s_ltodTail = -1;
+				static int s_ltodNightK = -1;
+				const float ltodNightK = vehLightNightK();
+				const int ltodSide = vehLightSideProbe(atomic, material);
+				const int ltodNightQ = (int)(ltodNightK * 100.0f + 0.5f);
+				const bool ltodChanged = (ltodSide != s_ltodSide
+					|| (isHeadlight ? 1 : 0) != s_ltodHead
+					|| (isTaillight ? 1 : 0) != s_ltodTail
+					|| ltodNightQ != s_ltodNightK);
+				if(s_ltodGate.armed(ltodChanged)){
+					s_ltodSide = ltodSide;
+					s_ltodHead = isHeadlight ? 1 : 0;
+					s_ltodTail = isTaillight ? 1 : 0;
+					s_ltodNightK = ltodNightQ;
+					dbglog("[VehLightTod] frame=%u model=%d side=%d head=%d tail=%d nightK=%.2f boost=%.2f tex='%s'",
+						RWSRCGLOBAL(renderFrame), modelIndex, ltodSide,
+						isHeadlight ? 1 : 0, isTaillight ? 1 : 0,
+						ltodNightK, lightBoost, texName ? texName : "");
+				}
+			}
+			// Vehicle-domain light source: a drawn headlight lens at night
+			// submits one cluster emitter at this vehicle's front bumper so
+			// neighbouring cars (and parked cars beside it) receive headlight
+			// spill - vanilla SA has no such light (only a ground decal).
+			vehSubmitHeadlightEmitter(atomic, vehLightSideProbe(atomic, material),
+			                          vehLightNightK());
 		}else{
 			float gtR, gtG, gtB, gtStr;
 			// Per-model policy: the cop blackout glass preset is kept only
@@ -3094,8 +3353,10 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			vehLensGlassTint(modelIndex, &gtR, &gtG, &gtB, &gtStr);
 
 			// c22 = glass tint + opacity, c23 = {0, 0, glass strength, 0}.
+			// Resolver: glassFresnel gain (vehGlassFresnel slider / style preset;
+			// MODERN = 1.0 -> exact gtStr as before).
 			glassC22[0] = gtR; glassC22[1] = gtG; glassC22[2] = gtB;
-			glassC23[0] = 0.0f; glassC23[1] = 0.0f; glassC23[2] = gtStr;
+			glassC23[0] = 0.0f; glassC23[1] = 0.0f; glassC23[2] = gtStr * vp.glassFresnel;
 			// [LensFinal] one receipt per run for the first classic cruiser and
 			// the first blacked-out model: the exact c22/c23 uploaded for this
 			// mesh and the single policy owner. Class/name come from
@@ -3131,7 +3392,15 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// glass/light mesh after any PBR paint / rubber mesh.
 		const bool glassConstForced = vehPBRConstFamilyEnter(&vehDedupe, &vehConstFamily,
 		                                                      VEH_CONST_FAMILY_GLASS);
-		vehDedupePBR(&vehDedupe, glassC22[0], glassC22[1], glassC22[2], opacity,
+		// ONE [Veh] receipt for the glass/lens route (same change-gated line as
+		// the opaque path; the resolver's glass gains are in the same line).
+		Veh_Receipt(vp, isLightMesh ? "light" : "glass",
+		            isLightMesh ? "light" : "glass", texName, 0, 0);
+		// c22.w register content: glass draws upload material opacity; light
+		// draws upload the cover roughness (opacity is unused on the light
+		// branch — alpha forced 1.0 — so .w is free there).
+		const float c22w = isLightMesh ? coverRough : opacity;
+		vehDedupePBR(&vehDedupe, glassC22[0], glassC22[1], glassC22[2], c22w,
 		             glassC23[0], glassC23[1], glassC23[2]);
 		// [VehPBRConst] bounded c22/c23 contract receipt (same vehReceiptGate:
 		// first 8, change after >=5 s, 60 s summary) - proves the tuple the
@@ -3152,7 +3421,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 				       (unsigned)RWSRCGLOBAL(renderFrame),
 				       isLightMesh ? "light" : "glass", texName ? texName : "",
 				       glassConstForced ? 1 : 0,
-				       glassC22[0], glassC22[1], glassC22[2], opacity,
+				       glassC22[0], glassC22[1], glassC22[2], c22w,
 				       glassC23[0], glassC23[1], glassC23[2], 0.0f);
 			}
 		}
@@ -3551,7 +3820,8 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// LF(4) * layerCfg.y so an unbound stage can never contribute.
 		// c46.z = 0: main_rubber has no env-cube consumer (BP cube is PBR paint/glass only). .w stays 0.
 		{
-			float layerCfg[4] = { (float)config->vehPBRLayers, (!isIndoor && g_iblTex) ? 1.0f : 0.0f, 0.0f, 0.0f };
+			// Resolver layer mask (style preset wins over config for ps2/xbox/vc/sa_classic; MODERN = config->vehPBRLayers).
+			float layerCfg[4] = { (float)vp.layers, (!isIndoor && g_iblTex) ? 1.0f : 0.0f, 0.0f, 0.0f };
 			RwD3D9SetPixelShaderConstant(46, layerCfg, 1);
 			// F1 (perf-verify): main_rubber writes c46.z=0 (no env cube), which
 			// clobbers the opaque per-atomic value - the next opaque mesh must
@@ -3584,7 +3854,10 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 
 		// Forward+ clustered point lights: bind the tile index texture (s5) and
 		// upload c45/c48-c111 — main_rubber reads all of these for street lights.
-		ForwardPlus_SetConstants();
+		// vehicle-lamp-lighting: the vehicle paths publish the SAME light list
+		// in the vehicle encoding (rgb*gain) so a street lamp / traffic signal
+		// that lights the scene also lights the tyre. Buildings keep gain 1.
+		ForwardPlus_SetConstantsGain(VEH_CLUSTER_LAMP_GAIN);
 
 		// Object ambient from timecycle (PS c24) — same source as the opaque path.
 		{
@@ -3623,15 +3896,18 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			RwD3D9GetRenderState(D3DRS_ALPHATESTENABLE, &savedATest);
 			alphaTestForced = true;
 			if(tacCls == TAC_CUTOUT){
+				// Resolver: wheel alpha clip reference (vehWheelClipAlpha slider /
+				// style preset; MODERN default 96 = 0x60 = the old literal).
+				const RwUInt32 wheelRef = (RwUInt32)vp.wheelClipRef;
 				RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONGREATER);
-				RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)0x60);
+				RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)wheelRef);
 				RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
 				RwD3D9SetRenderState(D3DRS_ALPHAFUNC, (RwUInt32)D3DCMP_GREATER);
-				RwD3D9SetRenderState(D3DRS_ALPHAREF, 0x60);
+				RwD3D9SetRenderState(D3DRS_ALPHAREF, wheelRef);
 				if(dev){
 					dev->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
 					dev->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
-					dev->SetRenderState(D3DRS_ALPHAREF, 0x60);
+					dev->SetRenderState(D3DRS_ALPHAREF, wheelRef);
 				}
 			}else{
 				RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONALWAYS);
@@ -3646,6 +3922,8 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		{
 			float wheelC22[4] = { tireRough, tireRefl, tireTR, tireTG };
 			float wheelC23[3] = { tireTB, dirtLevel, wearFactor };
+			// ONE [Veh] receipt for the rubber/wheel route (class + clip ref).
+			Veh_Receipt(vp, "rubber", renderingWheel ? "wheel" : "tire", texName, 0, 0);
 			vehWheelSpecReceipt("rubber", material->texture, rubberMatColRGBA,
 			                    rubberMatColSrc, wheelC22, wheelC23, NULL,
 			                    (dev && g_iblTex && !isIndoor) ? (const void*)g_iblTex : NULL,
@@ -3766,6 +4044,32 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			matColRGBA = { 1.0f, 1.0f, 1.0f, 1.0f };
 			RwD3D9SetPixelShaderConstant(REG_matCol, &matColRGBA, 1);
 		}
+		// ---- cabin tint floor (root-cause fix #3, docs/reports/vehicle-cabin-dark.md)
+		// SA cabin materials carry a near-black material colour: runtime
+		// [VehBlack] copcarla92interior128 matCol=(0.00,0.00,0.00) base=0.003
+		// (~0.07 gamma), vehicledash32 matCol=(0.00,0.00,0.00) base=0.000.
+		// The PBR base layer is texture * matCol(linear) * light, so that tint
+		// crushes the cabin texture to ~0.3 % linear = near-black, while the
+		// same texture on a body panel (matCol 1.0) is fully lit - the cabin is
+		// the only surface class that carries this byte. It is dark plastic,
+		// not a lighting signal: lift a near-black CABIN tint to neutral white
+		// so the texture (which already carries the cabin's grey) owns the
+		// colour. Only cabin-named meshes are touched, so the exterior/night
+		// look is byte-identical.
+		const bool cabinMesh = vehNameIsCabin(texName);
+		bool cabinTintLifted = false;
+		if(cabinMesh){
+			const float cabinTintMax = max(matColRGBA.red, max(matColRGBA.green, matColRGBA.blue));
+			// Resolver cabinLight threshold (vehCabinLight slider / style preset;
+			// MODERN default 0.05 = the old literal -> bit-identical).
+			if(!(cabinTintMax >= vp.cabinLight)){	// near-black or NaN -> texture owns colour
+				cabinTintLifted = true;
+				matColRGBA.red = 1.0f; matColRGBA.green = 1.0f; matColRGBA.blue = 1.0f;
+				matColRGBA.alpha = 1.0f;
+				RwD3D9SetPixelShaderConstant(REG_matCol, &matColRGBA, 1);
+				RwD3D9SetVertexShaderConstant(REG_matCol, &matColRGBA, 1);
+			}
+		}
 		surfProps.ambient = vehFiniteOr0(material->surfaceProps.ambient);
 		surfProps.diffuse = vehFiniteOr0(material->surfaceProps.diffuse);
 		// VS c20 only: VehiclePBR_Modern retired PS c0 (surfProps), so the old
@@ -3835,7 +4139,12 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// c22=(0.95,0.15,...) and the env/IBL mirroring the sky as flat tan
 		// patches with sharp blocky street content. Route interior-named
 		// textures into the same demotion the interior classes below get.
-		if(strstri(texName, "interior"))
+		// Broadened to the shared cabin predicate (vehNameIsCabin): "interior"
+		// alone missed the dash/seat/carpet/console textures (vehicledash32,
+		// copcarla seats), which fell through to CAR_BODY and got the body
+		// clearcoat + env mirror on a cabin surface. Same predicate as the
+		// glass veto and the alpha policy (docs/reports/vehicle-cabin-dark.md).
+		if(vehNameIsCabin(texName))
 			surfType = SURFACE_CAR_PLASTIC;
 		// Interior materials: make matte by default so they don't clash with reflections
 		if(surfType == SURFACE_CAR_PLASTIC || surfType == SURFACE_CAR_LEATHER || surfType == SURFACE_CAR_FABRIC)
@@ -3875,7 +4184,9 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			const int cg = (int)material->color.green;
 			const int cb = (int)material->color.blue;
 			const int lo = min(cr, min(cg, cb));
-			if(!(flags & rpGEOMETRYMODULATEMATERIALCOLOR) || lo >= 224){
+			// Resolver matteThreshold (vehMatteThreshold slider / style preset;
+			// MODERN default 224 = the old literal -> bit-identical).
+			if(!(flags & rpGEOMETRYMODULATEMATERIALCOLOR) || lo >= vp.matteThreshold){
 				unpaintedBodyTrim = true;
 				// Wheel-atomic trim (hub/wheel-cover plates textured with the
 				// shared body texture, e.g. vehiclegeneric256 on wheel=1
@@ -3887,12 +4198,29 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 				surfType = renderingWheel ? SURFACE_CAR_WHEEL : SURFACE_CAR_MATTE;
 			}
 		}
+		// Wheel-atomic rim/hub meshes that reach the main PBR path are not
+		// tires (tires take the rubber path and return earlier). They should
+		// read as metal (WHEEL BRDF + metallicness) rather than body paint when
+		// no explicit chrome promotion applies. Keeps chrome promotion below.
+		if(renderingWheel && !isTireMesh && surfType == SURFACE_CAR_BODY && !bodyPaintMarker)
+			surfType = SURFACE_CAR_WHEEL;
+
 		// Part C: chrome by atomic frame-name (bumper/trim/exhaust/...) OR
 		// material specular bit 3. AFTER the interior→MATTE conversion (so a
 		// "trim_*" frame beat matte — user's exact ask) and BEFORE the non-BODY
 		// BRDF override below (single promotion path). vehAutoChrome checked
 		// inside VehShaders_FrameNameIsChrome.
-		const bool frameChrome = VehShaders_FrameNameIsChrome(atomic);
+		// Chrome detection (docs/reports/vehicle-unification.md "Chrome
+		// detection"): the frame-name keyword walk is an ORDINATION signal, not
+		// a material property - it may promote only a material whose own class
+		// is unpainted hardware (Veh_ChromeAllowed), never car paint (carcols
+		// marker or paint-texture body), cabin, glass/lens, tire, dirt, rust,
+		// carbon or a modulate-coloured body panel. One predicate, one owner.
+		const bool frameNameChrome = VehShaders_FrameNameIsChrome(atomic);
+		const bool frameChrome = frameNameChrome &&
+			Veh_ChromeAllowed(surfType, texName, bodyPaintMarker, cabinMesh,
+			                  unpaintedBodyTrim,
+			                  (flags & rpGEOMETRYMODULATEMATERIALCOLOR) != 0);
 		if(frameChrome)
 			surfType = SURFACE_CAR_CHROME;
 		if(surfType != SURFACE_CAR_BODY){
@@ -3959,7 +4287,20 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		if(surfType == SURFACE_CAR_CHROME){
 			specular  = refl.chromeF0;
 			glossiness = refl.chromeGloss;
+			// Resolver chromeRoughness multiplier (vehChromeRoughness slider /
+			// style preset; MODERN 1.0 -> exact chromeGloss, branch not taken).
+			if(vp.chromeRoughMult != 1.0f){
+				glossiness = 1.0f - (1.0f - glossiness) * vp.chromeRoughMult;
+				if(!(glossiness >= 0.0f)) glossiness = 0.0f;
+				if(glossiness > 1.0f) glossiness = 1.0f;
+			}
 		}
+		// ONE [Veh] correlation receipt (docs/reports/vehicle-unification.md):
+		// change-gated on quantized params + route/class/tex pointer, 2 s
+		// throttle, 96 lines/session. Legacy tokens stay untouched.
+		Veh_Receipt(vp, "opaque", vehBrdfClassName(surfType), texName,
+		            (surfType == SURFACE_CAR_CHROME) ? 1 : 0,
+		            (surfType == SURFACE_CAR_CHROME) ? 1 : 0);
 
 		// Unified PBR upload (c22/c23 layout defined in pipeUploadPBR)
 		// c22 = {glossiness, specular, specTint, metallicness}
@@ -3968,7 +4309,9 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// paint mesh that follows a window/lens draw in the same atomic
 		// always re-uploads its own c22/c23 instead of reusing the cache.
 		vehPBRConstFamilyEnter(&vehDedupe, &vehConstFamily, VEH_CONST_FAMILY_PBR);
-		vehDedupePBR(&vehDedupe, glossiness, specular, specularTintR * (1.0f - metallicness), metallicness,
+		// Resolver paint gloss gain (style preset; MODERN/identity 1.0 -> exact
+		// glossiness as before). The shader saturates c22.x, so >1 is bounded.
+		vehDedupePBR(&vehDedupe, glossiness * vp.glossGain, specular, specularTintR * (1.0f - metallicness), metallicness,
 		             (float)renderingWheel, noiseScale, edgeBlend);
 
 		// PBR textures via RW (not raw D3D9)
@@ -4036,7 +4379,8 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// [0..0.4]; the shader treats 1.0 = default env-reflection strength.
 		// The reflection profile owns the [0..0.4] -> [0..1] normalization
 		// (envIntensityScale), so the slider max maps to the old default.
-		float envEff = refl.EnvIntensity();
+		// Resolver env gain (style preset; MODERN/identity 1.0 -> exact value).
+		float envEff = refl.EnvIntensity() * vp.envGain;
 		// Part B: chromeEnvBoost folds into the SAME c3.x upload (per-mesh,
 		// inside this block) when the BRDF resolved to CHROME — no new
 		// register, no second upload site.
@@ -4072,7 +4416,8 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		// (sharedConstsClobbered) - otherwise the next paint mesh would run
 		// with c46.x=0, i.e. ALL PBR layers disabled.
 		if(!opaqueConstsDone || sharedConstsClobbered){
-			float layerCfg[4] = { (float)config->vehPBRLayers, (!isIndoor && g_iblTex) ? 1.0f : 0.0f, (envCube != NULL) ? 1.0f : 0.0f, 0.0f };
+			// Resolver layer mask (style preset wins over config for ps2/xbox/vc/sa_classic; MODERN = config->vehPBRLayers).
+			float layerCfg[4] = { (float)vp.layers, (!isIndoor && g_iblTex) ? 1.0f : 0.0f, (envCube != NULL) ? 1.0f : 0.0f, 0.0f };
 			RwD3D9SetPixelShaderConstant(46, layerCfg, 1);
 		}
 		if(dev && g_iblTex){
@@ -4113,7 +4458,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			bool iblOn = (dev && g_iblTex && !isIndoor);
 			// bit4 is the IBL blend layer (skygfx.h vehPBRLayers docs;
 			// VehiclePBR_Modern decodes it as LF(4)) - bit2 is sun/spec.
-			bool iblLayer = (config->vehPBRLayers & 16) != 0;
+			bool iblLayer = (vp.layers & 16) != 0;
 			float envTerm = envEff * fxParams.shininess * (envTexOn ? 1.0f : 0.0f);
 			float maskTerm = maskOn ? refl.envMask : 0.0f;
 			float iblTerm = (iblOn && iblLayer) ? 1.0f : 0.0f;
@@ -4121,7 +4466,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			// layer1 = diffuse * IN.color * lB0. With bit0 off (or a black
 			// paint colour) the body reads black however much env/IBL is
 			// bound, and the env-only test below could never report it.
-			bool baseOn = (config->vehPBRLayers & 1) != 0;
+			bool baseOn = (vp.layers & 1) != 0;
 			float baseTerm = baseOn ? max(matColRGBA.red,
 				max(matColRGBA.green, matColRGBA.blue)) : 0.0f;
 			// vehReceiptGate: first 8 discriminator hits, then on a
@@ -4132,7 +4477,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			static const char *s_blkTex = NULL;
 			static int s_blkSurf = -1, s_blkEnv = -1, s_blkMask = -1;
 			static int s_blkIbl = -1, s_blkLayers = -1, s_blkBase = -1;
-			const int blkLayers = (int)config->vehPBRLayers;
+			const int blkLayers = (int)vp.layers;
 			const bool blkChanged = (texName != s_blkTex || surfType != s_blkSurf
 				|| (envTexOn ? 1 : 0) != s_blkEnv
 				|| (maskOn ? 1 : 0) != s_blkMask
@@ -4158,7 +4503,7 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 				       glossiness, specular, specularTintR * (1.0f - metallicness), metallicness,
 				       (float)renderingWheel, noiseScale, edgeBlend,
 				       envEff, fxParams.shininess, maskOn ? 1 : 0,
-				       config->vehPBRLayers, iblOn ? 1 : 0, baseTerm,
+				       vp.layers, iblOn ? 1 : 0, baseTerm,
 				       matColRGBA.red, matColRGBA.green, matColRGBA.blue);
 			}
 		}
@@ -4190,7 +4535,10 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 
 		// Forward+ clustered point lights: bind the tile index texture (s5) and
 		// its POINT/CLAMP sampler. Lights arrive as PS constants c48-c111.
-		ForwardPlus_SetConstants();
+		// vehicle-lamp-lighting: vehicle encoding (rgb*gain) - the parity law:
+		// every light that lights the road/scene lights the car paint + its
+		// specular through the same ClusterResolve2/ClusterDiffuse path.
+		ForwardPlus_SetConstantsGain(VEH_CLUSTER_LAMP_GAIN);
 
 		// Object ambient from timecycle (PS c24) — use the same ambient as the
 		// building PBR pipe (GetTimecycleAmbient), which is the proven working
@@ -4220,10 +4568,12 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		//       samples maskTex (s2) behind this flag, so a missing mask must
 		//       read as "off" rather than multiply by an unbound sampler.
 		if(!opaqueConstsDone){
+			// Resolver wet gain (style preset: ps2 0 = dry, xbox 0.6, sa 0.5,
+			// vc 0.25, modern 1.0 = exact config->vehWetEnv behaviour).
 			float iblAmbient[4] = {
 				isIndoor ? 0.0f : refl.iblAmbientWeight,
 				refl.envFallback,
-				vehWetClamp(refl.wetEnv > 0.0f ? CWeather__WetRoads : 0.0f),
+				vehWetClamp((refl.wetEnv > 0.0f ? CWeather__WetRoads : 0.0f) * vp.wetGain),
 				(refl.envMask > 0.0f && CarPipe::reflectionMask) ? 1.0f : 0.0f
 			};
 			RwD3D9SetPixelShaderConstant(20, iblAmbient, 1);
@@ -4536,6 +4886,37 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 			bodyAlphaClass = "demoted";
 			bodyAlphaVerdict = "demoted-blend";
 		}
+		// ---- cabin alpha policy (root-cause fix #2, docs/reports/vehicle-cabin-dark.md)
+		// Cabin geometry is SOLID: its material alpha byte is an SA DFF
+		// artifact (0/16/32/48), never translucency. Before this arm the
+		// dash ran blend=1 with PS alpha = texture alpha (runtime
+		// [VehGlass2] demoted-glass draw tex='vehicledash32' matA=0 TAC=FADED
+		// blend=1 shaderAlpha=0.00) = a translucent cabin surface blended over
+		// the dark interior, and cabin textures carrying A32/A48 went to the
+		// window shader. Force the opaque output-alpha-1 contract (same as
+		// TAC_OPAQUE) for every cabin mesh. The entry alpha TEST is left
+		// untouched so a genuine cutout (instrument dial / spoke mask) keeps
+		// its holes instead of turning into a solid quad.
+		if(cabinMesh){
+			blendOn = 0;
+			shaderAlpha = 1.0f;
+			bodyAlphaClass = "cabin";
+			bodyAlphaVerdict = "cabin-solid";
+		}
+		// [VehInterior] receipt (throttled 2 s, first cabin draw of the window):
+		// proves the cabin fix in one line - tintLifted=1 + matCol white for a
+		// near-black cabin tint, blend=0 shaderAlpha=1.00 for a solid cabin.
+		// Pre-fix the same draws logged [VehBlack] base=0.000/0.003 and
+		// [VehGlass2] demoted-glass blend=1 shaderAlpha=0.00.
+		if(cabinMesh && dbglog_throttle("VehInterior")){
+			dbglog("[VehInterior] tex='%s' surf=%d matA=%d TAC=%s tintSrc=(%d,%d,%d) tintLifted=%d "
+			       "matCol=(%.3f,%.3f,%.3f) blend=%d shaderAlpha=%.2f atest=entry",
+			       texName ? texName : "", surfType, material->color.alpha,
+			       vehAlphaClassName(texAlphaClass),
+			       (int)matColSrc.red, (int)matColSrc.green, (int)matColSrc.blue,
+			       cabinTintLifted ? 1 : 0,
+			       matColRGBA.red, matColRGBA.green, matColRGBA.blue, blendOn, shaderAlpha);
+		}
 		// ---- alpha-test policy for the classified draw ---------------------
 		// CUTOUT is a binary 0/255 mask: enable the test (GREATER at a mid
 		// ref) so its holes are discarded instead of blended. OPAQUE has no
@@ -4577,7 +4958,17 @@ CCustomCarEnvMapPipeline__CustomPipeRenderCB_EnvPBR(RwResEntry *repEntry, void *
 		                    hasAlpha ? 1 : 0, texAlphaClass, blendOn ? 1 : 0,
 		                    texName, bodyAlphaVerdict);
 		{
-			float alphaP[4] = { 0.0f, 0.0f, 0.0f, shaderAlpha };
+			// Resolver block (VehiclePBR_Modern.hlsl c43): x = chromeTextureDetail
+			// (metal albedo detail 0..1), y = metal class flag (1 = SURFACE_CAR_CHROME),
+			// z = rimGain, w = shaderAlpha (unchanged). Paint/wheels carry x/y with
+			// the metal flag 0 -> the shader's metal terms are multiplied by 0, so
+			// every non-chrome draw is bit-identical to the pre-resolver output.
+			float alphaP[4] = {
+				vp.chromeTexDetail,
+				(surfType == SURFACE_CAR_CHROME) ? 1.0f : 0.0f,
+				vp.rimGain,
+				shaderAlpha
+			};
 			RwD3D9SetPixelShaderConstant(43, alphaP, 1);
 		}
 		// [VehGlass2] what the demoted-glass draw actually got: the final

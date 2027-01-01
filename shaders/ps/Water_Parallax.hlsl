@@ -710,20 +710,29 @@ float WaterSoftIsec(float thickness, float range)
 // Analytic wave-slope gate. waveNormal (TEXCOORD6) is the UNIT Gerstner normal
 // from Water_VS: XY is the slope direction, |XY| the slope magnitude. On a flat
 // plane (waterWaveHeight = 0) the VS emits exactly (0,0,1) -> |XY| = 0 -> this
-// is exactly 0, so every multiplier built from it below is exactly 1.0 and the
-// flat-water output stays bit-identical to the pre-feature shader. saturate
-// keeps a hugely steep normal from over-driving the foam; the gain maps the
-// real slopes (amp * k, a few 1e-2) onto 0..1.
+// is exactly 0, so every SLOPE-boosted multiplier built from it below is
+// exactly 1.0 (the flat-water slope response stays bit-identical to the
+// pre-feature shader; the foam NOISE breakup in WaterFoamWave is deliberately
+// always-on now - see water-foam-blend). saturate keeps a hugely steep normal
+// from over-driving the foam; the gain maps the real slopes (amp * k, a few
+// 1e-2) onto 0..1.
 float WaterWaveSlope(float3 waveNormal)
 {
     return saturate(length(waveNormal.xy) * 8.0);
 }
 
 // Foam whitecap modulation: steeper analytic waves -> more foam, broken up by
-// a small world-anchored noise instead of a solid band. Multiplicative and
-// IDENTITY-EXACT on flat water: slope = 0 -> the boost term is exactly 0 and
-// the lerp returns exactly 1.0, so foam * 1.0 is bit-identical. All existing
-// guards in the callers are untouched; this only scales their result.
+// a small world-anchored noise instead of a solid band.
+// water-foam-blend: the noise breakup is now ALWAYS on. It used to be gated by
+// slopeT, so on flat water (waterWaveHeight = 0 -> slopeT = 0) the lerp
+// returned exactly 1.0 and the shore band rendered as a solid smooth white
+// strip ("pasted white paint" - the 07:19 dawn complaint). The breakup now
+// runs at every slope: 0.55 + 0.90*nz (range 0.55..1.45, MEAN ~1.0), giving
+// the band lacy texture and soft, noise-dithered edges that melt into the
+// water colour while keeping the night (23-05) average foam level unchanged.
+// The slope BOOST stays gated ((1 + 0.8*slopeT) is exactly 1.0 on flat
+// water), so WaterWaveSlope keeps its documented flat-plane semantics
+// and wave crests still read as extra foam on top of the breakup.
 float WaterFoamWave(float3 waveNormal, float2 worldXY, float time)
 {
     float slopeT = WaterWaveSlope(waveNormal);
@@ -733,7 +742,7 @@ float WaterFoamWave(float3 waveNormal, float2 worldXY, float time)
     // needRT && g_foamTex && causOn) - fetching a possibly-unbound sampler is
     // exactly what the s2/clipPlanes.z guard avoids.
     float nz = NoiseValueNoise(nuv);
-    float breakup = lerp(1.0, 0.6 + 0.8 * nz, slopeT);
+    float breakup = lerp(0.55 + 0.90 * nz, 0.70 + 0.90 * nz, slopeT);
     return (1.0 + 0.8 * slopeT) * breakup;
 }
 
@@ -842,6 +851,10 @@ float WaterRefractValid(float2 rawUV, float waterViewZ)
 // scroll (c17.z speed); the RGB dispersion is folded into the call-site warm
 // tint. Callers gate the result by tier >= 2 + day + the shallow band;
 // c17.y = 0 -> exactly 0 (pre-feature bit-identical).
+// water-foam-blend: the sharpen is SOFTENED (see the constants below) and the
+// term is trimmed to 0.5 - the shipped Cry constants threshold the ridged web
+// at n.x > 0.824 and square it, i.e. near-binary white lace with hard edges
+// that composited as white paint on a bright frame.
 float WaterCaustics(float2 wxy, float time, float speed)
 {
     float2 uv = wxy * 0.065 + float2(0.028, -0.017) * (time * speed);
@@ -853,9 +866,14 @@ float WaterCaustics(float2 wxy, float time, float speed)
     float2 fp = float2(length(ddx(uv)), length(ddy(uv))) * 256.0;
     float aliasFade = 1.0 - saturate((max(fp.x, fp.y) - 1.5) / 3.0);
     float2 n = tex2D(foamTex, uv).gb;
-    float c = saturate(5.65 * n.x - 4.66);   // Cry sharpen
-    c = c * c;                               // Cry squaring
-    return c * (0.55 + 0.45 * n.y) * aliasFade;   // second baked scale = breakup
+    // Softened sharpen (water-foam-blend): 5.65/-4.66 (threshold n.x > 0.824,
+    // ramp width 0.177) -> 2.5/-1.5 (threshold 0.60, width 0.40, ~2.3x
+    // gentler). Same lace STRUCTURE, but the ridges fade in gradually instead
+    // of snapping to white; the 0.5 trim caps the term so caustics read as a
+    // subtle subsurface shimmer layer even at full shallow-band coverage.
+    float c = saturate(2.5 * n.x - 1.5);
+    c = c * c;                               // squared falloff (softer ramp)
+    return c * (0.55 + 0.45 * n.y) * aliasFade * 0.5;
 }
 
 // SSS crest scatter (Cry Water.cfx:1202-1210): refract += SSS * EdotL^2 *
@@ -1171,13 +1189,30 @@ float4 WaterLayerUVs(float2 base, float time)
                   base * profileParams0.y + float2(profileParams1.x, profileParams1.y) * time);
 }
 
-// White-foam modulation shared by every foam band (kept in this order so the
-// multiply chain is bit-identical): body contract, night gate, wave breakup.
+// Soft response curve for the white foam term (water-foam-blend pass). The
+// band used to reach the composite as raw additive white, so on a mid-bright
+// frame (07:19 dawn) foam + caustics + spec stacked past 1.0 and the band
+// clipped to a flat white plate with hard edges. The knee is identity below
+// 0.30 - night frames (gate 0.40 * gain 0.65 * shore 1.45 * band <= ~0.38)
+// land at or just above it, so the 23-05 golden-reference night foam only
+// moves a few percent - and rolls off above with an asymptote of 0.55: even a
+// full-strength day band adds at most ~0.55 of the foam colour, keeps its
+// internal noise contrast, and blends into the water instead of painting it.
+float WaterFoamSoft(float foam)
+{
+    float x = max(foam, 0.0);
+    float knee = max(x - 0.30, 0.0);
+    return min(x, 0.30) + 0.25 * (1.0 - exp2(-3.0 * knee));
+}
+
+// White-foam modulation shared by every foam band: body contract, night
+// gate, wave/noise breakup, then the soft response curve.
 float WaterFoamModulate(float band, float bodyFoam, float3 waveNormal,
                         float2 worldXY, float time)
 {
-    return band * bodyFoam * WaterFoamGate()
-         * WaterFoamWave(waveNormal, worldXY, time);
+    float foam = band * bodyFoam * WaterFoamGate()
+               * WaterFoamWave(waveNormal, worldXY, time);
+    return WaterFoamSoft(foam);
 }
 
 // Foam band shared by every style. The band is a WINDOW on the shore fade

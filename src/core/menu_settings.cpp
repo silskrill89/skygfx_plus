@@ -37,9 +37,13 @@ static const char *const s_bloomQ[]      = { "Low (0)", "Medium (1)", "High (2)"
 static const char *const s_treeFx[]      = { "Off (0)", "PC (1)", "PC+ (2)", "Console (3)", NULL };
 // [Effects] stack tier (fireFxTier, clamp 0..3)
 static const char *const s_fxTier[]      = { "Off (0)", "Billboard (1)", "Flipbook (2)", "Raymarch (3)", NULL };
+// SSAO debug view (ssaoDebugView, clamp 0..2) — see docs/reports/ssao-integration.md
+static const char *const s_ssaoDebug[]   = { "Off (apply to scene)", "AO buffer only", "Bypass", NULL };
 // [Shadows] settings surface (shadowMode/filterQuality/blendMode + per-type
 // overrides). Labels are the parser's documented meanings (main.cpp clamps).
 static const char *const s_shadowMode[]  = { "Off (0)", "Legacy (1)", "Contract (2)", "Map (3)", NULL };	// base 0
+static const char *const s_shadowStyle[] = { "Auto", "Legacy", "Modern", "MCLA", "GTA IV", "GTA V", NULL };	// base 0
+static const char *const s_shadowCluster[] = { "Off", "Projected (stencil)", "Small map", NULL };	// base 0
 static const char *const s_shadowFilt[]  = { "Raw / no PCF (0)", "PCF (1)", "Soft PCF (2)", NULL };	// base 0
 static const char *const s_shadowBlend[] = { "Auto (0)", "Force multiply (1)", "Force source-alpha (2)", NULL };	// base 0
 static const char *const s_shadowForce[] = { "Follow (default -1)", "Force off (0)", "Force on (1)", NULL };	// base -1
@@ -76,6 +80,30 @@ static void UiPresetRowEdit(void)
 	if(dbglog_throttle("UISkin.apply"))
 		dbglog("[UISkin] applied customSkinning=%d ui_preset=\"%s\"",
 			config->customSkinning, config->uiPreset);
+}
+
+// ============================================================
+// reflectionMode row (parity sweep, docs/reports/menu-parity-gtav.md)
+//
+// The INI key reflectionMode has NO Config field: readIniFile parses it
+// straight into vehicle_env.cpp's s_reflectionMode through
+// vehiclePipe_setReflectionMode (Off/Specular/Balanced/Full, "" = Full),
+// and saveConfigTo writes it back from vehiclePipe_getReflectionMode.
+// The row therefore edits a proxy int that is re-read from the getter on
+// every GetSettingRows() rebuild (same pattern as s_uiPresetIndex above),
+// and its onEdit pushes the proxy through the same setter the parser uses.
+// ============================================================
+int s_reflectionModeProxy = 3;	// REFLECTION_MODE_FULL = the parser default
+static const char *const s_reflectionModeNames[] = { "Off", "Specular", "Balanced", "Full", NULL };
+
+static void
+ReflectionModeRowEdit(void)
+{
+	vehiclePipe_setReflectionMode(s_reflectionModeProxy);
+	if(dbglog_throttle("reflmode_row"))
+		dbglog("[Menu] reflectionMode -> %d (%s)", s_reflectionModeProxy,
+			(s_reflectionModeProxy >= 0 && s_reflectionModeProxy <= 3)
+				? s_reflectionModeNames[s_reflectionModeProxy] : "?");
 }
 
 static std::vector<SettingRow>
@@ -158,10 +186,10 @@ BuildSettingRows(void)
 	// --- Effects: the master switchboard. One row per switchable effect;
 	// the comment names the tab that carries that effect's detail sliders.
 	G("Main", "Effects");
-	rEo("ui_preset", "UI look", &s_uiPresetIndex, s_uiPresetNames, 0, UiPresetRowEdit,
-		"UI look preset (name-based; missing/unknown falls back to SA).\n"
-		"SA = San Andreas (default). V = GTA V look.\n"
-		"Stored as ui_preset in the active INI; customSkinning is reported in the receipt.");
+	// (ui_preset row removed 2026-12-31, menu-parity sweep: UI look is not an
+	// effect and its one home is UISettings > "UI style" - the duplicate here
+	// was one of the 14 intentionally-duplicated keys and made the switchboard
+	// group read wrong. Same key/pointer/onEdit; nothing else referenced it.)
 	rW("ssaoEnable", "SSAO", &config->ssaoEnable);			// mirror: SSAO tab
 	rW("smaaEnable", "SMAA", &config->smaaEnable);			// mirror: SMAA tab
 	rW("fxaaEnable", "FXAA3", &config->fxaaEnable);			// mirror: SMAA tab
@@ -305,22 +333,22 @@ BuildSettingRows(void)
 		"1 = unbind stale VS/PS in myDefaultCallback before a default-pipeline\n"
 		"atomic draws (RW value-compare caches otherwise inherit the previous\n"
 		"pass's shader). 0 = legacy behaviour.");
-	// Cloud render-state granular sub-fixes (2026-11-28): each is an
-	// independent on/off; no single switch can disable cloud correctness.
-	// Dedicated Effects > Clouds section (user m3384) — all six rows live there.
-	G("Clouds", "Render-state hygiene");
-	rWn("cloudNoiseFix", "Noise field (s9)", &config->cloudNoiseFix,
-		"1 = s9 noise bind / SkyNoise upload once per frame. 0 = disable ONLY this sub-fix.");
-	rWn("cloudFilterFix", "Linear filtering", &config->cloudFilterFix,
-		"1 = LINEAR texture filter (removes hard alpha edges). 0 = disable ONLY this sub-fix.");
-	rWn("cloudAlphaFix", "Alpha-test fringe", &config->cloudAlphaFix,
-		"1 = ALWAYS alpha-test / ref 0 (preserves soft fringe). 0 = disable ONLY this sub-fix.");
-	rWn("cloudFogFix", "Fog off", &config->cloudFogFix,
-		"1 = fog off (stops far clouds dissolving). 0 = disable ONLY this sub-fix.");
-	rWn("cloudStage0Fix", "Stage-0 + shader hygiene", &config->cloudStage0Fix,
-		"1 = stage-0 raster save/restore + PS/VS neutralize. 0 = disable ONLY this sub-fix.");
-	rWn("cloudZFix", "Depth guard", &config->cloudZFix,
-		"1 = ZENABLE/ZFUNC three-layer disagreement guard. 0 = disable ONLY this sub-fix.");
+	// Cloud system (2026-12-31 unification, docs/reports/cloud-system.md §6/§9):
+	// one master switch + style selector. Per-fix nodes removed (baked in).
+	G("Clouds", "Cloud system");
+	rWn("cloudsEnable", "Cloud system on", &config->cloudsEnable,
+		"The one switch for the whole cloud system (render-state hygiene + SkyGFX noise layer).\n"
+		"0 = vanilla inherited states (minimal leak repair).\n"
+		"The former per-fix keys are part of the system now and are ignored. Live next frame.");
+	{
+		static const char *const s_cloudStyle[] = { "vanilla", "skygfx", "blend", NULL };
+		rEn("cloudStyle", "Cloud style", &config->cloudStyle, s_cloudStyle, 0,
+			"How vanilla clouds are drawn: vanilla = untouched fixed-function,\n"
+			"skygfx = SkyGFX noise/erosion layer over vanilla sprites (default),\n"
+			"blend = mix by Cloud blend. Live at the next cloud draw.");
+	}
+	rF("cloudBlend", "Cloud blend", &config->cloudBlend, 0.0f, 1.0f);
+	rS8("disableClouds", "Disable vanilla clouds (startup)", &disableClouds);
 	// m0970 bisect lane — render-state systems that were compiled ON with no
 	// gate at all. Every default is 1 (= current behaviour), so nothing
 	// renders differently until one is switched off. Turn them off one at a
@@ -329,18 +357,6 @@ BuildSettingRows(void)
 	// shadowContractEnable moved to the Shadows section (one home for the
 	// whole shadow family).
 	G("Shields", "Render-state bisect levers");
-	rWn("spriteStateShield", "Sprite state shield (4-state)", &config->spriteStateShield,
-		"Gates the per-draw ALPHAFUNC/ALPHAREF/SEPARATEALPHA/COLORWRITEENABLE "
-		"normalisation inside coronaDrawRawShield (the blend force has its own "
-		"row below). 0 = skip those four writes. Bisect lever.");
-	rWn("coronaBlendShield", "Corona blend shield", &config->coronaBlendShield,
-		"Gates the ALPHABLENDENABLE/SRCBLEND/DESTBLEND/ZWRITE/BLENDOP force in "
-		"coronaDrawRawShield — the corona/point-light/cloud black-quad repair. "
-		"0 = authored blend left untouched. Bisect lever.");
-	rWn("spriteFlushShield", "Sprite-flush shield", &config->spriteFlushShield,
-		"Gates the additive-block force at EVERY non-empty sprite flush plus the "
-		"window-close canonical re-sync (SpriteFlushIndexedDraw_hook). "
-		"0 = vanilla batch state. Bisect lever.");
 	rWn("effectsAlphaBlock", "Effects alpha block", &config->effectsAlphaBlock,
 		"Gates effectsForceAlphaBlock: the canonical alpha push (pipeForceAlphaBlock) at "
 		"RenderEffects enter/exit, PostFX exit, both corona reflection hooks and CClouds, "
@@ -405,6 +421,11 @@ BuildSettingRows(void)
 		"Legacy<->Contract switches live; turning shadows fully Off needs a\n"
 		"restart (shadows-module-design.md INI table).\n"
 		"Detail rows below are dimmed while this is Off.");
+	rEn("shadowStyle", "Shadow style", &config->shadowStyle, s_shadowStyle, 0,
+		"Shadow preset umbrella (shadow-system-mcla-rage.md): Auto/Legacy/Modern/MCLA/GTA IV/GTA V.\n"
+		"Modern+ composes the best-of shadow stack; Legacy/Auto preserve legacy behaviour.");
+	rEn("clusterShadowTier", "Cluster light shadows", &config->clusterShadowTier, s_shadowCluster, 0,
+		"Forward+ per-light shadow tier: 0=off, 1=projected/stencil, 2=small map (stub until consumer lands).");
 	rEn("pedShadows", "Ped shadows", &config->pedShadows, s_shadow, -1,
 		"Consumer: FX::GetFxQuality_ped (main.cpp): -1 = leave the game value,\n"
 		"0 = no ped shadows, 1 = full (returns quality 3). Vanilla = Default.\n"
@@ -538,9 +559,7 @@ BuildSettingRows(void)
 		"Drives the runtime z-test enforcement in the corona shield (CCoronas::Render):\n"
 		"-1 = leave alone, 0 = PS2 (disable z-test), 1 = PC (force z-test).\n"
 		"readIniFile clamps this key to [-1..1].");
-	rWn("altTimecycEnable", "Alternative timecyc (set 2)", &config->altTimecycEnable,
-		"0 = vanilla CColourSet ambient/direct flow (default).\n"
-		"1 = legacy exp-19 behaviour: apply weathers2.dat set-2 at t=1.0.");
+	// altTimecycEnable removed (exp-19 test toggle deleted, atmosphere-unification.md §5)
 
 	G("Advanced", "Dual-pass detail");
 	rW("dualPassDefault", "Dual-pass default", &config->dualPassDefault);
@@ -560,6 +579,16 @@ BuildSettingRows(void)
 	rFn("normalMapIntensity", "Normal map intensity", &config->normalMapIntensity, 0.0f, 2.0f,
 		"Live when normalMapEnable=1 and the RW normal-map plugin is present.\n"
 		"readIniFile does not clamp this key; 1.0 is the default.");
+	// Parity sweep (menu-row-gaps §A #5 correction): this key had NO ImGui
+	// row either - the earlier audit only found it in the gate lists. It is a
+	// real parsed+saved Config bool (default 1) and binds to the existing
+	// RG_NORMMAP_PLG / RG_NORMMAP_ON gate lists automatically, so it dims
+	// with the rest of the group when the plugin or the switch is missing.
+	rWn("normalMapPlayerOnly", "Player-only normal maps", &config->normalMapPlayerOnly,
+		"readIniFile / saveConfigTo: 1 (default) = apply normal maps to the\n"
+		"player ped only, 0 = every ped. Dimmed while the RW normal-map plugin\n"
+		"is missing or Normal mapping is off (shared gate lists own this key);\n"
+		"the value is stored and round-tripped either way.");
 
 	// (Normal buffer offset/scale rows retired with the native-first normal
 	//  plan - the fields no longer exist.)
@@ -595,22 +624,33 @@ BuildSettingRows(void)
 	// consumer lives.)
 
 	// ================= TAB: SSAO =================
+	// Lighting-aware SSAO (2026-12-31): AO only darkens areas NOT directly lit
+	// by the game's directional light (see docs/reports/ssao-integration.md).
 	G("SSAO", "SSAO");
 	rW("ssaoEnable", "SSAO on", &config->ssaoEnable);	// mirrors Main > Effects (same var; one write per click)
-	rF("ssaoRadius", "Radius", &config->ssaoRadius, 0.0f, 5.0f);
-	rF("ssaoPower", "Power", &config->ssaoPower, 0.5f, 4.0f);
-	rSFn("ssaoKernelSize", "Kernel size", &config->ssaoKernelSize,
-		"Not wired to the shader - AO spread is Radius. Parsed and saved for INI "
-		"compat only, so the row is read-only: an edit would persist and be read "
-		"back on load, but nothing consumes it.");
-	rSn("ssaoSampleCount", "Sample count", &config->ssaoSampleCount,
-		"Fixed at 16 samples in the shader. Parsed and saved for INI compat "
-		"only, so the row is read-only: nothing consumes it.");
+	rF("ssaoIntensity", "Strength", &config->ssaoIntensity, 0.0f, 1.0f);
+	rF("ssaoRadius", "Radius (m)", &config->ssaoRadius, 0.0f, 5.0f);
+	rF("ssaoPower", "Power (gamma)", &config->ssaoPower, 0.5f, 4.0f);
+	rF("ssaoBias", "Depth bias (m)", &config->ssaoBias, 0.0f, 0.5f);
+
+	G("SSAO", "SSAO lighting gate (sun-aware)");
+	rF("ssaoLightGate", "Sun-lit exclusion", &config->ssaoLightGate, 0.0f, 1.0f);
+	rF("ssaoFadeStart", "Distance fade start (m)", &config->ssaoFadeStart, 10.0f, 300.0f);
+	rF("ssaoFadeEnd", "Distance fade end (m)", &config->ssaoFadeEnd, 11.0f, 400.0f);
+
+	G("SSAO", "SSAO temporal & blur");
 	rW("ssaoTemporalEnable", "Temporal", &config->ssaoTemporalEnable);
 	rF("ssaoTemporalBlend", "Temporal blend", &config->ssaoTemporalBlend, 0.01f, 0.95f);
-	rI("ssaoBlurPasses", "Blur passes", &config->ssaoBlurPasses, 0, 3);
+	rI("ssaoBlurPasses", "Blur passes (quality)", &config->ssaoBlurPasses, 0, 3);
 	rF("ssaoBlurRadius", "Blur radius", &config->ssaoBlurRadius, 1.0f, 8.0f);
 	rF("ssaoDepthThreshold", "Depth threshold", &config->ssaoDepthThreshold, 0.001f, 0.1f);
+
+	G("SSAO", "SSAO debug");
+	rEn("ssaoDebugView", "Debug view", &config->ssaoDebugView, s_ssaoDebug, 0,
+		"0 = AO applied to the scene.\n"
+		"1 = show the AO(+sun gate) buffer only - dark = occluded, white = unoccluded\n"
+		"    (sun-facing pixels stay white because the gate suppressed their AO).\n"
+		"2 = bypass (SSAO pass runs, nothing is composited).");
 
 	// ================= TAB: Motion blur =================
 	// Master switch lives HERE (was only on Main > Effects + PostFX): the
@@ -743,7 +783,8 @@ BuildSettingRows(void)
 		"0 = off. RGB channel offset toward the screen edges.");
 	rFn("vignetteIntensity", "Vignette", &config->vignetteIntensity, 0.0f, 1.0f,
 		"0 = off. Radius/contrast are hard-coded 0.85/0.45 in FxVignette and have\n"
-		"no INI key or reader; the IV grade carries its own live vignette knobs.");
+		"no INI key or reader; the live vignette is the IV grade's [Vignette\n"
+		"intensity] row (inscribed clean circle + falloff, see that row).");
 
 	// (grainFilter retagged to the Film grain section - both halves of the
 	// grain feature share one pane now.)
@@ -778,6 +819,15 @@ BuildSettingRows(void)
 		"Applied by postfx_colourfilter.cpp (FxTonemapLut pass).\n"
 		"NOTE: 6 works in-session but reverts to GT7 (5) after a restart until the\n"
 		"tonemapOperator INI loader clamp 0..5 is widened to 0..6 (main_config.cpp:2714).");
+	rFn("chromaSaturation", "Saturation (op 2)", &config->chromaSaturation, 0.5f, 2.0f,
+		"Luma-preserving saturation trim for the ACES 2.0 hue-preserving grade.\n"
+		"1.0 = neutral (vanilla-matching: our levels land ~0.8x scene chroma).\n"
+		"Values > ~1.1 re-crush the foliage blue channel (yellow return).\n"
+		"Operators 0/1/3/4/5/6 ignore it.");
+	rFn("chromaContrast", "Contrast trim (op 2)", &config->chromaContrast, 0.8f, 1.4f,
+		"Multiplier on the timecycle pivot contrast (c6.y) inside the hue-preserving\n"
+		"grade. 1.0 = unchanged. Contrast is otherwise timecycle-driven and already\n"
+		"receipted by [Contrast].");
 	// --- ACES / eye-adaptation hard-coded knobs (note rows, RK_NONE) -------
 	// Report-only proposals live in docs/reports/aces20-official-alignment.md;
 	// no INI key exists for any of these, so they render as greyed notes.
@@ -800,16 +850,30 @@ BuildSettingRows(void)
 		"GRADING encoding, not an output transform - see the report for why the\n"
 		"operator slot is the pragmatic exposure. Report-only keys: acesccSlope,\n"
 		"acesccShoulder. Restart caveat in the Operator row above.");
-	rN("eyeAdaptEase", "Eye adaptation (asymmetric) [hard-coded]",
+	rN("eyeAdaptEase", "Eye adaptation (asymmetric) [DISABLED - killed]",
+		"DISABLED 2027-01-01: kSceneAdaptKillSwitch = true\n"
+		"(postfx_luminance.cpp) turns the whole eye-adaptation design OFF in\n"
+		"general gameplay - zone ease (dwell/ramp), shelter dampen/latch, the\n"
+		"sceneLuma slew, the CPU ease state machine and auto exposure are all\n"
+		"unreachable; the log proves it with [DarkKill] adapt=off stretch=off\n"
+		"and [EyeAdapt] ... killed=1. Report: docs/reports/darkening-disable.md.\n"
+		"The original design text below is kept for a possible re-enable:\n"
 		"CPU-side exposure ease (postfx_colourfilter_modern.cpp, auto=0 path):\n"
 		"deadband +-15% around the current exposure = no movement (stops random\n"
 		"dark/bright swings in normal play); slow dark fade only while the dark\n"
-		"latch is set (interior/shelter blend >= 0.5 or sceneLuma < 0.08, exit\n"
-		"above 0.14 - hysteresis); bright direction always instant (9.0/s vs\n"
-		"0.8/s dark, ~2.9 s to 90%). sceneLuma feeding [Contrast]/PostGrade is\n"
-		"slew-limited to 0.5/s. Receipts: [EyeAdapt] ease ... (throttled 2 s).\n"
+		"latch is set (interior blend >= 0.5 or sceneLuma < 0.08, exit above\n"
+		"0.14 - hysteresis); bright direction always instant (9.0/s vs 0.8/s\n"
+		"dark, ~2.9 s to 90%). sceneLuma feeding [Contrast]/PostGrade is\n"
+		"slew-limited ASYMMETRIC (8.0/s up, 0.5/s down).\n"
+		"PEAK-HOLD: the eye targets the recent MAX of the raw target - held\n"
+		"100% for 3 s, then decays at the dark rate - so brightness jumps up\n"
+		"instantly but never drops suddenly (camera-turn proof, report section\n"
+		"13). BOUNDS (waterproof): eye output stays within 0.60x..1.60x of the\n"
+		"peak-held target, absolute clamp [0.15, 8.0], adaptation dt capped at\n"
+		"100 ms. Receipts: [EyeAdapt] ease ... pk=... clamp=0/1 (2 s).\n"
 		"Report-only keys: eyeDeadband / eyeLightRate / eyeDarkRate /\n"
-		"eyeDarkEnter / eyeDarkExit / eyeLumaRate.");
+		"eyeDarkEnter / eyeDarkExit / eyeLumaRate / eyeLumaUpRate / eyeBandLo /\n"
+		"eyeBandHi / eyePeakHoldMs.");
 
 	// Brightness-slider contract (docs/reports/aces-tonemap-chain.md). Read-only
 	// on the game side: there is no Config field and nothing to persist, so this
@@ -828,7 +892,11 @@ BuildSettingRows(void)
 		"the slider drives the tonemap once, not twice.\n"
 		"Bottom bound: exposure can never fall below the 0.15 guard (tonemapMinExposure\n"
 		"/ Tonemap.hlsli), so downward range is smallest in the darkest scenes.");
-	rN("tonemapRangeStretch", "Levels stretch (range/contrast) [hard-coded]",
+	rN("tonemapRangeStretch", "Levels stretch (range/contrast) [DISABLED - killed]",
+		"DISABLED 2027-01-01: kTonemapRangeKill = 1 (Tonemap.hlsli) forces\n"
+		"rangeAmt = 0 (identity) - the scene-luma-driven stretch no longer steps\n"
+		"the whole frame while driving; [Contrast]/[Sat] print amt=0.00 killed=1.\n"
+		"Report: docs/reports/darkening-disable.md. Design text kept below:\n"
 		"PostGrade's black-anchored levels stretch - the daylight range/contrast\n"
 		"control - is still HARD-CODED: kTonemapRangeLo/Hi/Black/Gain =\n"
 		"0.28 / 0.46 / 0.05 / 0.45 (shaders/include/Tonemap.hlsli), mirrored by the\n"
@@ -911,11 +979,19 @@ BuildSettingRows(void)
 		"logged as [IVDeadKey] at parse and staged by the grade preset, but no\n"
 		"render path consumes it yet.");
 	rFg("ivVignetteIntensity", "Vignette intensity", &config->ivVignetteIntensity, 0.0f, 2.0f,
-		"Darkening strength at the screen corners (0 = off).");
+		"Vignette-shaped darkening strength (0 = off, 1.0 = corners fully black).\n"
+		"EFFECTIVE SHAPE = the inscribed clean circle: centre of the screen is\n"
+		"never darkened, circle touches the top and bottom edges, then a smooth\n"
+		"falloff to the corners (eye-focus model; shaders/include/\n"
+		"VignetteCommon.hlsli, applied by the tonemap pass). Gated by the IV\n"
+		"grade enable + the [Vignette stage] bit; off in cutscenes.");
 	rFg("ivVignetteRadius", "Vignette radius", &config->ivVignetteRadius, 0.0f, 2.0f,
-		"How far from the centre the vignette starts.");
+		"LEGACY radial shape only: used only on pipelines that draw no tonemap\n"
+		"pass (legacyFaithful / PS2 / Xbox / VC-S). The inscribed-circle shape\n"
+		"ignores it - the clean circle is fixed at half the screen height.");
 	rFg("ivVignetteContrast", "Vignette contrast", &config->ivVignetteContrast, 0.0f, 5.0f,
-		"Hardness of the vignette falloff edge.");
+		"LEGACY radial shape only (see [Vignette radius]); the inscribed-circle\n"
+		"shape has a fixed quintic falloff with no hardness knob.");
 	rFg("ivBloomIntensity", "Bloom", &config->ivBloomIntensity, 0.0f, 2.0f,
 		"Highlight bloom strength around bright pixels.");
 	rFg("ivExposure", "Exposure", &config->ivExposure, 0.0f, 3.0f,
@@ -1101,7 +1177,10 @@ BuildSettingRows(void)
 	// Film grain family: the new FX grain pass rows and the legacy grainFilter
 	// kernel combo share one section - both halves of the feature.
 	G("Film grain", "Film grain (FX pass)");
-	rW("grainEnable", "Grain filter", &config->grainEnable);
+	// Label fix (parity sweep): this row IS the master switch - "Grain filter"
+	// collided with the legacy kernel combo below (grainFilter), which is the
+	// one that actually picks a filter/kernel type.
+	rW("grainEnable", "Film grain on", &config->grainEnable);
 	rFn("grainIntensity", "Intensity", &config->grainIntensity, 0.0f, 1.0f,
 		"0 = off. The new FX grain pass (postfx_newfx.cpp) - separate from the\n"
 		"legacy grainFilter type combo, which only picks the grain kernel.");
@@ -1116,10 +1195,17 @@ BuildSettingRows(void)
 	// W8-2 tree wind / alpha lane and the grass shading switches (mirrors of
 	// the Main pane's Grass group).
 	G("Vegetation", "Vegetation features");
-	// (grassInstancing row removed 2026-12-20: inert - the Config field has no
-	// render reader. main.cpp:1463-1468 logs it as "zero readers"; the
-	// GrassSystem.h comment claims CGrassRenderer::DrawTriPlants reads it but
-	// the implementation never does. The grass path runs unchanged either way.)
+	// grassInstancing row re-added 2026-12-31 (menu-parity sweep): it was
+	// removed 2026-12-20 as inert, but the key is parsed + saved and is a
+	// user-facing lever (menu-row-gaps §A #1), so it gets an honest
+	// stored-preference row instead of staying INI-only. main.cpp still logs
+	// the field as "zero readers" - the note says so; the row exists so the
+	// key is visible, correctly labelled and in its right category.
+	rWn("grassInstancing", "Grass instancing", &config->grassInstancing,
+		"readIniFile / saveConfigTo, default 0. INERT in this tree: no render\n"
+		"path reads the field yet (main.cpp logs it as 'zero readers'), so the\n"
+		"toggle only stores the preference - the grass path runs unchanged\n"
+		"either way. Kept for INI parity with GrassSystem.h's instancing gate.");
 	rWn("treeWind", "Tree wind (game hook 0x534E90)", &config->treeWind,
 		"1 = install the ModifyMatrixForTreeInWind port (TreeWind_OnEntity),\n"
 		"0 = the stock routine. STARTUP-ONLY: the hook install in InjectDelayedPatches\n"
@@ -1165,6 +1251,13 @@ BuildSettingRows(void)
 	rEo("buildingPipe", "Building pipe", &config->buildingPipe, s_buildNames, 0, NULL,
 		"Mirror of the Switchboard row (same variable).\n"
 		"0 PS2, 1 Xbox, 2 GTAIV, 3 PBR - the enum readIniFile's StrAssoc maps.");
+	// Parity sweep (menu-row-gaps §A #4): deprecated but still parsed + saved,
+	// so it gets an honest read-only row instead of being INI-invisible.
+	rSn("tagsBuildingPipe", "Tags building pipe (deprecated)", &config->tagsBuildingPipe,
+		"Deprecated mirror of buildingPipe (readIniFile forces it to follow\n"
+		"buildingPipe unless a preset owns the key; saveConfigTo writes the\n"
+		"name back). Read-only here - edit 'Building pipe' above; the row only\n"
+		"exists so the key round-trips visibly instead of silently.");
 	G("Buildings", "Building reflection");
 	rWn("bldEnvReflect", "Env-mapped materials", &config->bldEnvReflect,
 		"Restores the additive Envcolor = 192/128 * shininess reflection that the GTA IV / PS2\n"
@@ -1185,6 +1278,32 @@ BuildSettingRows(void)
 		"Mirror of the Switchboard row (same variable).\n"
 		"0 PS2, 1 PC, 2 Xbox, 3 Specular, 4 Mobile, 5 Neo, 6 Leeds, 7 VCS,\n"
 		"8 Env, 9 GTAIV, 10 Modern - the enum readIniFile's StrAssoc maps.");
+	G("Vehicle", "Vehicle style (PBR)");
+	{
+		static const char *const s_vehStyle[] = { "Auto", "PS2", "Xbox", "Vice City", "SA Classic", "Modern", "Night Street", "GTA IV", "GTA V", "GTA VI", NULL };
+		rEn("vehicleStyle", "Vehicle style", &config->vehicleStyle, s_vehStyle, 0,
+			"Auto follows the selected vehicle pipe. Named styles are title looks\n"
+			"(MCLA/IV/V/VI are past-title presets; docs/reports/vehicle-presets-mcla.md).");
+	}
+	rFn("vehGlassOpacity", "Glass opacity", &config->vehGlassOpacity, 0.0f, 1.0f,
+		"0 = inherit preset. Glass tint alpha (higher = darker tint).");
+	rFn("vehGlassFresnel", "Glass fresnel", &config->vehGlassFresnel, 0.0f, 1.0f,
+		"0 = inherit preset. Edge Fresnel on vehicle glass.");
+	rFn("vehCabinLight", "Cabin light", &config->vehCabinLight, 0.0f, 0.1f,
+		"0 = inherit preset. Interior cabin glow (additive, kept subtle).");
+	rFn("vehMatteThreshold", "Matte threshold", &config->vehMatteThreshold, 0.0f, 1.0f,
+		"0 = inherit preset. Below this spec the car reads as matte (env suppressed).");
+	rFn("vehWheelClipAlpha", "Wheel clip alpha", &config->vehWheelClipAlpha, 0.0f, 1.0f,
+		"0 = inherit preset. Alpha-test cutoff for wheel spokes (no halos).");
+	rFn("vehRimLight", "Rim light", &config->vehRimLight, 0.0f, 1.0f,
+		"0 = inherit preset. Edge rim on body (0 = none).");
+	rFn("vehPaintClearcoat", "Paint clearcoat", &config->vehPaintClearcoat, 0.0f, 1.0f,
+		"0 = inherit preset. Car-paint clearcoat strength.");
+	rFn("vehChromeTexDetail", "Chrome texture detail", &config->vehChromeTexDetail, 0.0f, 1.0f,
+		"0 = inherit preset. Modulates chrome env by diffuse texel (baked detail).");
+	rFn("vehChromeRoughness", "Chrome roughness", &config->vehChromeRoughness, 0.0f, 1.0f,
+		"0 = inherit preset. Chrome BRDF roughness (lower = sharper mirror).");
+
 	G("Vehicle", "Chrome BRDF");
 	rF("chromeF0", "Chrome F0", &config->chromeF0, 0.0f, 1.0f);
 	rF("chromeGloss", "Chrome gloss", &config->chromeGloss, 0.0f, 1.0f);
@@ -1194,12 +1313,24 @@ BuildSettingRows(void)
 	rW("vehAutoChrome", "Auto chrome (part names)", &config->vehAutoChrome);
 
 	// ================= Reflections =================
-	// One subsection for the whole reflection model. The first seven rows are
-	// the style-profile surface: the combo stages the six fields and a row
-	// shows an amber [lock] while its value overrides the style constant. R6
-	// (vehiclePipe ReflectionProfile) is not in this tree yet, so the presets
-	// are menu-local - see the REFLECTIONS STYLE PROFILE block above.
+	// One subsection for the whole reflection model. The INI mode row comes
+	// first (parity sweep - the persisted vehiclePipe preset); the next seven
+	// rows are the style-profile surface: the combo stages the six fields and
+	// a row shows an amber [lock] while its value overrides the style
+	// constant. R6 (vehiclePipe ReflectionProfile) is not in this tree yet, so
+	// the presets are menu-local - see the REFLECTIONS STYLE PROFILE block
+	// above.
 	G("Vehicle", "Reflections");
+	rEo("reflectionMode", "Reflection mode (INI)", &s_reflectionModeProxy, s_reflectionModeNames, 0,
+		ReflectionModeRowEdit,
+		"Persisted vehicle-pipe reflection preset (Off/Specular/Balanced/Full,\n"
+		"default Full): parsed at load straight into vehicle_env.cpp through\n"
+		"vehiclePipe_setReflectionMode and saved back from the getter - there\n"
+		"is no Config field, so the row edits a proxy synced from the getter.\n"
+		"Live: ResolveReflectionProfile() re-reads the mode on every vehicle\n"
+		"draw. Distinct from the menu-local 'Reflection style' combo below,\n"
+		"which stages the Config fields; a Config value moved off its shipped\n"
+		"default pins over the mode preset (REFLECTION_SEED).");
 	rEo("reflectionStyle", "Reflection style", &s_reflChoice.active, s_reflStyleNames, 0,
 		ReflectionStyleRowEdit,
 		"R6 ReflectionProfile is not in this tree yet: this menu-local selector\n"
@@ -1304,7 +1435,6 @@ BuildSettingRows(void)
 		"Hex in the INI (readhex). Applied live - the key poll reads config->keys.");
 
 	G("Advanced", "Startup-only keys (restart required)");
-	rS8("disableClouds", "disableClouds", &disableClouds);
 	rS8("disableGamma", "disableGamma", &disableGamma);
 	rS8("fixPcCarLight", "fixPcCarLight", &fixPcCarLight);
 	rSn("privateHooks", "privateHooks", &privateHooks,
@@ -1333,12 +1463,44 @@ BuildSettingRows(void)
 		"1 = clamp night ambient to sky luminance (new default), 0 = legacy unclamped.");
 	rWn("legacyCompat", "Legacy INI parity mode", &config->legacyCompat,
 		"1 = a legacy/vanilla INI profile was detected at load: legacy defaults and\nrelaxed clamps apply.");
-	rW8("cloudRenderFix", "Cloud render-state hygiene", &cloudRenderFix);
 	rWn("stochasticTexturing", "Stochastic texturing", &config->stochastic,
 		"Legacy alias of noiseDetail (tiled-texture noise randomisation).");
 	// Hair/Vegetation enhancement rows removed (2026-12-20): the Config
 	// fields have no render consumer - only readIniFile/saveConfigTo and the
 	// custom-mode presets touch them - so the rows were dead levers.
+
+	// Parity sweep (docs/reports/menu-parity-gtav.md, gap table): parsed
+	// user-visible INI keys with no live variable to bind. They get the same
+	// documented read-only treatment as worldDataDir (rN) instead of being
+	// invisible in the menu - the value is edited in skygfx.ini, the row
+	// exists so the key is discoverable, correctly labelled and in a category.
+	G("Advanced", "INI-only keys (documented)");
+	rN("reflectionOverrides", "Reflection override mask",
+		"Hex mask (readIniFile / saveConfigTo) pinning individual reflection\n"
+		"fields over the reflectionMode preset - the hidden half of the\n"
+		"waterStyle/waterOverrides pair. 0 = no overrides. Edit it in\n"
+		"skygfx.ini [SkyGfx]; the Vehicle > Reflections rows expose the\n"
+		"individual fields and their [lock] markers.");
+	rN("waterOverrides", "Water override mask",
+		"Override mask (readIniFile / saveConfigTo) pinning single water fields\n"
+		"over the waterStyle profile. The amber [lock] markers on Water rows\n"
+		"show which fields it pins; clicking a [lock] clears that bit. Edit the\n"
+		"mask itself in skygfx.ini [SkyGfx].");
+	rN("ivMode", "IV mode (migration alias)",
+		"Read-only migration alias (readIniFile): ivMode seeds the IV family\n"
+		"at load only and is never saved - the GTA IV section's rows are the\n"
+		"real controls. Listed so the key is not silently invisible.");
+	rN("stochastic", "Stochastic texturing (legacy alias)",
+		"Legacy alias of noiseDetail (read only when noiseDetail is absent\n"
+		"from the INI). Save always writes the canonical noiseDetail name -\n"
+		"edit 'Noise-detail texturing' (Main > Rendering features) instead.");
+	rN("raceDataDir", "Race data folder",
+		"[Race] path key (default \"race\"). Startup-only folder name - path\n"
+		"strings are INI-only by design. Edit it in skygfx.ini [Race].");
+	rN("uiPreset", "uiPreset (internal UI-state key)",
+		"Internal camelCase alias read at load when ui_preset is absent; the\n"
+		"menu itself writes ui_preset (see the 'UI look' row in UI Settings).\n"
+		"No row value of its own - listed so the key is discoverable.");
 	// ================= TAB: General -> PC Quality-of-Life =================
 	// Membership: fixes that make the PC build behave like the console build
 	// (or keep the PC build from regressing). One row per fix, each bound to
@@ -1357,6 +1519,17 @@ BuildSettingRows(void)
 		"already on - and OFF restores the Config captured just before.\n"
 		"The checkbox itself is menu-local; the applied preset rides the\n"
 		"normal gamePreset key when saved.");
+	// Parity sweep (menu-row-gaps §A #2): the INI master of the same idea had
+	// no row at all. It is a real parsed+saved Config int (default 0), so it
+	// gets a live checkbox right under its session cousin above.
+	rWn("legacyFaithful", "Legacy faithful parity (vanilla SA)", &config->legacyFaithful,
+		"INI master switch (readIniFile / saveConfigTo), default 0.\n"
+		"1 = skip every mod-only divergence (vanilla SA path): the\n"
+		"applyLegacyFaithfulOverrides() block rewrites the divergent fields in\n"
+		"memory at every INI load/reload (never your file) and helpers like\n"
+		"SkyDetileStrength / SkyAnisoLevel read the flag live. Toggle, then\n"
+		"Reload settings (SYSTEM -> System tools) or restart for the full\n"
+		"effect. Session-only cousin: 'Vanilla mode (master)' above.");
 	rN("qolVanillaProfile", "Vanilla profile",
 		"Every fix row OFF and every mode row at Default = unmodified PC\n"
 		"behaviour. sunGlare is the one inverted row: 1 restores the game's\n"
@@ -1456,10 +1629,9 @@ BuildSettingRows(void)
 	rN("hudSpriteFix", "HUD / sprite alpha fixes",
 		"[no toggle yet] Always-on state shields cover the HUD sprite path:\n"
 		"effectsForceAlphaBlock at the RenderEffects / PostFX boundaries\n"
-		"(main.cpp) plus the point-light sprite fix above. The individual\n"
-		"shields are rows (effectsAlphaBlock, spriteStateShield,\n"
-		"coronaBlendShield, spriteFlushShield) but there is no single\n"
-		"HUD-fix master toggle.");
+		"(main.cpp) plus the point-light sprite fix above. Corona/sprite\n"
+		"fix-nodes are baked into the render path (no per-row toggles).\n"
+		"There is no single HUD-fix master toggle.");
 
 	// UI Settings / accommodations (V4). Display-facing UI style + radar HUD options.
 	G("UISettings", "UI style");
@@ -1556,6 +1728,17 @@ GetSettingRows(void)
 	if(!config)
 		return rows;
 	UiPresetSyncFromConfig();
+	// reflectionMode proxy: the value lives in vehicle_env.cpp, not Config.
+	// Re-read from the getter on every rebuild so an INI reload ([IniWatch])
+	// or an external setter is reflected; combo edits go back through
+	// ReflectionModeRowEdit -> vehiclePipe_setReflectionMode, so the next
+	// sync reads exactly what the row just wrote.
+	{
+		int rm = vehiclePipe_getReflectionMode();
+		if(rm < 0) rm = 0;
+		if(rm > 3) rm = 3;
+		s_reflectionModeProxy = rm;
+	}
 	if(rows.empty() || rowsCfg != config){	// Config selector moved -> re-resolve pointers
 		rows = BuildSettingRows();
 		rowsCfg = config;
@@ -1603,7 +1786,10 @@ GetSettingRows(void)
 //
 // INTENTIONALLY HIDDEN (201 fields, none of them read by a render/frame
 // path outside skygfx.h):
-//  * version, tagsBuildingPipe — internal ABI / mirror of buildingPipe.
+//  * version — internal ABI field.
+//    (tagsBuildingPipe is NO LONGER hidden: the 2026-12-31 parity sweep gave
+//    it a read-only row in Buildings > Building pipe - see
+//    docs/reports/menu-parity-gtav.md.)
 //  * debugMenuOpen — the ImGui window state itself, not a render setting.
 //  * _reserved_smaaPreset, _reserved_smaaPredication, _reserved_smaaTemporal
 //    — padding only; SMAA has no user-tunable preset any more.
@@ -1938,6 +2124,7 @@ CoverageGroupIndex(const char *k)
 	if(!strcmp(k, "pipeline") || !strcmp(k, "pipelineOverride") ||
 	   !strcmp(k, "qualityPreset") || !strcmp(k, "gamePreset") ||
 	   !strcmp(k, "buildingPipe") || !strcmp(k, "vehiclePipe") ||
+	   !strcmp(k, "tagsBuildingPipe") ||
 	   !strcmp(k, "waterStyle") || !strcmp(k, "waterQuality") ||
 	   !strcmp(k, "colorFilter") ||
 	   !strcmp(k, "gta5Mode"))
@@ -1960,7 +2147,8 @@ CoverageGroupIndex(const char *k)
 	if(!strncmp(k, "pipeChain", 9) || !strncmp(k, "vehEnv", 6) ||
 	   !strncmp(k, "vehWet", 6) ||
 	   !strncmp(k, "envMap", 6) || !strncmp(k, "reflectionMsaa", 14) ||
-	   !strcmp(k, "reflectionStyle") ||
+	   !strcmp(k, "reflectionStyle") || !strcmp(k, "reflectionMode") ||
+	   !strcmp(k, "reflectionOverrides") ||
 	   !strcmp(k, "mirrorDistortionFix") || !strncmp(k, "bld", 3) ||
 	   !strcmp(k, "envPower") || !strcmp(k, "envFresnel") ||
 	   !strcmp(k, "envShininessMult") || !strcmp(k, "envSpecularityMult"))
@@ -1997,11 +2185,11 @@ CoverageGroupIndex(const char *k)
 	   !strncmp(k, "blur", 4))
 		return CG_POSTFX;
 	if(!strcmp(k, "texAlphaClassify") || !strcmp(k, "stateBaselineEnable") ||
-	   !strcmp(k, "defaultCbShaderHygiene") || !strncmp(k, "cloud", 5) ||
+	   !strcmp(k, "defaultCbShaderHygiene") ||
 	   !strcmp(k, "colorFilterEnable") || !strncmp(k, "dualPass", 8) ||
 	   !strncmp(k, "ps2Modulate", 11) || !strncmp(k, "zwriteThreshold", 15) ||
 	   !strcmp(k, "backfaceCull") || !strcmp(k, "detailMaps") ||
-	   !strcmp(k, "noiseDetail") ||
+	   !strcmp(k, "noiseDetail") || !strcmp(k, "stochastic") ||
 	   // Texture pattern breakup (de-tile): same texture/state family.
 	   !strcmp(k, "textureDetile") || !strcmp(k, "textureDetileStrength") ||
 	   // Detail-map intensity multiplier: same detail/texture family.
@@ -2023,7 +2211,7 @@ CoverageGroupIndex(const char *k)
 	   !strcmp(k, "fixPcCarLight") ||
 	   !strcmp(k, "explicitBuildingPipe"))
 		return CG_DEBUG;
-	if(!strcmp(k, "usePCTimecyc") || !strcmp(k, "altTimecycEnable") ||
+	if(!strcmp(k, "usePCTimecyc") ||
 	   !strcmp(k, "lightningIlluminatesWorld"))
 		return CG_WORLD;
 	return CG_OTHER;

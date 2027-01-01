@@ -201,4 +201,35 @@ float3 ReconstructFaceNormal(float2 texCoord, float3 centerPos,
     return faceNormal;
 }
 
+// ---------------------------------------------------------------------------
+// Lighting-aware AO gate + intensity ("RW-way" integration, 2026-12-31)
+// ---------------------------------------------------------------------------
+// CONTRACT (user contract: AO must only darken areas NOT directly lit):
+//   ao        raw occlusion in [0,1], 1 = unoccluded (SSAO_Temporal's output)
+//   normal    unit VIEW-space surface normal (same space as GetViewPos)
+//   lightDir  xyz = unit view-space direction TOWARD the game's directional
+//             light (c5, uploaded from pDirect's frame -> -at, transformed by
+//             the camera LTM), w = light-available amount 0..1 (0 at night /
+//             no light: gate off, AO applies everywhere as pure ambient AO)
+//   gate      x = lightGate strength 0..1 (0 = legacy always-on multiply),
+//             z = intensity 0..1 (overall AO strength; 1 = old full pow()
+//             occlusion), y/w unused here (bias is the caller's depth test)
+//   out       aoApplied = lerp(1.0, ao, 1.0 - directLitFactor), where
+//             directLitFactor = saturate(N.L) * lightAmount * lightGate.
+//             Sun-facing (direct-lit) surfaces therefore get AO = 1 (no-op);
+//             ambient / baked-shadow surfaces keep the full AO.
+// Guard: every term is saturate()d - no NaN/negative can reach pow() or the
+// multiply composite.
+float SSAO_ApplyLightGate(float ao, float3 normal, float4 lightDir, float4 gate)
+{
+    float aoRaw = saturate(ao);
+    // Overall strength: 0 = no AO, 1 = full occlusion (old behaviour).
+    aoRaw = lerp(1.0, aoRaw, saturate(gate.z));
+    // Direct-lit factor (N.L against the game's own directional light).
+    float nDotL = saturate(dot(normal, lightDir.xyz));
+    float directLit = saturate(nDotL * saturate(lightDir.w) * saturate(gate.x));
+    // AO only where not directly lit.
+    return lerp(aoRaw, 1.0, directLit);
+}
+
 #endif // SSAO_HLSLI_INCLUDED

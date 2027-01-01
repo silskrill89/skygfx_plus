@@ -409,6 +409,15 @@ static char s_texDbMissKeys[BLD_TEXDBMISS_CAP][BLD_TEXDBMISS_KEY_LEN];
 static int s_texDbMissCount = 0;
 static bool s_texDbMissCapLogged = false;
 static DWORD s_texDbMissLastOverflow = 0;
+// Damaged-yellow Phase 0 (final-fixes-approval §3c): the two kinds that PROVE
+// a lost raster - no_texture / no_raster, the yellow/purple root - keep their
+// own 32-key budget and their own 5 s overflow throttle, so a noisy
+// no_d3dtex / no_texinfo stream can never eat the keys the discriminator
+// needs. Same fixed storage, same receipt line, no behaviour change.
+static char s_texDbMissRasterKeys[BLD_TEXDBMISS_CAP][BLD_TEXDBMISS_KEY_LEN];
+static int s_texDbMissRasterCount = 0;
+static bool s_texDbMissRasterCapLogged = false;
+static DWORD s_texDbMissRasterLastOverflow = 0;
 
 static void
 bldTexDbMissReceipt(const char *where, RpAtomic *atomic,
@@ -431,6 +440,9 @@ bldTexDbMissReceipt(const char *where, RpAtomic *atomic,
 		return;	// valid hit: no receipt
 	}
 
+	// Raster-miss kinds (no_texture / no_raster) get the dedicated budget.
+	const bool rasterMiss = (tex == NULL) || (tex->raster == NULL);
+
 	const char *fallback = infoMiss
 		? "faketexinfo"
 		: (bldEffectiveTexture(NULL, NULL) ? "white" : "skip-draw");
@@ -441,25 +453,29 @@ bldTexDbMissReceipt(const char *where, RpAtomic *atomic,
 
 	char key[BLD_TEXDBMISS_KEY_LEN];
 	_snprintf(key, sizeof(key), "%s|%s|%s", site, ctx, name);
-	for(int i = 0; i < s_texDbMissCount; i++){
-		if(_stricmp(s_texDbMissKeys[i], key) == 0)
+	char (*keys)[BLD_TEXDBMISS_KEY_LEN] = rasterMiss ? s_texDbMissRasterKeys : s_texDbMissKeys;
+	int *count = rasterMiss ? &s_texDbMissRasterCount : &s_texDbMissCount;
+	bool *capLogged = rasterMiss ? &s_texDbMissRasterCapLogged : &s_texDbMissCapLogged;
+	DWORD *lastOverflow = rasterMiss ? &s_texDbMissRasterLastOverflow : &s_texDbMissLastOverflow;
+	for(int i = 0; i < *count; i++){
+		if(_stricmp(keys[i], key) == 0)
 			return;
 	}
-	if(s_texDbMissCount >= BLD_TEXDBMISS_CAP){
-		if(!s_texDbMissCapLogged){
-			s_texDbMissCapLogged = true;
+	if(*count >= BLD_TEXDBMISS_CAP){
+		if(!*capLogged){
+			*capLogged = true;
 			dbglog("[TexDbMiss] cap reached (%d distinct), further misses throttled to 1 per 5s",
 			       BLD_TEXDBMISS_CAP);
 		}
 		DWORD now = GetTickCount();
-		if(s_texDbMissLastOverflow != 0 &&
-		   (DWORD)(now - s_texDbMissLastOverflow) < BLD_TEXDBMISS_OVERFLOW_MS)
+		if(*lastOverflow != 0 &&
+		   (DWORD)(now - *lastOverflow) < BLD_TEXDBMISS_OVERFLOW_MS)
 			return;
-		s_texDbMissLastOverflow = now;
+		*lastOverflow = now;
 	}else{
-		strncpy(s_texDbMissKeys[s_texDbMissCount], key, BLD_TEXDBMISS_KEY_LEN - 1);
-		s_texDbMissKeys[s_texDbMissCount][BLD_TEXDBMISS_KEY_LEN - 1] = '\0';
-		s_texDbMissCount++;
+		strncpy(keys[*count], key, BLD_TEXDBMISS_KEY_LEN - 1);
+		keys[*count][BLD_TEXDBMISS_KEY_LEN - 1] = '\0';
+		(*count)++;
 	}
 	dbglog("[TexDbMiss] site=%s tex='%s' ctx=%s -> fallback=%s",
 	       site, name, ctx, fallback);
@@ -912,18 +928,37 @@ setDnParams(RpAtomic *atomic)
 // The original gate (TreeWind_IsTreeAtomic || treePS) was a model-flag
 // whitelist: it missed the lime-flashing poles/lampposts/LOD+modded palms
 // (flags not TREE/PALM) and wrongly dimmed non-foliage doors/roads, so the
-// cap now has no class test - one law for all meshes (foliage class that
+// cap has no class test - one law for all meshes (foliage class that
 // originally showed yellow: planta256 / kb_ivy2_256 / newtreeleaves128 /
-// vegaspalm01_128 / trunk5 / veg_bevtreebase):
-//   balance=0 (day)   : ambient x0.15, direct lights x0.0 -> vcol = prelight
-//                       (0..0.65) + 0.12 fill, i.e. the baked shading survives
-//                       and never clips to white.
+// vegaspalm01_128 / trunk5 / veg_bevtreebase).
+//
+// VANILLA-PARITY DEFAULT (docs/reports/shadow-shading-parity.md H4): the CPU
+// half of fix B has NO Rockstar counterpart - RW keeps surfProps.ambient /
+// .diffuse as material constants and vanilla simply evaluates
+// saturate(prelight*surfDiff + ambient*surfAmb + sum l*directCol*surfDiff)
+// (the headroom blend in buildingPBRVS.hlsl already reproduces that fit regime
+// bit-identically and hard-bounds the clipping regime below 1.0, so it - not
+// this cap - is what stops the neon plate). Shipped as 0.85/1.00 the cap left
+// the ambient term at 15 % and the 7-light sum (sun included) at 0 % of the
+// material value on EVERY mesh at full day: with the shipped
+// pbrAmbientFloor=0.135 that is an effective ambient term of ~0.02 against
+// vanilla's ~0.04-0.55, i.e. crushed surfaces in shade and no direct term in
+// sun. Defaults are therefore pinned to 0.0 (vanilla: terms untouched); the
+// anti-clip shrink stays available by re-arming the two cuts below with
+// 0.85f / 1.00f (fixB-yellow-dayclip.md 2.2). Day and night now run the same
+// law, which is exactly the "byte-identical accepted night frame" already
+// shipped for balance=1.
+//   balance=0 (day)   : cuts 0 -> ambient x1.0, lights x1.0 (vanilla ratios)
 //   balance=1 (night) : the override is SKIPPED entirely -> the normal
 //                       buildingPipe_uploadSurfProps upload stays on the
 //                       device -> byte-identical accepted night frame.
 //   0<balance<1       : linear fade (monotone, no step).
 // legacyFaithful is untouched (guard below + legacy skip of the upload).
 // ---------------------------------------------------------------------------
+// Day-cap shrink cuts (1.0 = full shrink at full day, 0.0 = vanilla).
+// Vanilla-equivalent defaults: 0.0 / 0.0. Re-arm fix B with 0.85f / 1.00f.
+static const float kBldDayCapAmbCut   = 0.0f;	// was 0.85 -> ambScale 0.15
+static const float kBldDayCapLightCut = 0.0f;	// was 1.00 -> lightScale 0.00
 static float
 bldDnBalanceClamped(void)
 {
@@ -4819,8 +4854,12 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 			const float fb = bldDnBalanceClamped();
 			if(fb < 1.0f){
 				const float dayW = 1.0f - fb;			// 1 = full day, 0 = night
-				const float ambScale   = 1.0f - 0.85f * dayW;	// 1.0 -> 0.15
-				const float lightScale = 1.0f - 1.00f * dayW;	// 1.0 -> 0.00
+				// Vanilla-equivalent defaults (0.0/0.0): the material terms are
+				// passed through untouched, so the day frame matches vanilla's
+				// saturate(prelight + ambient*surfAmb + lights) up to the VS
+				// headroom blend's < 1.0 bound. See kBldDayCapAmbCut above.
+				const float ambScale   = 1.0f - kBldDayCapAmbCut   * dayW;	// 1.0 (vanilla)
+				const float lightScale = 1.0f - kBldDayCapLightCut * dayW;	// 1.0 (vanilla)
 				const bool lit = (flags & rpGEOMETRYLIGHT) != 0;
 				const float baseA = lit ? material->surfaceProps.ambient : 1.0f;
 				const float baseD = lit ? material->surfaceProps.diffuse : 1.0f;
@@ -4839,6 +4878,43 @@ CCustomBuildingDNPipeline__CustomPipeRenderCB_PBR(RwResEntry *repEntry, void *ob
 					           ? material->texture->name : "",
 					       (void*)atomic, fb, dayW, ambScale, lightScale,
 					       fv[0], fv[1], fv[2]);
+			}
+			// [ShadeParity] throttled ambient-ratio + direct-pin proof
+			// (docs/reports/shadow-shading-parity.md H1/H3/H4). One line per
+			// 2 s window while a building mesh is drawn:
+			//   ambCut/lightCut  the pinned day-cap cuts (0.0 = vanilla)
+			//   ambScale/lightScale  the ratios this draw actually uploaded
+			//   amb              the PS/VS ambient base (buildingAmbient)
+			//   van              the frame-frozen GAME ambient (vanilla ref)
+			//   ratio            amb / van: 1.000 = vanilla-equivalent ambient
+			//   pin              Lights_DirPinMode(): 0 none, 1 cutscene, 2 gameplay
+			//                    (pDirect = 0.5 x DirectionalLightColourForFrame,
+			//                     the vanilla map-object class, light-fmult-pin)
+			if(dbglog_throttle("ShadeParity")){
+				extern int Lights_DirPinMode(void);
+				extern RwRGBAReal PipelineAmbientFrozenGameAmbient(void);
+				const RwRGBAReal van = PipelineAmbientFrozenGameAmbient();
+				const float ambL = buildingAmbient.red * 0.2126f
+				                 + buildingAmbient.green * 0.7152f
+				                 + buildingAmbient.blue * 0.0722f;
+				const float vanL = van.red * 0.2126f + van.green * 0.7152f
+				                 + van.blue * 0.0722f;
+				const float ambCut = kBldDayCapAmbCut, lightCut = kBldDayCapLightCut;
+				float ambScale = 1.0f, lightScale = 1.0f;
+				const float fb2 = bldDnBalanceClamped();
+				if(fb2 < 1.0f){
+					const float dayW2 = 1.0f - fb2;
+					ambScale   = 1.0f - ambCut * dayW2;
+					lightScale = 1.0f - lightCut * dayW2;
+				}
+				dbglog("[ShadeParity] ambCut=%.2f lightCut=%.2f dayW=%.3f "
+				       "ambScale=%.3f lightScale=%.3f amb=(%.3f,%.3f,%.3f) "
+				       "van=(%.3f,%.3f,%.3f) ratio=%.3f pin=%d",
+				       ambCut, lightCut, 1.0f - fb2, ambScale, lightScale,
+				       buildingAmbient.red, buildingAmbient.green, buildingAmbient.blue,
+				       van.red, van.green, van.blue,
+				       (vanL > 1e-6f) ? (ambL / vanL) : 0.0f,
+				       Lights_DirPinMode());
 			}
 		}
 		// [BldPbrTex] bounded per-distinct-texture receipt (class G probe):

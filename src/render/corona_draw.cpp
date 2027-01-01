@@ -46,20 +46,21 @@ coronaAssertDepthAtDraw(const char *where)
 // RGB by the sprite intensity (RAGE ptfx_sprite: color.xyz = opacity*color),
 // so the soft glow falloff survives the add instead of rasterising as an
 // opaque square/cone - do not "simplify" that multiply away.
-// Shield window predicate. The shared POD g_inCoronasRender can be cleared
-// mid-body by the flush lane's spriteWindowCloseResync() (see the window-flag
-// block above), so an open CPointLights body counts too - the manager depth
-// (SPRITE_WIN_POINTLIGHTS), not the mirror bool, is the witness a flush never
-// touches.
-static bool
+// Shield window predicate (SHARED: declared in corona_internal.h; the
+// whiteout receipt in coronaShield.cpp uses this same predicate). The shared
+// POD g_inCoronasRender can be cleared mid-body by the flush lane's
+// spriteWindowCloseResync() (see the window-flag block above), so an open
+// CPointLights body counts too - the manager depth (SPRITE_WIN_POINTLIGHTS),
+// not the mirror bool, is the witness a flush never touches.
+// Quiet-window hardening: the body-scoped point-light mirror
+// (g_inPointLightsRender) stays TRUE for the WHOLE CPointLights orig call
+// (cleared only in its __finally), so a frame-net depth force-release
+// mid-body (SpriteWindow_FrameClose zeroes SPRITE_WIN_POINTLIGHTS) can no
+// longer make the rest of the body's cone/glow draws take the quiet path
+// (shield skipped -> inherited REPLACE / SELECTARG2 / depth-off state).
+bool
 coronaShieldWindowActive(void)
 {
-	// Quiet-window hardening: the body-scoped point-light mirror
-	// (g_inPointLightsRender) stays TRUE for the WHOLE CPointLights orig call
-	// (cleared only in its __finally), so a frame-net depth force-release
-	// mid-body (SpriteWindow_FrameClose zeroes SPRITE_WIN_POINTLIGHTS) can no
-	// longer make the rest of the body's cone/glow draws take the quiet path
-	// (shield skipped -> inherited REPLACE / SELECTARG2 / depth-off state).
 	return g_inCoronasRender || g_inPointLightsRender ||
 	       SpriteWindow_IsOpen(SPRITE_WIN_POINTLIGHTS);
 }
@@ -256,38 +257,32 @@ coronaDrawRawShield(const char *where, bool force = false,
 		       "(D3DBLEND: 2=ONE 5=SRCALPHA 6=INVSRCALPHA; black-quad=blend 0)",
 		       (int)blendEn, (int)srcB, (int)dstB, where);
 	}
-	// INI coronaBlendShield (default 1 = ON) gates ONLY the blend/ZWRITE
-	// force below - the black-quad repair. 0 = leave the authored additive
-	// pair (and ZWRITE) untouched. The spriteStateShield block further down
-	// (four alpha/colour states + stage-0 chain) has its own independent key.
-	if(!config || config->coronaBlendShield){
-		pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_AdditiveGlow, SC_BlendEnable));
-		// SRCBLEND: park INVSRCALPHA (ZERO if that is the target) -> target
-		DWORD parkSrc = (srcBlend == (DWORD)D3DBLEND_INVSRCALPHA)
-			? (DWORD)D3DBLEND_ZERO : (DWORD)D3DBLEND_INVSRCALPHA;
-		coronaParkSet(D3DRS_SRCBLEND, rwRENDERSTATESRCBLEND,
-			coronaRwBlendFromD3D(parkSrc), coronaRwBlendFromD3D(srcBlend),
-			parkSrc, srcBlend);
-		// DESTBLEND: park ZERO (ONE if that is the target) -> target
-		DWORD parkDst = (dstBlend == (DWORD)D3DBLEND_ZERO)
-			? (DWORD)D3DBLEND_ONE : (DWORD)D3DBLEND_ZERO;
-		coronaParkSet(D3DRS_DESTBLEND, rwRENDERSTATEDESTBLEND,
-			coronaRwBlendFromD3D(parkDst), coronaRwBlendFromD3D(dstBlend),
-			parkDst, dstBlend);
-		// ZWRITE is a zstate-owned id: route it through the module (pipeL3Set,
-		// write-on-diff + its own receipt) instead of a raw device write.
-#if CORONA_HAS_ZSTATE
-		ZState_ForceZWrite((BOOL)stateProfileValue(SP_AdditiveGlow, SC_ZWrite),
-			"CSprite_draw");
-#else
-		pipeDeviceStateSet(D3DRS_ZWRITEENABLE, stateProfileValue(SP_AdditiveGlow, SC_ZWrite));
-#endif
-	}
+	// BAKED (corona-shield refactor, upstream reconciliation): the old
+	// `coronaBlendShield` fix-node gate is gone - the additive blend/ZWRITE
+	// force below (the black-quad repair) is the unconditional path, exactly
+	// as it ran with the key at its default 1. The INI key is accepted-and-
+	// ignored (parse shim owned by the INI-slimming lane).
+	pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_AdditiveGlow, SC_BlendEnable));
+	// SRCBLEND: park INVSRCALPHA (ZERO if that is the target) -> target
+	DWORD parkSrc = (srcBlend == (DWORD)D3DBLEND_INVSRCALPHA)
+		? (DWORD)D3DBLEND_ZERO : (DWORD)D3DBLEND_INVSRCALPHA;
+	coronaParkSet(D3DRS_SRCBLEND, rwRENDERSTATESRCBLEND,
+		coronaRwBlendFromD3D(parkSrc), coronaRwBlendFromD3D(srcBlend),
+		parkSrc, srcBlend);
+	// DESTBLEND: park ZERO (ONE if that is the target) -> target
+	DWORD parkDst = (dstBlend == (DWORD)D3DBLEND_ZERO)
+		? (DWORD)D3DBLEND_ONE : (DWORD)D3DBLEND_ZERO;
+	coronaParkSet(D3DRS_DESTBLEND, rwRENDERSTATEDESTBLEND,
+		coronaRwBlendFromD3D(parkDst), coronaRwBlendFromD3D(dstBlend),
+		parkDst, dstBlend);
+	// ZWRITE is a zstate-owned id: route it through the module (pipeL3Set,
+	// write-on-diff + its own receipt) instead of a raw device write.
+	ZState_ForceZWrite((BOOL)stateProfileValue(SP_AdditiveGlow, SC_ZWrite),
+		"CSprite_draw");
 	// ZTEST: force depth test ON at the default compare so the additive
 	// cone is occluded by geometry instead of painting over it (CE parity).
-	// Independent of coronaBlendShield (blend/zwrite lever) - depth testing is
-	// required even when blend repair is disabled, otherwise sprites draw
-	// through world geometry.
+	// Depth testing is required even when blend repair is off (legacy path),
+	// otherwise sprites draw through world geometry.
 	coronaForceDepthTest(where);
 	// ALPHATESTENABLE is deliberately NOT forced here. With ALPHAFUNC=
 	// GREATEREQUAL and ALPHAREF=0 the test passes EVERY fragment (alpha >= 0 is
@@ -307,31 +302,29 @@ coronaDrawRawShield(const char *where, bool force = false,
 	// old entry normalize left them live for the rest of the frame
 	// (GREATER-EQUAL@0 kills the soft falloff of every later alpha-tested
 	// draw, a blanking colour mask drops RGB, separate-alpha rewrites
-	// destination alpha). INI spriteStateShield=0 skips ONLY this block (the
-	// four states + the stage-0 chain); the blend/ZWRITE force above always runs.
-	if(!config || config->spriteStateShield){
-		RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONGREATEREQUAL);
-		RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)0);
-		RwD3D9SetRenderState(D3DRS_ALPHAFUNC, (DWORD)D3DCMP_GREATEREQUAL);
-		RwD3D9SetRenderState(D3DRS_ALPHAREF, 0);
-		RwD3D9SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, 0);
-		RwD3D9SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
-		pipeL3Set(D3DRS_ALPHAFUNC, (DWORD)D3DCMP_GREATEREQUAL);
-		pipeL3Set(D3DRS_ALPHAREF, 0);
-		pipeL3Set(D3DRS_SEPARATEALPHABLENDENABLE, 0);
-		pipeL3Set(D3DRS_COLORWRITEENABLE, 0xF);
-		// Stage-0 combine: the documented SELECTARG2(TFACTOR)=black leak from
-		// the unlit callbacks (see coronaForceStage0SpriteChain). Gated here
-		// with the other per-draw sprite-state normalisation; the blend/ZWRITE
-		// force above always runs.
-		coronaForceStage0SpriteChain(where);
-	}
-	// BLENDOP: no rw twin - L2+L3 only. Part of the same coronaBlendShield
-	// force (default 1 = ON).
-	if(!config || config->coronaBlendShield){
-		RwD3D9SetRenderState(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
-		pipeL3Set(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
-	}
+	// destination alpha). BAKED (corona-shield refactor): the old
+	// `spriteStateShield` fix-node gate is gone - the four alpha/colour
+	// states + the stage-0 chain below are the unconditional per-draw
+	// normalisation (default-1 behaviour; the whole function already
+	// returned under legacyFaithful above).
+	RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)rwALPHATESTFUNCTIONGREATEREQUAL);
+	RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void*)0);
+	RwD3D9SetRenderState(D3DRS_ALPHAFUNC, (DWORD)D3DCMP_GREATEREQUAL);
+	RwD3D9SetRenderState(D3DRS_ALPHAREF, 0);
+	RwD3D9SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, 0);
+	RwD3D9SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+	pipeL3Set(D3DRS_ALPHAFUNC, (DWORD)D3DCMP_GREATEREQUAL);
+	pipeL3Set(D3DRS_ALPHAREF, 0);
+	pipeL3Set(D3DRS_SEPARATEALPHABLENDENABLE, 0);
+	pipeL3Set(D3DRS_COLORWRITEENABLE, 0xF);
+	// Stage-0 combine: the documented SELECTARG2(TFACTOR)=black leak from
+	// the unlit callbacks (see coronaForceStage0SpriteChain). Runs with the
+	// other per-draw sprite-state normalisation; the blend/ZWRITE force
+	// above always runs.
+	coronaForceStage0SpriteChain(where);
+	// BLENDOP: no rw twin - L2+L3 only. Baked with the blend shield above.
+	RwD3D9SetRenderState(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
+	pipeL3Set(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
 	// P4 post-force probe: the state the cone/glow quads actually rasterise
 	// with. Emitted through coronaDrawPostReceipt so a draw whose shield was
 	// gated off still records the live state (see the cone/glow call sites).
@@ -390,24 +383,9 @@ coronaPoolDepthPolicy(DWORD site, const char *policy, bool pinLessEqual)
 	if(wantZf < (DWORD)D3DCMP_NEVER || wantZf > (DWORD)D3DCMP_ALWAYS ||
 	   wantZf == (DWORD)D3DCMP_ALWAYS || wantZf == (DWORD)D3DCMP_NEVER)
 		wantZf = (DWORD)D3DCMP_LESSEQUAL;
-#if CORONA_HAS_ZSTATE
 	// ZENABLE=TRUE at both sites; the module writes only the fields that
 	// differ (pipeL3Set, write-on-diff) and emits its own receipt on a move.
 	ZState_Force(NULL, (DWORD)D3DZB_TRUE, wantZf, policy);
-#else
-	const DWORD zenNow = coronaGetRS(D3DRS_ZENABLE, TRUE);
-	const DWORD zfNow  = coronaGetRS(D3DRS_ZFUNC, (DWORD)D3DCMP_LESSEQUAL);
-	if(zenNow == 0)
-		coronaParkSet(D3DRS_ZENABLE, rwRENDERSTATEZTESTENABLE,
-			FALSE, TRUE, D3DZB_FALSE, D3DZB_TRUE);
-	if(zfNow != wantZf){
-		pipeL2ParkSet(D3DRS_ZFUNC,
-			wantZf == (DWORD)D3DCMP_LESSEQUAL ? (DWORD)D3DCMP_ALWAYS
-			                                 : (DWORD)D3DCMP_LESSEQUAL,
-			wantZf);
-		pipeL3Set(D3DRS_ZFUNC, wantZf);
-	}
-#endif
 	// Receipt: the policy and the LIVE pair after it ran (read-back, never
 	// the intent). Cone: one line per run (the choice); glow: throttled
 	// state monitor under its own tag.
@@ -506,7 +484,9 @@ CSprite_shield_restore_regs(float, float, float, float, float,
 // receipts so a capture can separate "square because cloud1" from "square
 // because something else was bound". Game-global reads are SEH-guarded; the
 // raster dimensions come from the RwRaster header (no lock, no AddRef).
-static void
+// SHARED (declared in corona_internal.h): single texture-identity helper for
+// every corona receipt (this file + coronaShield.cpp's halo/flush receipts).
+void
 coronaTextureTag(RwUInt32 texRas, char *out, size_t cap)
 {
 	const char *name = texRas ? "other" : "null";
@@ -701,7 +681,7 @@ coronaSourceReceipt(float x, float y, float z, float w, float h,
 	       idx, offset, numLights, inRange ? 1 : 0,
 	       inRange ? (const void*)&((const CoronaSrcLightEntry*)0xC3F0E0)[idx] : (void*)NULL,
 	       coronaShieldWindowActive() ? 1 : 0,
-	       (!config || config->coronaBlendShield) ? 1 : 0,
+	       1,	// zforce: blend/ZWRITE force is baked in (always runs)
 	       x, y, z, w, h, (w <= 0.0f || h <= 0.0f) ? 1 : 0, a11,
 	       (unsigned)r, (unsigned)g, (unsigned)b, (int)f, (unsigned)alpha,
 	       mult, inRange ? src.colR : -1.0f, inRange ? src.colG : -1.0f,

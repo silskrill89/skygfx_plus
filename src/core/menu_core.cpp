@@ -42,6 +42,8 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "ssaoKernelSize", 16 }, { "ssaoSampleCount", 16 }, { "ssaoTemporalEnable", 1 },
 	{ "ssaoTemporalBlend", 0.1f }, { "ssaoBlurPasses", 2 }, { "ssaoBlurRadius", 3.0f },
 	{ "ssaoDepthThreshold", 0.01f },
+	{ "ssaoIntensity", 0.60f }, { "ssaoBias", 0.03f }, { "ssaoLightGate", 0.85f },
+	{ "ssaoFadeStart", 50.0f }, { "ssaoFadeEnd", 85.0f }, { "ssaoDebugView", 0 },
 	{ "motionBlurEnable", 0 }, { "motionBlurStrength", 0.4f }, { "motionBlurRadial", 0.2f },
 	{ "motionBlurSpeedFactor", 0.3f }, { "motionBlurCameraAware", 1 },
 	{ "godRaysEnable", 0 }, { "godRaysExposure", 0.0034f }, { "godRaysDecay", 1.0f },
@@ -60,6 +62,7 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "tonemapMinExposure", 0.5f }, { "tonemapMaxExposure", 1.0f },
 	{ "tonemapCurveLows", 0.0f }, { "tonemapCurveHighs", 0.0f }, { "tonemapCurveMid", 0.5f },
 	{ "tonemapBlackLift", 0.0f }, { "tonemapOperator", 0 },
+	{ "chromaSaturation", 1.0f }, { "chromaContrast", 1.0f },
 	{ "dofEnable", 0 }, { "dofFocusDistance", 20.0f }, { "dofFocusRange", 15.0f },
 	{ "dofBokehRadius", 4.0f }, { "dofMaxBlur", 0.5f },
 	{ "bloomEnable", 0 }, { "bloomQuality", 2 }, { "bloomThreshold", 1.0f }, { "bloomIntensity", 0.8f },
@@ -98,6 +101,10 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "reflectionStyle", 3 },
 	{ "envPower", 20.0f }, { "envFresnel", 0.4f }, { "envShininessMult", 1.0f },
 	{ "envSpecularityMult", 1.0f }, { "vehEnvIntensity", 0.4f }, { "vehChromeEnvThreshold", 0.0f },
+	{ "vehicleStyle", 0 }, { "vehGlassOpacity", 0.0f }, { "vehGlassFresnel", 0.0f },
+	{ "vehCabinLight", 0.0f }, { "vehMatteThreshold", 0.0f }, { "vehWheelClipAlpha", 0.0f },
+	{ "vehRimLight", 0.0f }, { "vehPaintClearcoat", 0.0f }, { "vehChromeTexDetail", 0.0f },
+	{ "vehChromeRoughness", 0.0f },
 	{ "vehAutoChrome", 1 }, { "chromeF0", 0.56f }, { "chromeGloss", 0.90f },
 	{ "chromeMetallic", 1.0f }, { "chromeEnvBoost", 1.0f }, { "chromeClearcoat", 0.6f },
 	{ "leedsShininessMult", 1.0f }, { "neoShininessMult", 1.0f }, { "neoSpecularityMult", 1.0f },
@@ -132,14 +139,14 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "detailMapIntensity", 1.15f },
 	// Anisotropic filtering level: readIniFile default 16 (0=off..16).
 	{ "anisoLevel", 16 },
-	{ "altTimecycEnable", 0 }, { "lightningIlluminatesWorld", 0 },
+	{ "lightningIlluminatesWorld", 0 },
 	{ "dualPass", 0 }, { "dualPassDefault", 0 }, { "dualPassBuilding", 0 },
 	{ "dualPassVehicle", 0 }, { "dualPassPed", 0 }, { "dualPassGrass", 0 },
 	{ "ps2Modulate", 0 }, { "ps2ModulateBuilding", 0 }, { "ps2ModulateGrass", 0 },
 	{ "zwriteThreshold", 128 }, { "zwriteThresholdGrass", 128 }, { "zwriteThresholdPed", 128 },
 	{ "pedShadows", -1 }, { "stencilShadows", -1 },
 	{ "neoWaterDrops", 1 }, { "neoBloodDrops", 0 },
-	{ "cloudNoiseFix", 1 }, { "cloudFilterFix", 1 }, { "cloudAlphaFix", 1 }, { "cloudFogFix", 1 }, { "cloudStage0Fix", 1 }, { "cloudZFix", 1 }, { "forwardPlusEnable", 1 }, { "forwardPlusDebug", 0 },
+	{ "cloudsEnable", 1 }, { "cloudStyle", 1 }, { "cloudBlend", 0.5f }, { "forwardPlusEnable", 1 }, { "forwardPlusDebug", 0 },
 	{ "profilerEnable", 1 }, { "profilerGpuTimers", 0 }, { "postfxDumpDebug", 0 },
 	{ "NoiseQuality", 0 },
 	// Hotkeys: readIniFile only overwrites keys[] when the INI carries the
@@ -152,8 +159,8 @@ static const KeyDefault kKeyDefaults[] = {
 	// m0970 bisect lane — reset targets mirror readIniFile's parse defaults
 	// (1 = the compiled always-on behaviour; shadowContractEnable is 0,
 	// pedCullMode is the -1 "leave the game alone" sentinel).
-	{ "spriteStateShield", 1 }, { "shadowContractEnable", 0 },
-	{ "coronaBlendShield", 1 }, { "spriteFlushShield", 1 }, { "effectsAlphaBlock", 1 },
+	{ "shadowContractEnable", 0 },
+	{ "effectsAlphaBlock", 1 },
 	{ "camRasterRepair", 1 }, { "moonMaskAlpha", 1 }, { "skidmarkAlphaFix", 1 },
 	{ "pedTexResync", 1 }, { "pedOpaqueContract", 1 }, { "pedAlphaTestEnable", 1 },
 	{ "pedCullMode", -1 },
@@ -171,6 +178,7 @@ static const KeyDefault kKeyDefaults[] = {
 	// parse (shadowMode 0..3, filter 0..2, darkness 0..100, blend 0..2, the
 	// per-type overrides -1..1).
 	{ "shadowMode", 1 }, { "shadowFilterQuality", 0 }, { "shadowDarkness", 50 },
+	{ "shadowStyle", 0 }, { "clusterShadowTier", 0 },
 	{ "shadowBlendMode", 0 }, { "shadowStencilVolumes", 1 }, { "shadowDecalPass", 1 },
 	{ "shadowPed", -1 }, { "shadowVehicle", -1 }, { "shadowStatic", -1 },
 	// [Effects] stack (inert): mirrors readIniFile's defaults.
@@ -202,6 +210,12 @@ static const KeyDefault kKeyDefaults[] = {
 	{ "bldSplatTerrainOnly", 0 }, { "bldTacOpaqueAlphaGuard", 1 },
 	{ "depthPrepassEnable", 0 }, { "rwFixesEnable", 1 },
 	{ "ededWindEnable", 0 },
+	// Parity sweep (docs/reports/menu-parity-gtav.md): reset targets for the
+	// rows added back to the registry. reflectionMode's default is "Full"
+	// (readIniFile maps the missing key "" -> REFLECTION_MODE_FULL, see the
+	// reflectionModeMap in main_config.cpp); legacyCompat/legacyFaithful
+	// default to 0 (off).
+	{ "legacyFaithful", 0 }, { "reflectionMode", 3 }, { "legacyCompat", 0 },
 };
 
 bool
@@ -807,6 +821,11 @@ static const KeyStep kFloatKeySteps[] = {
 	{ "heightFogDensity",    0.0005f },
 	{ "godRaysExposure",     0.001f },
 	{ "ssaoDepthThreshold",  0.001f },
+	{ "ssaoIntensity",       0.05f },
+	{ "ssaoBias",            0.005f },
+	{ "ssaoLightGate",       0.05f },
+	{ "ssaoFadeStart",       5.0f  },
+	{ "ssaoFadeEnd",         5.0f  },
 	{ "tonemapBlackLift",    0.005f },
 	// Texture pattern-breakup strength: 0..1 slider, native step 0.05.
 	{ "textureDetileStrength", 0.05f },

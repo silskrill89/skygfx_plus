@@ -1,5 +1,12 @@
-// weather_timecyc.cpp - timecyc parsing, interpolation, entry views
+// weather_timecyc.cpp - timecyc parsing (Dir-column restore source only)
 // (split from weather.cpp)
+//
+// SINGLE timecyc source: the engine's CTimeCycle::CalcColoursForPoint ->
+// m_CurrentColours. The engine itself loads whatever data\timecyc.dat is in
+// the game dir (vanilla or modded). This parser reads that SAME file into
+// g_baseTimecyc purely for the "Dir" column restore (the column has no
+// CColourSet slot - see weather_dir.cpp). The exp-19 weathers2.dat set-2
+// parser target (g_altTimecyc) and InterpTimecycEntry were removed.
 
 #include "skygfx.h"
 #include "weather_internal.h"
@@ -7,10 +14,9 @@
 #include <string.h>
 
 // 23 weather types × 8 time slots = 184 entries
-TimecycEntry g_altTimecyc[184];    // set 2 — weathers2.dat
-TimecycEntry g_baseTimecyc[184];   // set 1 — data\timecyc.dat (vanilla)
+TimecycEntry g_baseTimecyc[184];   // game dir data\timecyc.dat (Dir column only)
 // ============================================================
-// Timecyc parser — reads weathers2.dat into g_altTimecyc
+// Timecyc parser — reads data\timecyc.dat into g_baseTimecyc
 // Format matches game's timecyc.dat exactly (tab-separated values)
 // ============================================================
 
@@ -223,37 +229,4 @@ bool ParseTimecycFile(const char *path, TimecycEntry *dst){
 	memcpy(dst, parsed, sizeof(parsed));
 	dbglog("ParseTimecycFile: loaded %d entries from %s", entryIdx, path);
 	return true;
-}
-
-
-// Interpolate one weather's entry between two time slots (timeInterp == 0
-// yields curSlot, 1 yields nextSlot), matching the game's per-hour lerp.
-void InterpTimecycEntry(int weather, int curSlot, int nextSlot, float timeInterp, TimecycF &out){
-	memset(&out, 0, sizeof(out));
-	// 23 weathers × 8 slots; reject out-of-range indices instead of reading
-	// past g_altTimecyc (callers normally validate first).
-	if(weather < 0 || weather >= kTimecycWeathers || curSlot < 0 || curSlot >= kTimecycSlots
-	   || nextSlot < 0 || nextSlot >= kTimecycSlots){
-		if(dbglog_throttle("wx_interp_bounds"))
-			dbglog("InterpTimecycEntry: invalid index w=%d cur=%d next=%d (bounds w 0..%d, slot 0..%d) - zeroed",
-			       weather, curSlot, nextSlot, kTimecycWeathers - 1, kTimecycSlots - 1);
-		return;
-	}
-	// Fold NaN/out-of-range weights so a bad clock cannot poison the lerp.
-	if(!(timeInterp >= 0.0f)) timeInterp = 0.0f;
-	if(timeInterp > 1.0f) timeInterp = 1.0f;
-
-	const TimecycEntry &a = g_altTimecyc[weather * kTimecycSlots + curSlot];
-	const TimecycEntry &b = g_altTimecyc[weather * kTimecycSlots + nextSlot];
-	float ia = 1.0f - timeInterp;
-#define LERP(field) out.field = (float)a.field * ia + (float)b.field * timeInterp
-	LERP(ambR); LERP(ambG); LERP(ambB);
-	LERP(dirR); LERP(dirG); LERP(dirB);
-	LERP(skyTopR); LERP(skyTopG); LERP(skyTopB);
-	LERP(skyBotR); LERP(skyBotG); LERP(skyBotB);
-	LERP(sunCoreR); LERP(sunCoreG); LERP(sunCoreB);
-	LERP(sunCoronaR); LERP(sunCoronaG); LERP(sunCoronaB);
-	LERP(fogSt);
-	LERP(lowCloudsR); LERP(lowCloudsG); LERP(lowCloudsB);
-#undef LERP
 }

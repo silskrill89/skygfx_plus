@@ -647,8 +647,9 @@ spriteFlushShieldReplay(void)
 				if(tex)
 					tex->Release();	// GetTexture AddRef'd once
 			}
-			if(spriteStage0IgnoresTexture(s0Replay) && bound &&
-			   (!config || config->spriteStateShield)){
+			// BAKED (corona-shield refactor): the old spriteStateShield
+			// bisect lever is gone - the bound-texture rewrite always runs.
+			if(spriteStage0IgnoresTexture(s0Replay) && bound){
 				s0Rewrite = true;
 				s0Replay.colorOp = (DWORD)D3DTOP_MODULATE;
 				s0Replay.colorArg1 = (DWORD)D3DTA_TEXTURE;

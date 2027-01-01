@@ -25,6 +25,13 @@ Computed in C++ (`vehiclePipe.cpp`), passed as constants:
 - **c22** = `{ tintR, tintG, tintB, opacity }` — glassParams
 - **c23** = `{ isLight, lightBoost, tintStrength, 0 }` — lightParams
 
+**Full register map (added 2026-12-31 — this doc previously listed only c22/c23):**
+`Glass_Vehicle.hlsl:29-37` declares and reads `c1` fxParams (`.xy` = tanHalfFovX/Y),
+`c12` directDir (world-space sun), `c22` glassParams, `c23` lightParams, `c25-c27`
+view basis (viewRight/viewUp/viewFwd), `c28` skyParams {skyTop rgb, skyReflect}, and
+`c46` layerCfg (`.z` = env cube snapshot bound on s6). See
+`docs/reports/spec-docs-correlation.md` RS3.
+
 ### Detection Logic
 1. Glass: `hasAlpha && alpha < 255 && texture NOT "vehiclelights"`
 2. Light: `hasAlpha && alpha < 255 && texture IS "vehiclelights"`

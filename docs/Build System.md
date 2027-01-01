@@ -3,7 +3,14 @@
 #build #toolchain
 
 ## Overview
-`fix_build.py` handles everything: SDK path detection, shader compilation, MSBuild, and deployment.
+`tools/fast_build.py` is the build entry point (AGENTS.md §Build): incremental MSBuild + parallel
+FXC (`multi_entry` table) + deploy to the game dir.
+
+`tools/fix_build.py` is the older superseded builder (581 lines; its docstring is a bug-fix
+checklist whose path notes — `src/normalmap.cpp`, `src/config.cpp`, `src/normmap_stubs.cpp` — predate
+the `src/rw/` + `src/core/` split). Use it only for `--fastest`-equivalent full rebuilds if at all;
+`tools/build.bat` and `tools/compile_shaders.bat` are wrappers that `cd` to
+`E:\dev(dave)\skygfx_plus_expIV` and therefore **fail on this tree** (`C:\Dev\shaisse_hub\skygfx_plus`).
 
 ## premake5.lua is a decoy — do not run premake
 
@@ -48,29 +55,33 @@ After restoring, verify the hand-tuned properties are back:
 Then rebuild with `python tools/fast_build.py`.
 
 ## Requirements
-- **MSVC** v140+ (Visual Studio 2015+)
-- **Windows SDK** (10.0+)
-- **fxc.exe** (DirectX SDK or Windows SDK)
-- **Python 3** (for fix_build.py)
+- **MSVC** v143 / VS2022 (`PlatformToolset` v143 — the v140+ note below is stale)
+- **Windows SDK** 10.0.19041.0
+- **fxc.exe** (DirectX SDK June 2010, x86)
+- **Python 3** (for `fast_build.py`)
 
 ## Build Command
 ```
-python tools/fix_build.py
+python tools/fast_build.py            # smart incremental (default)
+python tools/fast_build.py --fastest  # always build + deploy
+python tools/fast_build.py --shaders  # HLSL -> CSO only
 ```
+(`python tools/fix_build.py` is the legacy builder — see Overview.)
 
 ## What It Does
-1. Detects MSVC, Windows SDK, vcvarsall.bat
-2. Compiles all HLSL → CSO via fxc (with correct `/E` entry points)
+1. Detects the toolchain / vcvarsall.bat
+2. Compiles HLSL → CSO via fxc (SM3.0 `ps_3_0`/`vs_3_0`, per-file `/E` entries from the
+   `multi_entry` table in `tools/fast_build.py`)
 3. Runs MSBuild on `build/skygfx.vcxproj`
-4. Deploys ASI + INI to game directory
+4. Deploys `skygfx.asi` to `E:\games\gtasa_skygfx_plus\`
 
 ## Shader Compilation
-Each HLSL file compiles to one CSO per entry point:
+Each HLSL file compiles to one CSO per entry point at SM3.0:
 ```
-fxc /E main_envCar /T ps_2_0 /Fo cso/envCarPS.cso ps/envCarPS.hlsl
+fxc /E main_specCarFx /T ps_3_0 /Fo cso/specCarFxPS.cso ps/VehiclePBR_Modern.hlsl
 ```
-
-Wrapper HLSL files `#include` the merged source, so `envCarPS.hlsl` → `VehiclePBR_Modern.hlsl` → compiled with `/E main_envCar`.
+(The `/T ps_2_0` example that used to be here is stale — every entry compiles as `ps_3_0`/`vs_3_0`,
+see AGENTS.md §Shader Pipeline.)
 
 ## Deployment
 Copies both `skygfx.asi` and `skygfx.ini` to:
@@ -80,7 +91,7 @@ E:\games\gtasa_skygfx_plus\
 
 ## Troubleshooting
 - **"d3d9helper.h not found"** — Already fixed, uses `<d3d9types.h>`
-- **SDK paths wrong** — fix_build.py auto-detects from vcvarsall.bat
+- **SDK paths wrong** — `fast_build.py` / `fix_build.py` auto-detect from vcvarsall.bat
 - **CSO not found** — Check Resource.rc entries match IDR defines
 
 ## See Also

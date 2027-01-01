@@ -81,6 +81,7 @@ static void DrawAdvancedPane(void);	// defined below (collapsible groups)
 static void DrawLightingPane(void);	// defined below
 static void DrawRadiosityPane(void);	// defined below (GTA V (RAGE) preset button)
 static bool EffectSwitchOn(int sw);		// defined below (master-switch readout)
+static void DrawMoreSettingsMenu(void);	// defined at file end (GTA V full-screen "More")
 
 const MenuSection s_menuSections[] = {
 	// --- Setup ------------------------------------------------------------
@@ -98,7 +99,7 @@ const MenuSection s_menuSections[] = {
 	  "Subpixel morphological anti-aliasing. No other settings - this switch is the whole feature.",
 	  EF_SMAA, NULL },
 	{ "SSAO", "SSAO", MC_GRAPHICS,
-	  "Screen-space ambient occlusion (quarter-res temporal overhaul).",
+	  "Screen-space ambient occlusion (quarter-res temporal). Lighting-aware: AO only darkens areas not directly lit by the sun (ssaoLightGate).",
 	  EF_SSAO, NULL },
 	{ "DOF", "Depth of field", MC_GRAPHICS,
 	  "Focus distance / range, bokeh radius and max blur.",
@@ -146,7 +147,7 @@ const MenuSection s_menuSections[] = {
 	  "Style, quality, appearance and the feature switches of the custom water pipe. Always drawn.",
 	  -1, NULL },
 	{ "Clouds", "Clouds", MC_GRAPHICS,
-	  "Cloud render-state integrity: noise field, filtering, alpha fringe, fog, stage-0 and depth guards. Six independent sub-fixes, each default ON.",
+	  "Cloud system: one switch (cloudsEnable) and the style selector (vanilla / skygfx / blend + blend amount); plus the vanilla-off switch (disableClouds).",
 	  -1, NULL },
 	// --- World ------------------------------------------------------------
 	{ "Buildings", "Buildings", MC_GRAPHICS,
@@ -351,6 +352,16 @@ static int s_imGuiTab = 0;
 static int s_imGuiTabSel[kImGuiTabCount] = { 0 };
 static const char *s_imGuiToolId = NULL;
 static bool s_imGuiTabStateReady = false;
+
+// GTA V-style full-screen settings overlay state (menu-parity sweep,
+// docs/reports/menu-parity-gtav.md): s_moreOpen is set by the "More >"
+// button at the end of the Advanced pane and consumed by
+// DrawMoreSettingsMenu() at the file end (drawn from ImGuiMenu_DrawTabs);
+// Back / ESC / the frame-gap guard clear it. s_moreCat is the selected
+// left-column category (MenuNav index). Session-only UI state, exactly
+// like s_imGuiTab / s_imGuiToolId above.
+static bool s_moreOpen = false;
+static int  s_moreCat = 0;
 
 static void
 ImGuiTab_ApplyMember(int tab, int member)
@@ -758,6 +769,33 @@ DrawAdvancedPane(void)
 	if(ImGui::IsItemHovered())
 		ImGui::SetTooltip("Runs the same GenerateUtilityTexture() path\nrefreshIni() takes on F11 (RW must be up - it is, we're drawing).");
 	// INI Keys and All Settings now live under SYSTEM -> Info (view-level IA).
+
+	// ============================================================
+	// "More >" - the GTA V-style full-screen settings menu (parity sweep).
+	// Sits at the END of Advanced: everything above stays the regular
+	// master-detail menu; this one button swaps the whole window for the
+	// full-screen two-pane clone (left = category points, right = that
+	// category's settings). Drawn by DrawMoreSettingsMenu() from
+	// ImGuiMenu_DrawTabs() while s_moreOpen is set; Back / ESC returns.
+	// ============================================================
+	DrawAccentSeparator();
+	if(ImGui::Button("More >", ImVec2(-1.0f, 0.0f))){
+		s_moreOpen = true;
+		// Land on the category the user is reading right now (Advanced lives
+		// in SYSTEM), clamped against the shared MenuNav model.
+		s_moreCat = (s_imGuiTab >= 0 && s_imGuiTab < MENUNAV_CATEGORY_COUNT)
+			? s_imGuiTab : 0;
+		if(dbglog_throttle("menu_more_open"))
+			dbglog("[ImGuiMenu] More menu open (GTA V-style full-screen settings, cat=%s)",
+				MenuNav_CategoryName(s_moreCat) ? MenuNav_CategoryName(s_moreCat) : "?");
+	}
+	if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+		ImGui::SetTooltip(
+			"Open the full-screen GTA V-style settings menu:\n"
+			"LEFT = category list (DISPLAY ... SYSTEM), RIGHT = that category's\n"
+			"sections and rows, footer = Save bar + Back. Back or ESC returns\n"
+			"here. Edits, Save, [CfgSave] and [IniWatch] behave exactly as in\n"
+			"this menu - it is the same row registry, full-screen.");
 }
 
 // LEFT column: category-grouped section list. Selectables are nav-focusable
@@ -1235,18 +1273,14 @@ MenuWriteMissingIniKeys(const char *path)
 	}
 	WritePrivateProfileStringA("SkyGfx", "waterFresnelSplit",
 		std::to_string(g_waterFresnelSplit).c_str(), path);
-	WritePrivateProfileStringA("SkyGfx", "cloudNoiseFix",
-		config->cloudNoiseFix ? "1" : "0", path);
-	WritePrivateProfileStringA("SkyGfx", "cloudFilterFix",
-		config->cloudFilterFix ? "1" : "0", path);
-	WritePrivateProfileStringA("SkyGfx", "cloudAlphaFix",
-		config->cloudAlphaFix ? "1" : "0", path);
-	WritePrivateProfileStringA("SkyGfx", "cloudFogFix",
-		config->cloudFogFix ? "1" : "0", path);
-	WritePrivateProfileStringA("SkyGfx", "cloudStage0Fix",
-		config->cloudStage0Fix ? "1" : "0", path);
-	WritePrivateProfileStringA("SkyGfx", "cloudZFix",
-		config->cloudZFix ? "1" : "0", path);
+	// Cloud system (unified 2026-12-31): master + style (+ blend). Fix-nodes baked in.
+	WritePrivateProfileStringA("SkyGfx", "cloudsEnable", config->cloudsEnable ? "1" : "0", path);
+	{
+		static const char *csNames[] = { "vanilla", "skygfx", "blend" };
+		int csi = config->cloudStyle; if(csi < 0 || csi > 2) csi = 1;
+		WritePrivateProfileStringA("SkyGfx", "cloudStyle", csNames[csi], path);
+	}
+	WritePrivateProfileStringA("SkyGfx", "cloudBlend", std::to_string(config->cloudBlend).c_str(), path);
 	char tmp[32];
 	snprintf(tmp, sizeof(tmp), "0x%X", (unsigned)config->keys[0]);
 	WritePrivateProfileStringA("SkyGfx", "keySwitch", tmp, path);
@@ -1290,10 +1324,9 @@ DrawLiveDiagnostics(void)
 		(int)config->colorFilterEnable);
 	ImGui::TextDisabled("modeManager=%d | grade=%d | preset=%d | configs=%d current=%d",
 		(int)ModeManager_GetMode(), (int)config->ivGradeEnable, config->preset, numConfigs, currentConfig);
-	ImGui::TextDisabled("state: texAlphaClassify=%d stateBaseline=%d defaultCbHygiene=%d cloud: n/f/a/g/s/z=%d%d%d%d%d%d",
+	ImGui::TextDisabled("state: texAlphaClassify=%d stateBaseline=%d defaultCbHygiene=%d cloud: enable=%d style=%d blend=%.2f",
 		config->texAlphaClassify, config->stateBaselineEnable, config->defaultCbShaderHygiene,
-		config->cloudNoiseFix, config->cloudFilterFix, config->cloudAlphaFix,
-		config->cloudFogFix, config->cloudStage0Fix, config->cloudZFix);
+		config->cloudsEnable, config->cloudStyle, config->cloudBlend);
 	ImGui::TextDisabled("coronaZtest=%d | sunGlare key=%d (capable=%d) | neonDrops capable=%d",
 		config->coronaZtest, (int)config->doglare, iCanHasSunGlare ? 1 : 0,
 		iCanHasNeoDrops ? 1 : 0);
@@ -1409,6 +1442,12 @@ ImGuiMenu_DrawTabs(void)
 {
 	if(ImGui::GetCurrentContext() == NULL)
 		return;
+	// GTA V-style full-screen settings ("More >" in Advanced): submitted
+	// FIRST so its root window lands at the display front and paints over
+	// the tab strip / nav / pane built below this frame. It only draws while
+	// s_moreOpen is set; Back / ESC clears the flag and hands focus back.
+	if(s_moreOpen)
+		DrawMoreSettingsMenu();
 	ImGuiTab_EnsureState();
 	ImDrawList *dl = ImGui::GetWindowDrawList();
 	if(dl == NULL)
@@ -1501,8 +1540,12 @@ ImGuiMenu_TabCycle(int delta)
 // The pane bodies are drawn inside a negative-height child (avail minus
 // this strip) so the bar occupies real layout space: it never scrolls
 // away, never overlaps the row list, and ImGuiMenu_DrawSaveButton() runs
-// exactly once per frame (this is its ONLY call site now - the old header
-// and System-tools copies shared IDs in the same window).
+// once per WINDOW per frame: this footer (main window) and the full-screen
+// More menu's footer (overlay window) each own their copy. Two copies are
+// safe because ImGui IDs are per-window (no shared-ID double-fire) and the
+// overlay covers the main window, so only one is ever visible/hit-testable
+// in a frame — the old header and System-tools copies that shared IDs in
+// the SAME window are still gone.
 // ============================================================
 static float
 ImGuiMenu_FooterHeight(void)
@@ -1581,5 +1624,205 @@ ImGuiMenu_DrawActivePane(void)
 		DrawSectionPane(s);
 	ImGui::EndChild();	// ##secwrap
 	DrawPaneFooter();
+}
+
+// ============================================================
+// GTA V-STYLE FULL-SCREEN SETTINGS MENU  ("More >" at the end of Advanced)
+//
+// Layout follows the GTA V / GTA VI pause-menu settings screen (research +
+// sources: docs/reports/menu-parity-gtav.md):
+//   header : SETTINGS title band (drawn full-width, accent rail)
+//   LEFT   : category list - the SAME 7 MenuNav names the main tab strip,
+//            the native root and GTA SA's own Display/Graphics/Advanced
+//            screens use. GTA V treatment: accent-yellow label, highlighted
+//            band (Selectable's Header colour) + 3px accent rail.
+//   RIGHT  : the selected category's sections as glass bands (label +
+//            ON/OFF pill + description), each followed by its rows through
+//            the exact same row path as the master-detail pane
+//            (DrawRowsForTab + the audit backfill): one scrolling pane,
+//            group headers per (tab, grp), identical write paths.
+//   footer : the shared Save bar ([CfgSave] button) + Back - GTA V's bottom
+//            button row. Back / ESC returns to the main menu; nothing here
+//            closes the overlay window itself.
+//
+// State: s_moreOpen / s_moreCat (set by the "More >" button, cleared by
+// Back/ESC/frame-gap guard) - session-only, same class of state as
+// s_imGuiTab above. Drawn from ImGuiMenu_DrawTabs() while the flag is set:
+// Begin() for a separate ROOT window inside another window's Begin/End is
+// legal (imgui.cpp Begin() latches ParentWindow only for child/popup/tooltip
+// flags), and a root window lives at the back of g.Windows = display front,
+// so the overlay paints over the main menu; taking focus on the appearing
+// frame keeps it there for keyboard/nav. The main menu keeps building
+// behind it, so ClampMenuRanges / ConfigIniWatch_Tick / derivePipeline
+// and the bottom Save bar behaviour are untouched.
+// ============================================================
+static void
+MoreMenuClose(void)
+{
+	if(!s_moreOpen)
+		return;
+	s_moreOpen = false;
+	// Hand keyboard + display focus back to the main window: FocusWindow
+	// re-sorts g.Windows so "Graphics" renders last (on top) this very frame,
+	// so the overlay's already-built draw list cannot flicker above it.
+	ImGui::SetWindowFocus("Graphics");
+}
+
+static void
+DrawMoreSettingsMenu(void)
+{
+	if(ImGui::GetCurrentContext() == NULL)
+		return;
+	// Frame-gap guard: while the overlay menu is closed no frames are built
+	// for it, but any other ImGui frame (e.g. the debug overlay) keeps
+	// advancing GetFrameCount(). A gap therefore means the menu was closed
+	// and reopened with s_moreOpen still set - land on the main menu instead
+	// of a stale overlay. (-1 = the overlay has never been drawn: the FIRST
+	// open must never trip the guard, its delta is meaningless. When nothing
+	// else draws frames the reopen is gapless and the overlay persists; Back
+	// is always one press away.)
+	static int s_moreLastFrame = -1;
+	const int fc = ImGui::GetFrameCount();
+	if(s_moreLastFrame >= 0 && s_moreOpen && fc - s_moreLastFrame > 15)
+		MoreMenuClose();
+	s_moreLastFrame = fc;
+	if(!s_moreOpen)
+		return;
+
+	const ImVec2 disp = ImGui::GetIO().DisplaySize;
+	// Opaque copy of the theme window background: the main menu window is
+	// still built behind this overlay, so the usual 0.97-alpha WindowBg would
+	// let it bleed through.
+	ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+	bg.w = 1.0f;
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
+	// Square corners: a rounded WindowBg would reveal the main menu window
+	// at the four screen corners of a full-bleed overlay.
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+	ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+	ImGui::SetNextWindowSize(ImVec2(disp.x > 320.0f ? disp.x : 320.0f,
+		disp.y > 240.0f ? disp.y : 240.0f), ImGuiCond_Always);
+	const ImGuiWindowFlags kMoreFlags =
+		ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+		ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+		ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
+	if(!ImGui::Begin("SkyGfxSettingsOverlay", NULL, kMoreFlags)){
+		ImGui::End();
+		ImGui::PopStyleColor();
+		ImGui::PopStyleVar();
+		return;
+	}
+	// Keyboard / ESC routing starts on the opening frame. Focus is taken
+	// ONCE (never per frame: a per-frame steal would close combo popups
+	// opened inside this window).
+	if(ImGui::IsWindowAppearing())
+		ImGui::SetWindowFocus();
+	// ESC = Back - but never while a row-reset / combo popup is open.
+	if(ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+	   !ImGui::IsPopupOpen(NULL, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+		MoreMenuClose();
+
+	// --- header band (GTA V: menu title across the top) ---------------
+	DrawGlassHeader("SETTINGS", ImVec2(0.0f, 30.0f));
+	DrawAccentSeparator();
+
+	const float footH = ImGuiMenu_FooterHeight();
+	if(s_moreCat < 0 || s_moreCat >= MenuNav_CategoryCount())
+		s_moreCat = 0;
+
+	// LEFT: category list. Adaptive width so 640x448 keeps a usable detail
+	// pane (same rule as DrawSectionNav's nav column).
+	float catW = 240.0f;
+	if(disp.x < 760.0f)
+		catW = disp.x * 0.30f;
+	if(catW < 132.0f)
+		catW = 132.0f;
+
+	ImGui::BeginChild("MoreCats", ImVec2(catW, -footH), ImGuiChildFlags_Borders);
+	{
+		const DmPalette &p = g_dmPalette;
+		const ImVec4 selCol(1.0f, 249.0f / 255.0f, 203.0f / 255.0f, 1.0f);
+		const ImVec4 idleCol(204.0f / 255.0f, 194.0f / 255.0f, 245.0f / 255.0f, 0.72f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+			ImVec2(ImGui::GetStyle().FramePadding.x, ImGui::GetStyle().FramePadding.y + 3.0f));
+		const int catCnt = MenuNav_CategoryCount();
+		for(int c = 0; c < catCnt; c++){
+			const char *nm = MenuNav_CategoryName(c);
+			if(!nm)
+				continue;
+			const bool sel = (c == s_moreCat);
+			char lbl[64];
+			snprintf(lbl, sizeof(lbl), "%s###morecat_%d", nm, c);
+			ImGui::PushStyleColor(ImGuiCol_Text, sel ? selCol : idleCol);
+			if(ImGui::Selectable(lbl, sel, 0, ImVec2(0.0f, 26.0f)))
+				s_moreCat = c;
+			ImGui::PopStyleColor();
+			if(sel){
+				// GTA V selected-row treatment: 3px accent rail on the left
+				// edge (drawn after the Selectable so it sits above its
+				// frame; the label starts past the rail, never covered).
+				ImDrawList *dl = ImGui::GetWindowDrawList();
+				const ImVec2 a = ImGui::GetItemRectMin();
+				const ImVec2 b = ImGui::GetItemRectMax();
+				dl->AddRectFilled(ImVec2(a.x, a.y + 3.0f), ImVec2(a.x + 3.0f, b.y - 3.0f),
+					DmColU32(p.accent, 1.0f), 1.5f);
+			}
+		}
+		ImGui::PopStyleVar();
+	}
+	ImGui::EndChild();
+
+	// RIGHT: the selected category's sections - one glass band per section
+	// (label + ON/OFF pill + description) then that section's rows. Custom
+	// pane extras (Radiosity preset button, lighting stats, noise regen, the
+	// More button itself) stay in the main menu: this pane renders the ROW
+	// registry only, so nothing here can recurse into another overlay.
+	ImGui::SameLine();
+	ImGui::BeginChild("MoreDetail", ImVec2(0.0f, -footH), ImGuiChildFlags_Borders);
+	{
+		const char *catName = MenuNav_CategoryName(s_moreCat);
+		char title[96];
+		snprintf(title, sizeof(title), "%s", catName ? catName : "SETTINGS");
+		// Category page title (GTA V heads the right pane with the category).
+		DrawGlassHeader(title, ImVec2(0.0f, 28.0f));
+		ImGui::TextDisabled("%d section(s) - the same rows, controls and Save as the main menu.",
+			MenuNav_CategorySectionCount(s_moreCat));
+		DrawAccentSeparator();
+
+		const int secCnt = MenuNav_CategorySectionCount(s_moreCat);
+		for(int m = 0; m < secCnt; m++){
+			const int si = MenuNav_CategorySectionIndex(s_moreCat, m);
+			if(si < 0 || si >= kSectionCount)
+				continue;
+			const MenuSection &s = s_menuSections[si];
+			DrawGlassHeader(s.label ? s.label : "?", ImVec2(0.0f, 24.0f));
+			// Colour-coded ON/OFF pill, same vocabulary as the section nav.
+			if(s.sw >= 0)
+				DrawOnOffPill(EffectSwitchOn(s.sw), ImGui::GetItemRectMax().x - 8.0f);
+			if(s.desc && s.desc[0])
+				ImGui::TextDisabled("%s", s.desc);
+			DrawAccentSeparator();
+			DrawRowsForTab(s.id, s_settingFilter);
+			DrawBackfillForTab(s.id, s_settingFilter);	// audit backfill rows
+			ImGui::Spacing();
+		}
+	}
+	ImGui::EndChild();
+
+	// --- footer: the shared Save bar + Back (GTA V bottom button row) --
+	DrawAccentSeparator();
+	ImGuiMenu_DrawSaveButton();
+	ImGui::SameLine();
+	if(ImGui::Button("Back"))
+		MoreMenuClose();
+	if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+		ImGui::SetTooltip(
+			"Return to the main GRAPHICS menu (ESC does the same).\n"
+			"Save writes the active INI - the rows here and there are one\n"
+			"registry, so edits and the [CfgSave] / [IniWatch] flow are shared.");
+
+	ImGui::End();
+	ImGui::PopStyleColor();
+	ImGui::PopStyleVar();
 }
 

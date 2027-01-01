@@ -151,6 +151,9 @@
     <ClInclude Include="..\src\render\transparency.h" />
     <ClInclude Include="..\src\render\particles_gpu.h" />
     <ClInclude Include="..\src\render\shadows.h" />
+    <ClInclude Include="..\src\render\shadow_system.h" />
+    <ClInclude Include="..\src\render\vehicle_system.h" />
+    <ClInclude Include="..\src\render\atmos_system.h" />
     <ClInclude Include="..\src\render\pipeline_ambient.h" />
     <ClInclude Include="..\src\render\pipeline_ibl.h" />
     <ClInclude Include="..\src\render\pipeline_lights.h" />
@@ -360,6 +363,8 @@
     <ClCompile Include="..\src\render\water_resources.cpp" />
     <ClCompile Include="..\src\render\water_body.cpp" />
     <ClCompile Include="..\src\render\shadows.cpp" />
+    <ClCompile Include="..\src\render\shadow_system.cpp" />
+    <ClCompile Include="..\src\render\vehicle_system.cpp" />
     <ClCompile Include="..\src\render\sunShadow.cpp" />
     <ClCompile Include="..\src\core\weather.cpp" />
     <ClCompile Include="..\src\core\weather_dir.cpp" />

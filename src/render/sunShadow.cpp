@@ -62,8 +62,14 @@ static const float kCasterSlopeBias = 2.0f;
 // Composite compare bias (z_ndc; 1.0 = 290 m over the ortho range).
 static const float kCompositeBias = 0.0015f;
 // Composite strength (1 = full multiply, 0 = off) and PCF radius in texels.
-static const float kCompositeStrength = 0.85f;
-static const float kPcfRadiusTexels = 1.5f;
+// The RADIUS is NOT const any more: SunShadow_SetQuality() retunes it per
+// shadowStyle preset (shadow_system.cpp; report section 3). The STRENGTH is
+// pinned (shadow-shading-parity.md S5): no style row may change shadow
+// darkness, so kCompositeStrength keeps the shipped M1 value for every tier
+// and only softness varies. A module that never sees SetQuality behaves
+// bit-identically.
+static float kCompositeStrength = 0.85f;
+static float kPcfRadiusTexels = 1.5f;
 // Alpha cutout reference for tree/cutout casters (the real tree ref is
 // profile-scaled; M1 uses a fixed mid value, M3 tunes it).
 static const float kCutoutThreshold = 0.5f;
@@ -167,6 +173,33 @@ bool SunShadow_Enabled(void)
 void SunShadow_SetEnabled(bool enabled)
 {
 	s_enabled = enabled ? true : false;
+}
+
+// Quality tier for the composite (shadowStyle preset -> shadow_system.cpp):
+//   0/1 = shipped M1 values (4-tap hash-rotated Poisson, radius 1.5 texels,
+//         strength 0.85) - the identity tier, bit-identical to the M1 build;
+//   2   = soft/wide tier (gtav flavour): radius 2.5 texels ONLY.
+//
+// VANILLA-PARITY PIN (docs/reports/shadow-shading-parity.md S5): the tier
+// retunes SOFTNESS only. The engine's own cast-shadow darkness is
+// time-of-day law (exe 0x711642: a = crgba * m_nShadowStrength >> 8, and
+// CShadows::AffectColourWithLighting's DN multiplier), so no style row may
+// change the composite's alpha: kCompositeStrength stays at the shipped M1
+// value for every tier. The 0.95 that tier 2 used to raise it to was a
+// 12 % darker shadow than every other row - a darkness change disguised as
+// a quality change. Re-arm it here if a future V-flavour row wants more
+// bite; the 8-tap Vogel + PCSS blocker upgrade is the documented TODO
+// (report section 2); tap count stays 4 until then. No device work; safe
+// to call before the targets exist.
+void SunShadow_SetQuality(int quality)
+{
+	if(quality >= 2){
+		kPcfRadiusTexels = 2.5f;
+	}else{
+		kPcfRadiusTexels = 1.5f;
+	}
+	// Shadow alpha is pinned: never written here (kCompositeStrength keeps
+	// its M1 default 0.85 for every shadowStyle row).
 }
 
 // ============================================================

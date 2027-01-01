@@ -1,9 +1,9 @@
-// VehiclePBR_Modern.hlsl - Unified vehicle pixel shader (ps_3_0)
-// ALL vehicle rendering paths in one file.
+// VehiclePBR_Modern.hlsl - Unified VEHICLE pixel shader (ps_3_0).
+// ALL vehicle rendering paths in one file. The building PBR entry is NOT here:
+// it lives in shaders/ps/BuildingPBRPS.hlsl (its own translation unit).
 //
-// Entry points (7, all compiled from this one file):
+// Entry points (6, all compiled from this one file):
 //   main                - PBR vehicle (GGX/Smith/Schlick, IBL, cloud shadows)
-//   main_building       - PBR building (material-driven, env/IBL block)
 //   main_rubber         - PBR rubber/tire (parametric roughness, dirt/wear tint, subsurface)
 //   main_ps2EnvSpecFx   - PS2 env + spec dual-layer
 //   main_specCarFx      - Specular car FX (env + specular)
@@ -12,13 +12,38 @@
 //
 // Compile with /E <entry> ps_3_0
 //
-// Shared constants (c1-c13): fxParams, directCol, lightCol[6], directDir, lightDir[6]
-// c0 (surfProps) and c2 (eyePos) are RETIRED: every entry went through them
-// unused, so the declarations are gone. The CPU uploaders are untouched and
-// simply leave those slots unread.
+// Building/vehicle separation (docs/reports/universal-specular.md):
+//   The ONLY things this file shares with BuildingPBRPS.hlsl are includes:
+//     ../include/PBR_Common.hlsl   - register-free PBR umbrella (microfacet /
+//                                    env / rounded-edge helpers)
+//     ../include/quality.hlsli     - SFX_* feature macros
+//     ../include/SpecCommon.hlsl   - register-free universal direct-specular
+//                                    lobe set (SpecLobe / ClearcoatSpec /
+//                                    SpecMetalF0 / SpecSceneScale)
+//     ../include/PBRSharedPS.hlsl  - shared PS registers + helpers (s0/s1/s3/s5,
+//                                    c5/c6/c13/c20/c24/c45/c48/c80, Luma /
+//                                    SkyHemisphereTint / ClusterResolve2 /
+//                                    Burley / ClusterDiffuse)
+//   No vehicle code is in the building file and no building code is here.
+//
+// Vehicle-only constants: c1 fxParams, c3 iblParams, c12 directDir, c19 matCol,
+// c22/c23 (vehicle contract), c25-c28 view/sky, c43 vehAlphaParams,
+// c44 chromeParams, c46 layerCfg. c0 (surfProps) and c2 (eyePos) are RETIRED:
+// every entry went through them unused, so the declarations are gone. The CPU
+// uploaders are untouched and simply leave those slots unread.
 
 #include "../include/PBR_Common.hlsl"
 #include "../include/quality.hlsli"	// SKYGFX_QUALITY tier -> SFX_CLUSTER_LIGHTS / SFX_ENV_REFLECTION
+// Universal direct-specular lobe set (SpecLobe / ClearcoatSpec / SpecMetalF0 /
+// SpecSceneScale) - the same include the building entry (BuildingPBRPS.hlsl)
+// uses. Moved VERBATIM out of this file (SHA-256 identical CSOs:
+// docs/reports/universal-specular.md section 6 R1).
+#include "../include/SpecCommon.hlsl"
+// Shared PS register block + helpers (both PBR pipelines): Luma, Content,
+// FiniteSample, LightBlack, SafeNormalize, HalfVecSafe, SkyElevation*,
+// BoundHueRatio, SkyHemisphereTint, ClusterDir, ClusterResolve2, BurleyDiffuse,
+// ClusterDiffuse, and the registers they read. Moved VERBATIM out of this file.
+#include "../include/PBRSharedPS.hlsl"
 
 // Max env-map mip LOD for the gloss-driven blur in main(). The reflection
 // target is envMapSize^2 (512 for the Custom/PBR preset, up to 512*2 when
@@ -30,97 +55,75 @@
 // selection to do anything; with one level there is nothing to select.
 #define MAX_ENV_LOD 9.0
 
-// Rounded hard-edge normals (procedural), runtime-tunable. The strength is
-// PS c112.x (edgeParams below), uploaded per PBR building callback from
-// [SkyGfx] edgeSmooth / edgeSmoothStrength by buildingPipe.cpp. 0 = OFF
-// (EXACT identity: the blend and the normal-map combine both fall to no-ops),
-// 1 = full face-normal blend. ON blends the derivative face normal into N
-// where the interpolated normal disagrees (a hard edge), re-applies material
-// normal detail through PBR_ApplyNormalMapEdge and nudges that UV by
-// PBR_EdgeParaOffset. No new sampler: s0 doubles as the detail source (the
-// only sampler this entry guarantees bound - the draw requires stage0Ok).
-
-sampler2D diffuseTex   : register(s0);
-sampler2D envMapTex    : register(s1);
+// ---- Vehicle-only samplers ----
+// s0 diffuseTex / s1 envMapTex / s3 iblTex / s5 clusterTex are declared in
+// PBRSharedPS.hlsl (shared with the building entry).
 sampler2D maskTex      : register(s2);
-sampler2D iblTex       : register(s3);   // dynamic-sky capture / IBL
 // s4 was the screen-space normal buffer: no entry reads it any more (the N
 // blend was removed - the buffer is view-space and depth-reconstructed, so it
 // must not tilt world-space N). SSAO/PipeChain consume it on their own paths.
 samplerCUBE envCubeTex : register(s6);  // BP dynamic cube snapshot (vehicles)
 
+// ---- Vehicle-only constants ----
+// c5 directCol / c6 lightCol[6] / c13 lightDir[6] / c20 iblAmbient /
+// c24 ambientColor / c45 clusterParams / c48 clusterLightPos[32] /
+// c80 clusterLightCol[32] are declared in PBRSharedPS.hlsl (shared with the
+// building entry). c47 bldEnv / c112 edgeParams are building-only and live in
+// shaders/ps/BuildingPBRPS.hlsl - they are NOT declared or read here.
+
 // fxParams: .y = envPow (main, sun-glint exponent) / env lerp weight
 // (main_mobileVehicle), .w = carcols shininess (main). .x/.z are unread.
 float4 fxParams    : register(c1);
 float4 iblParams   : register(c3);
-float4 directCol   : register(c5);
-float4 lightCol[6] : register(c6);
 float3 directDir   : register(c12);
-float3 lightDir[6] : register(c13);
 float4 matCol      : register(c19);
-float4 pbrParams   : register(c22); // {glossiness, specular, specTint, metallicness}
+// VEHICLE contract (vehiclePipe.cpp paints it): {glossiness, specular, specTint,
+// metallicness}. The building entry declares its OWN c22/c23 (pipeUploadPBR
+// contract) in BuildingPBRPS.hlsl - different meaning, different uploader.
+float4 pbrParams   : register(c22);
 float4 paintNoise  : register(c23); // x=wheel, y=noiseScale, z=edgeBlend
-float4 ambientColor : register(c24); // xyz=ambient rgb from timecycle, w=normalBuf enable (0/1)
 float3 viewRight    : register(c25); // view matrix row 0 (world→view rotation)
 float3 viewUp       : register(c26); // view matrix row 1
 float3 viewFwd      : register(c27); // view matrix row 2
 float4 skyParams    : register(c28); // xyz=skyTop color (0-1), w=skyReflect strength
-
-// Forward+ clustered lights
-sampler2D clusterTex : register(s5);   // 128x128 RGBA8 tile light index texture
-float4 clusterParams : register(c45);  // (tileSize, gridW, gridH, lightCount)
+// Forward+ clustered lights: clusterTex (s5) / clusterParams (c45) /
+// clusterLightPos (c48-c79) / clusterLightCol (c80-c111) live in
+// PBRSharedPS.hlsl. c46 = vehPBRLayers layer bitmask + binding flags:
 float4 layerCfg   : register(c46);  // x = vehPBRLayers layer bitmask, y = iblTex (s3) bound (1) / unbound (0), z = env cube snapshot bound on s6 (1) / unbound (0)
-// PBR BUILDING env — uploaded per mesh by the PBR cb (buildingPipe.cpp).
-// {x = enable, y = material env-map weight, z = sky reflect strength, w = 0}
-// See the env block at the end of main_building().
-float4 bldEnv     : register(c47);
-// Edge-smoothing strength for main_building: x = strength (0 = identity).
-// c112 is free: c112-c116 were the dead per-mesh FX-profile uploads removed
-// from buildingPipe.cpp (no shader declares them any more).
-float4 edgeParams : register(c112);
 // Part A3/B: {chromeClearcoat (0.6=legacy identity), envSpecularityMult (1=identity), z, w}
 // — uploaded ONCE per CustomPipeRenderCB_Env invocation before the mesh loop
 // (vehiclePipe.cpp). c44 was VS-only (campos) repo-wide; free in every PS.
 //   .z = vehEnvStrengthMode (0/1)   .w = vehEnvGlint strength (0..1)
 // REFLECTION REGISTER CONTRACT: c44.{x,y,z,w} and c20.{y,z,w} are the only
 // vehicle-reflection config inputs of main(); the rest ride iblParams (c3),
-// fxParams (c1), layerCfg (c46) and skyParams (c28).
+// fxParams (c1), layerCfg (c46) and skyParams (c28). (c20 is declared in
+// PBRSharedPS.hlsl; main() reads all four components, the building entry
+// only .x via SkyHemisphereTint.)
 float4 chromeParams : register(c44);
 // Per-texture alpha override (vehicle parity #2), uploaded per opaque vehicle
 // mesh by vehiclePipe.cpp. w = 1 forces output alpha 1 (the texture alpha was
 // proven unused/opaque), w = 0 keeps the sampled texture alpha (cutout, faded
 // or unclassified legacy decision). c43 is outside every VS/PS range used by
 // the legacy vehicle entry points in this file, so only main() reads it.
+// x = chromeTextureDetail, y = metal class flag, z = rimGain.
 float4 vehAlphaParams : register(c43);
-float4 clusterLightPos[32] : register(c48);  // (pos.x, pos.y, pos.z, radius) per light
-float4 clusterLightCol[32] : register(c80);  // (col.r*intensity, col.g*intensity, col.b*intensity, 0) per light
-// x = sky hemisphere ambient weight (config->pbrIblAmbientWeight)
-// y = vehEnvFallback (0/1)   z = WetRoads 0..1 (CPU-gated by config->vehWetEnv)
-// w = vehEnvMask (0/1)
-// Uploaded once per Env cb; main_building only reads .x (buildingPipe.cpp:1074
-// writes a 1-float upload, so .y/.z/.w are stale-but-unread on that path).
-float4 iblAmbient : register(c20);
 
 // ---- Dead register COMPONENTS (documented, not removed) ----
-// Whole registers with no reader at all were deleted above (c0 surfProps,
-// c2 eyePos, c4 cloudShadow, c29 screenSize, s4 normalBufTex). These
-// components are still declared because the register is shared with live
-// fields and the CPU uploaders keep their layout: fxParams.x/.z, iblParams.y,
-// layerCfg.z/.w, paintNoise.w, matCol.a, vehAlphaParams.xyz, skyParams outside
-// main(). Changing the CPU side is out of this file's scope; nothing here
-// reads them.
+// Whole registers with no reader at all were deleted (c0 surfProps, c2 eyePos,
+// c4 cloudShadow, c29 screenSize, s4 normalBufTex). These components are still
+// declared because the register is shared with live fields and the CPU
+// uploaders keep their layout: fxParams.x/.z, iblParams.y, layerCfg.z/.w,
+// paintNoise.w, matCol.a, vehAlphaParams.xyz, skyParams outside main().
+// Changing the CPU side is out of this file's scope; nothing here reads them.
 
 // ============================================================
-// Shared helpers - every entry point below is built from these.
+// Vehicle-only helpers. The helpers BOTH PBR pipelines share (Luma,
+// Content, FiniteSample, LightBlack, SafeNormalize, HalfVecSafe,
+// SkyElevation*, BoundHueRatio, SkyHemisphereTint, ClusterDir,
+// ClusterResolve2, BurleyDiffuse, ClusterDiffuse) live in
+// ../include/PBRSharedPS.hlsl; the direct-specular lobes live in
+// ../include/SpecCommon.hlsl. Nothing building-side is defined here.
 // ============================================================
-
-// Rec.601 luma: the single weighting used by every sky/ambient tint here.
-float Luma(float3 c){ return dot(c, float3(0.299, 0.587, 0.114)); }
-
-// Defined no-op rule for an OPTIONAL texture sample (s1/s2/s3 may be unbound):
-// 1 when the sample carries content, 0 when it is black or undefined. NaN from
-// an undefined read fails the comparison and yields 0 too.
-float Content(float3 c){ return (dot(c, c) > 1e-6) ? 1.0 : 0.0; }
 
 // Smooth stand-in for Content() where the value MULTIPLIES visible energy.
 // A hard 0/1 test speckles at the edge of the env render (one texel flips the
@@ -131,13 +134,6 @@ float ContentW(float3 c){
     return (l > 1e-3) ? saturate(l * 8.0) : 0.0;
 }
 
-// SM3.0 NaN renders BLACK and NaN * 0 is still NaN, so a multiplicative
-// Content() weight cannot drop an undefined texture read. Replace a NaN
-// sample with a defined zero: the self-compare is false only for NaN; every
-// finite value is returned unchanged.
-float3 FiniteSample(float3 c){
-    return (dot(c, c) == dot(c, c)) ? c : float3(0.0, 0.0, 0.0);
-}
 
 // ---- ONE environment composite, shared by main() and main_rubber() ----
 // Energy-conserving env over body, written as body + k*(env - body) so the
@@ -161,40 +157,12 @@ float3 EnvComposite(float3 body, float3 envCol, float k, float cap){
     return body + d * saturate(k);
 }
 
-// Black-light skip test for the 6 game directional lights (most slots are
-// zero at any time). Written as <= on purpose: an undefined/NaN colour is NOT
-// skipped, which is the historical behaviour of all three loops.
-bool LightBlack(float3 c){ return dot(c, c) <= 1e-6; }
-
-// Normalize with a fallback for zero-length input (never returns NaN).
-float3 SafeNormalize(float3 v, float3 fallback){
-    float len = length(v);
-    return len > 1e-6 ? v / len : fallback;
-}
-
-// Half vector, guarded: normalize(V+L) is NaN when V == -L (view looking
-// straight along a light ray), so a zero-length sum falls back to a fixed axis.
-float3 HalfVecSafe(float3 V, float3 L){
-    float3 Hv = V + L;
-    float hLen = length(Hv);
-    return hLen > 1e-6 ? Hv / hLen : float3(0, 0, 1);
-}
 
 // World-space direction -> view space through the camera basis (c25-c27).
 float3 ToViewDir(float3 R_world){
     return float3(dot(R_world, viewRight), dot(R_world, viewUp), dot(R_world, viewFwd));
 }
 
-// Dynamic-sky capture sampled by ELEVATION only (zenith top, horizon bottom;
-// azimuth ignored so the sun disc can't smear). Shared by the body, rubber and
-// building paths so they all read the same texel convention.
-// GTA SA and RAGE are Z-UP: the world vertical axis is Z (RAGE's ambient
-// hemisphere uses normal.z, Lighting/lighting_common.fxh:406-460), and the IBL
-// capture's own gradient treats z as height (IBL_SkyCloud.hlsl sunFacing =
-// sunData.z). Sampling by N.y followed north/south instead of up/down.
-float SkyElevation(float3 N){ return saturate(N.z * 0.5 + 0.5); }
-float3 SkySample(float v){ return tex2D(iblTex, float2(0.5, v)).rgb; }
-float3 SkyElevationSample(float3 N){ return SkySample(SkyElevation(N)); }
 
 // Perspective env-map projection of a world reflection vector. The env map is a
 // PERSPECTIVE render from the camera's viewpoint (60m clip), so project with the
@@ -218,56 +186,6 @@ float2 EnvReflUV(float3 R_world){
         0.5 - 0.5 * clamp(R_view.y / (rz * max(iblParams.w, 1e-7)), -1.0, 1.0)));
 }
 
-// Universal dynamic-sky hemisphere ambient tint, shared by the vehicle and building
-// PBR paths so both sit on one ambient/IBL timeline. Takes the ALREADY SAMPLED sky
-// colour (SkyElevationSample) so a caller that needs the sample for another term
-// (main's sky-lift) pays one texture fetch instead of two.
-// Returns a MULTIPLICATIVE ratio skyCol/ambientColor centered at 1.0. Modulating the
-// surface preserves shadows (near-black stays near-black) and can never lift blacks
-// the way an additive deviation did. sky==ambient -> 1.0 -> no double-ambient.
-// iblAmbient.x (config pbrIblAmbientWeight) is the tuning knob.
-
-// Bound a unit-luma hue ratio to [lo, hi] per channel WITHOUT breaking unit luma:
-// 1 + (r-1)*k with k <= 1 chosen so the largest upward/downward excursion just
-// reaches hi/lo. luma(1 + (r-1)*k) = 1 + (luma(r)-1)*k = 1 for any k, so the result
-// is EXACTLY unit luma: the tint can only change HUE, never the surface's overall
-// brightness (a plain clamp-then-renormalise can push a channel back over the
-// bound when the clamped ratio's luma is < 1 - this cannot). An in-bounds ratio
-// returns unchanged (k = 1), so normal-scene tint is bit-identical.
-float3 BoundHueRatio(float3 r, float lo, float hi){
-    float up   = max(max(r.x, r.y), r.z) - 1.0;
-    float down = 1.0 - min(min(r.x, r.y), r.z);
-    float k = 1.0;
-    if(up > 1e-6)   k = min(k, (hi - 1.0) / up);
-    if(down > 1e-6) k = min(k, (1.0 - lo) / down);
-    return float3(1.0, 1.0, 1.0) + (r - float3(1.0, 1.0, 1.0)) * saturate(k);
-}
-
-float3 SkyHemisphereTint(float3 skyCol){
-    // NaN-safe guard: NaN fails the `>` test (a `<=` test passes NaN through
-    // into BoundHueRatio and then lerp(white, NaN, w) is NaN for every w),
-    // and a black / undefined s3 sample is a no-op tint of 1.
-    if(!(dot(skyCol, skyCol) > 1e-6)) return float3(1.0, 1.0, 1.0);
-    // ZERO-AMBIENT SKIP: the ratio divides by the ambient hue, so with no ambient
-    // light there is nothing to tint and the ratio is meaningless. 1e-4 is the same
-    // floor the denominator below uses - this is exactly the "ambient was ~0" case
-    // that used to turn the whole frame mega-blue.
-    float ambL = Luma(ambientColor.rgb);
-    if(ambL <= 1e-4) return float3(1.0, 1.0, 1.0);
-    // CHROMATIC ratio only: normalize sky and ambient to UNIT LUMINANCE before dividing
-    // so a dark / near-zero timecycle ambient can never explode the magnitude. Magnitude
-    // is intentionally dropped here - this is a hue tie between sky and ambient, centered
-    // at 1.0. Multiplicative, never lifts blacks; sky==ambient -> 1.0.
-    float skyL = max(Luma(skyCol), 1e-4);
-    float3 ratio = (skyCol / skyL) / max(ambientColor.rgb / ambL, 1e-4);
-    // Re-normalise the hue to unit luma, then bound the excursion to [0.5, 2.0]
-    // (reciprocal bounds = symmetric in log space around 1.0). A blue-pinned sky
-    // sample can now tint at most 2x on one channel, and the POST-bound luma is
-    // still exactly 1, so the tint stays a pure hue tie.
-    ratio /= max(Luma(ratio), 1e-4);
-    ratio = BoundHueRatio(ratio, 0.5, 2.0);
-    return lerp(float3(1.0, 1.0, 1.0), ratio, iblAmbient.x * 0.15);
-}
 
 float whiteNoise(float2 p){
     return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
@@ -283,175 +201,12 @@ float LF(float bit){
     return frac(v * 0.5) * 2.0;
 }
 
-// Direction + squared-window attenuation of one resolved cluster light.
-// atten is 0 for a black light (the game leaves most of the 32 slots zero),
-// so the caller's BRDF becomes a no-op instead of a full GGX evaluation.
-float3 ClusterDir(float4 cpos, float3 worldPos, float dist, float3 lightC, out float atten){
-    float3 L = (cpos.xyz - worldPos) / max(dist, 1e-6);
-    float a = saturate(1.0 - dist / max(cpos.w, 1e-6));
-    atten = Content(lightC) * a * a;
-    return L;
-}
-
-// ============================================================
-// Clustered-light resolver (Forward+), shared by main / main_building /
-// main_rubber.
-//
-// WHY CONSTANTS AND NOT A TEXTURE: the only cluster texture bound is s5, a
-// 128x128 RGBA8 tile->index map (forwardplus.cpp UploadTileTexture) carrying
-// 1-based light INDICES, not light data. Position/radius and colour live in PS
-// constants c48-c79 / c80-c111 (UploadLightConstants). There is no float
-// texture to fetch them from, so ps_3_0's static-constant-indexing rule still
-// applies: every texture-derived index compiles to a 32-way compare/select
-// cascade.
-//
-// This resolver caps the per-tile work at the TWO nearest lights: positions
-// are fetched for all 4 candidates (needed to rank them), colours only for the
-// 2 winners, and the costly BRDF bodies run twice instead of four times. A
-// tile holds at most FP_LIGHTS_PER_TILE (4) lights and almost always only 1-2
-// are in range of a given pixel, so the dropped lights contributed ~nothing.
-// Out parameters are zero-attentuation when there is nothing to shade.
-// QUALITY GATE (quality.hlsli SFX_CLUSTER_LIGHTS, ON at HIGH+):
-// SFX_CLUSTER_LIGHTS == 0 (LOW/MEDIUM) compiles this resolver OUT entirely.
-// Every call site below is gated with the same macro and contributes zero
-// light in the #else, so s5 (clusterTex), c45 (clusterParams) and the
-// c48/c80 light arrays are never read in that variant and cost nothing.
-#if SFX_CLUSTER_LIGHTS
-void ClusterResolve2(float2 vpos, float3 worldPos,
-                     out float3 Lc[2], out float atten[2], out float3 col[2])
-{
-    Lc[0] = float3(0.0, 0.0, 1.0); atten[0] = 0.0; col[0] = float3(0.0, 0.0, 0.0);
-    Lc[1] = float3(0.0, 0.0, 1.0); atten[1] = 0.0; col[1] = float3(0.0, 0.0, 0.0);
-    // Gate on >= 1: rejects disabled (0), negative, NaN and sub-1 fractional
-    // counts (cast to 0 would make ci0/ci1 index clusterLightCol[-1]).
-    if(!(clusterParams.w >= 1.0)) return;
-    // Real light count this frame (c45.w, forwardplus.cpp UploadLightConstants).
-    // The tile texture stores indices into the CPU's COLLECTED list, which can
-    // be longer than the 32 lights actually uploaded to c48-c79, so every read
-    // of those registers is bounded by this count; clamp it to the 32 declared
-    // array slots so a stale/oversized w can never index past c79/c111.
-    int lightCount = min((int)clusterParams.w, 32);
-
-    // Screen-space tile: the CPU culler bins lights into a 16px screen tile
-    // grid (CullLightsToTiles). VPOS gives the current pixel; derive the same
-    // tile the CPU filled (world XZ used to always land in the corner tile).
-    // Divisors are floored so a missing c45 upload can never divide by zero.
-    float2 tileUV = (floor(vpos / max(clusterParams.x, 1e-7)) + 0.5)
-                  / max(float2(clusterParams.y, clusterParams.z), float2(1.0, 1.0));
-    float4 clusterSample = tex2D(clusterTex, tileUV);
-
-    // RGBA8 texel: the CPU memcpy's 4 index BYTES into an A8R8G8B8 texture, so
-    // slot n lands in channel {B,G,R,A}[n] on little-endian. The resolver treats
-    // the 4 candidates as a SET (ranked by distance), so the permutation is
-    // harmless.
-    int idx[4];
-    idx[0] = (int)(clusterSample.r * 255.0 + 0.5);
-    idx[1] = (int)(clusterSample.g * 255.0 + 0.5);
-    idx[2] = (int)(clusterSample.b * 255.0 + 0.5);
-    idx[3] = (int)(clusterSample.a * 255.0 + 0.5);
-
-    // Candidate positions + in-range distances (world-space sphere test, the
-    // same one the pre-cap loop ran per candidate). 1e30 marks "unusable".
-    float4 cpos[4];
-    float  cdist[4];
-    [unroll] for(int ci = 0; ci < 4; ci++){
-        int li = idx[ci] - 1;  // 0-based (0 in the texture = no light)
-        cpos[ci]  = float4(0.0, 0.0, 0.0, 0.0);
-        cdist[ci] = 1e30;
-        if(li >= 0 && li < lightCount){
-            cpos[ci] = clusterLightPos[li];
-            float3 ToLight = cpos[ci].xyz - worldPos;
-            float d = length(ToLight);
-            if(d > 1e-6 && d < cpos[ci].w) cdist[ci] = d;
-        }
-    }
-
-    // Rank the candidates branch-free: n0 = nearest, n1 = second nearest
-    // (min/max sort network, top-2 of 4).
-    float m01 = min(cdist[0], cdist[1]);
-    float q01 = max(cdist[0], cdist[1]);
-    float m23 = min(cdist[2], cdist[3]);
-    float q23 = max(cdist[2], cdist[3]);
-    float n0  = min(m01, m23);
-    float n1  = min(max(m01, m23), min(q01, q23));
-
-    float4 p0 = (n0 == cdist[0]) ? cpos[0] : ((n0 == cdist[1]) ? cpos[1] : ((n0 == cdist[2]) ? cpos[2] : cpos[3]));
-    float4 p1 = (n1 == cdist[0]) ? cpos[0] : ((n1 == cdist[1]) ? cpos[1] : ((n1 == cdist[2]) ? cpos[2] : cpos[3]));
-    int i0 = (n0 == cdist[0]) ? idx[0] : ((n0 == cdist[1]) ? idx[1] : ((n0 == cdist[2]) ? idx[2] : idx[3]));
-    int i1 = (n1 == cdist[0]) ? idx[0] : ((n1 == cdist[1]) ? idx[1] : ((n1 == cdist[2]) ? idx[2] : idx[3]));
-    int ci0 = min(max(i0 - 1, 0), lightCount - 1);
-    int ci1 = min(max(i1 - 1, 0), lightCount - 1);
-    float4 ccol0 = clusterLightCol[ci0];
-    float4 ccol1 = clusterLightCol[ci1];
-
-    if(n0 < 1e29){
-        Lc[0] = ClusterDir(p0, worldPos, n0, ccol0.rgb, atten[0]);
-        col[0] = ccol0.rgb;
-    }
-    if(n1 < 1e29 && i1 != i0){
-        Lc[1] = ClusterDir(p1, worldPos, n1, ccol1.rgb, atten[1]);
-        col[1] = ccol1.rgb;
-    }
-}
-#endif // SFX_CLUSTER_LIGHTS
-
-
-// Burley Diffuse (Disney 2012) — returns BRDF × NdotL (energy-conserved cosine weighting)
-// Paper form: FD90 = 0.5 + 2 * roughness * LdotH², scatter = lerp(1, FD90, (1 - NdotX)^5),
-// times the energy scale lerp(1, 1/1.51, roughness).
-// This does NOT match CryEngine: CE5 (shadeLib.cfi:600) and Atom (Brdf.azsli:46) bias FD90
-// by 0.5 * roughness instead of 2 * roughness, so their lobe is never brighter than ours.
-// Delta (theirs vs ours), measured at NdotV = 1, LdotH = sqrt((1 + NdotL) / 2):
-//   roughness | NdotL=0.10  NdotL=0.25  NdotL=0.50  NdotL>=0.75
-//   ----------+------------------------------------------------
-//      0.10   |    -35%       -12%        -1.4%        ~0%
-//      0.25   |    -26%       -9.3%       -1.2%        ~0%
-//      0.50   |    -14%       -5.8%       -0.8%        ~0%
-//      0.75   |    -6.2%      -2.7%       -0.4%        ~0%
-//      1.00   |  identical (both forms coincide)
-// The gap peaks for SMOOTH surfaces at grazing angles and closes as NdotL -> 1.
-// RAGE (GTA V, lighting_common.fxh:368) has no Burley lobe at all (plain Lambert),
-// so there is nothing in the original renderer to match either.
-float BurleyDiffuse(float NdotL, float NdotV, float VdotH, float roughness){
-    NdotV = max(NdotV, 0.1);  // Prevent overly dark edges (CryEngine convention)
-    float fd90 = 0.5 + 2.0 * VdotH * VdotH * roughness;
-    // saturate: a normalized dot can exceed 1 by FP error and pow() of a
-    // negative base is undefined (NaN -> black in SM3.0), same rule as F_Schlick.
-    float scatterL = lerp(1.0, fd90, pow(saturate(1.0 - NdotL), 5.0));
-    float scatterV = lerp(1.0, fd90, pow(saturate(1.0 - NdotV), 5.0));
-    return scatterL * scatterV * lerp(1.0, 1.0/1.51, roughness) * NdotL;
-}
-
-// ---- Burley diffuse of ONE resolved Forward+ cluster light ----
-// main / main_building / main_rubber each re-wrote this same expression
-// (baseColor * Burley * colour * atten * kD / PI); only kD and sigma differ:
-//   main: kD = kDv, sigma = 1-glossiness   main_building: kD, roughness
-//   main_rubber: kD = 0.5, roughness
-// The multiplication order matches the inline bodies exactly (bit-identical),
-// and the half vector is zero-length guarded for every caller.
-float3 ClusterDiffuse(float3 Lc, float atten, float3 lightC, float3 N, float3 V,
-                      float NdotV, float3 baseColor, float3 kD, float sigma){
-    float NdotL = max(dot(N, Lc), 0.0);
-    float3 H = HalfVecSafe(V, Lc);
-    return baseColor * BurleyDiffuse(NdotL, NdotV, max(dot(V, H), 0.0), sigma) * lightC * atten * kD / 3.14159;
-}
 
 // ---- Specular lobes of ONE light ----
-// All three return D * F * Vis (no NdotL, no light colour): callers apply those
-// in their own association order so the arithmetic stays bit-identical.
-// SpecGGX_LH : F_SchlickLH (main / its light + cluster loops).
-float3 SpecGGX_LH(float NdotH, float NdotV, float NdotL, float LdotH, float3 F0, float sigma){
-    return D_GGX(NdotH, sigma) * F_SchlickLH(LdotH, F0) * V_SmithCorrelated(NdotV, NdotL, sigma);
-}
-// SpecGGX_F : F_Schlick (main_building).
-float3 SpecGGX_F(float NdotH, float NdotV, float NdotL, float LdotH, float3 F0, float sigma){
-    return D_GGX(NdotH, sigma) * F_Schlick(LdotH, F0) * V_SmithCorrelated(NdotV, NdotL, sigma);
-}
-// Clearcoat lobe: white dielectric F0 = 0.04, caller supplies the roughness
-// (0.25 sun/6-light, 0.05 cluster - kept as-is, see the call sites).
-float3 ClearcoatSpec(float NdotH, float NdotV, float NdotL, float LdotH, float sigma){
-    return D_GGX(NdotH, sigma) * F_SchlickLH(LdotH, float3(0.04, 0.04, 0.04)) * V_SmithCorrelated(NdotV, NdotL, sigma);
-}
+// MOVED VERBATIM to shaders/include/SpecCommon.hlsl (SpecLobe, SpecGGX_F,
+// ClearcoatSpec). The building entry (shaders/ps/BuildingPBRPS.hlsl) includes
+// the same file, so both pipelines call the same lobe products. Do not
+// re-add local copies - docs/reports/universal-specular.md section 2.
 
 struct PS_INPUT{
     float2 texcoord0 : TEXCOORD0;
@@ -487,7 +242,8 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // ---- Base color: game lighting from VS (matches building pipe) ----
     float4 diff = tex2D(diffuseTex, IN.texcoord0);
     // IN.color.rgb = VS-baked game lighting (ambient + 7 directional × matCol).
-    // Same approach as main_building: vertex color IS the diffuse lighting.
+    // Same approach as the building entry (BuildingPBRPS.hlsl [main_building]):
+    // vertex color IS the diffuse lighting.
     // Our PBR specular/env/reflection layers sit on top of this.
     float3 baseColor = diff.rgb * IN.color.rgb;
 
@@ -520,12 +276,35 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // from the BRDF surface type so metallic trim reads as metal, not tinted paint.
     float metallicness   = saturate(pbrParams.w);
 
+    // ---- Chrome / metal albedo detail (docs/reports/vehicle-unification.md) ----
+    // c43 = vehAlphaParams (written once per opaque draw, vehiclePipe.cpp):
+    //   x = chromeTextureDetail (0..1), y = metal class flag (1 = SURFACE_CAR_CHROME),
+    //   z = rimGain (rimLight slider), w = shaderAlpha (unchanged).
+    // metallicness>0 AND the metal flag: the diffuse texel IS the metal's own
+    // colour (SM3.0 albedo->metal: no metalness texture, no SM4 pipeline, no new
+    // register). Bright polished texels mirror more and sharper; dark BAKED
+    // detail (grille slots, bolts, lettering) reads as darker, rougher metal
+    // instead of a flat mirror slab. metalW == 0 for every non-chrome draw
+    // (paint, wheel alloy, trim) -> every lerp below is the identity.
+    float metalDetail = saturate(vehAlphaParams.x) * saturate(vehAlphaParams.y);
+    float metalW = metalDetail * saturate(metallicness);
+    float3 texelRGB = saturate(diff.rgb);
+    float diffLuma = Luma(texelRGB);
+    float rimGain = (vehAlphaParams.z > 0.0) ? vehAlphaParams.z : 1.0;
+
     // Wheel roughness override: reduce glossiness for wheels (tires are rough).
     // saturate: c23.x is a 0/1 flag; clamp so a stale constant can neither
     // extrapolate the glossiness lerp nor carry NaN (saturate(NaN)=0).
     float isWheel = saturate(paintNoise.x);
     float wheelNoise = whiteNoise(IN.texcoord0 * 47.0);
     glossiness = lerp(glossiness, 0.85, isWheel * wheelNoise * 0.5);
+
+    // Metal detail roughness: dark baked texels (bolts, grille slots, lettering)
+    // are rougher -> blurrier env mip (tex2Dlod below) and a softer sun lobe;
+    // bright polished texels keep the chrome gloss. Identity at metalW == 0.
+    // Floor raised (0.60 -> 0.78) so chrome keeps a sharp mirror lobe at night
+    // (dark texels otherwise made it read as wet plastic).
+    glossiness = lerp(glossiness, glossiness * (0.78 + 0.22 * saturate(diffLuma * 1.35)), metalW);
 
     // ---- Wheel alpha clip (wheel holes / specular-over-holes, @592@) ----
     // The fixed-function alpha test was the only thing punching a wheel
@@ -545,10 +324,20 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // Wheel textures that are opaque everywhere (alpha 255: X8 / opaque
     // DXT1 / vehicletyres-class, all the TAC=OPAQUE wheel receipts) pass at
     // every texel -> bit-identical. SM3.0 clip, no new register.
-    if(isWheel > 0.5)
-        clip(diff.a * 255.0 - 96.5);
+    // Color-key fallback: some wheel textures encode cutout holes as fully
+    // opaque near-black RGB (alpha=255, TAC_OPAQUE) instead of alpha holes.
+    // Clip only near-black fully-opaque texels on wheel atomics so legitimate
+    // dark rims/spokes (non-zero luma / not fully opaque black) survive.
+    if(isWheel > 0.5){
+        float wheelA = diff.a * 255.0;
+        clip(wheelA - 96.5);
+        float wheelLuma = Luma(diff.rgb);
+        float wheelMaxC = max(diff.r, max(diff.g, diff.b));
+        if(wheelA >= 250.0 && wheelLuma < 0.035 && wheelMaxC < 0.045)
+            clip(-1);
+    }
 
-    // ---- WET ROADS (ported from main_building :550-565) ----
+    // ---- WET ROADS (ported from the building entry, BuildingPBRPS.hlsl) ----
     // [missing term] main_building damps the base and sharpens the surface in
     // the rain; main() had NO wet response at all, so cars stayed dry-looking
     // beside wet buildings. CPU folds config->vehWetEnv into PS c20.z, so this
@@ -569,6 +358,13 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
 
     // F0: dielectric reflectance, optionally tinted by paint color
     float3 F0 = lerp(float3(specularF0, specularF0, specularF0), paintTint * specularF0, specTint);
+    // Chrome / metal (docs/reports/vehicle-unification.md): the metal's F0 is its
+    // own texel colour (albedo -> specular), so the GGX sun / light / cluster
+    // lobes of chrome carry the texture detail. Identity for metalW == 0.
+    // Keep chrome F0 metallic even when the diffuse texel is dark (dark texels
+    // previously crushed F0 to plastic range -> "wet plastic" chrome). Floor
+    // preserves metal identity; tint still responds to coloured chrome texels.
+    F0 = SpecMetalF0(F0, texelRGB, metalW);
 
     // Energy conservation for specular ONLY — diffuseScale is NOT applied to
     // baseColor because IN.color.rgb already has game lighting baked in.
@@ -645,10 +441,10 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // ---- Diffuse: VS vertex color already has full game lighting ----
     // Ambient + 7 directional lights baked into IN.color.rgb by the VS.
     // PBR specular and env reflection layer ON TOP of game-lit base.
-    // Matches building pipe approach (main_building line 366).
+    // Matches the building pipe approach (BuildingPBRPS.hlsl [main_building]).
     float3 layer1 = baseColor * lB0;
 
-    // Sun direction for specular (from PS c12, same as buildings)
+    // Sun direction for specular (from PS c12; buildings read theirs from the VS)
     float3 sunContrib = directCol.rgb;
     float NdotL_sun = max(dot(N, L), 0.0);
 
@@ -657,6 +453,12 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // QUALITY GATE (quality.hlsli SFX_ENV_REFLECTION, ON at MEDIUM+):
     // SFX_ENV_REFLECTION == 0 (LOW) skips the whole env/IBL composite; layer2
     // falls back to the body colour (the #else at the end of this block).
+    // Scene-lighting envelope shared by env reflection (R-11) and direct specular:
+    // keeps specular and env reflection energy-consistent at dusk/night so the
+    // specular highlight doesn't wash out while the env is dimmed. Floor 0.15
+    // matches the env path (dark/night still reads, but not blown out).
+    float ambScale = max(Luma(ambientColor.rgb), Luma(skyFill));
+    float specEnvScale = SpecSceneScale(ambScale);
 #if SFX_ENV_REFLECTION
     float3 R_world = reflect(-V, N);
     // Env reflection strength knob. iblParams.x was the (dead) specular slot;
@@ -739,6 +541,10 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // while still carrying a hint of body hue. No-op for normal/bright paints.
     float tintStrength = 0.35 * (1.0 - metallicness) * (1.0 - 0.45 * darkPaint);
     float3 reflTint = lerp(float3(1,1,1), matCol.rgb, tintStrength);
+    // Metal reflection hue = the texel's own colour (chrome detail), identity at metalW == 0.
+    // Floor prevents dark baked texels from turning chrome into dark/wet plastic while
+    // still allowing texture-driven hue/detail (polished metal, not matte black).
+    reflTint = lerp(reflTint, max(texelRGB, float3(0.30, 0.30, 0.30)), metalW);
     // Sun glint: hue-preserving boost where the mirror direction hits the sun.
     // The env render already contains the sun, so this is a lift for a blurry
     // capture - not a second light - and it is gated on the spec layer (lB2).
@@ -770,8 +576,11 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // weight rides c22.x (pbrParams.x, glossiness).
     // Identity limits: ambScale == 1 and glossiness == 1 give max(1,0.15)==1
     // and PBR_ReflLobeWeight(0) == 1.
-    float ambScale = max(Luma(ambientColor.rgb), Luma(skyFill));
-    envCol *= max(ambScale, 0.15);                             // :494-495, modest floor
+    // NOTE: ambScale/specEnvScale is hoisted outside #if SFX_ENV_REFLECTION so
+    // the direct specular lobe can use the same scene-lighting envelope (keeps
+    // spec and env reflection in-scene/energy-consistent at dusk; prevents
+    // specular washout when env is dimmed but sunContrib is still bright).
+    envCol *= specEnvScale;                                     // :494-495, modest floor
     // Dark-paint lobe floor: PBR_ReflLobeWeight drops to ~0.32 for gloss 0.15
     // (rough clearcoat lobe), which makes black low-gloss paint lose sky shape.
     // Lift floor only for dark dielectric paints; normal/metallic unchanged.
@@ -811,7 +620,12 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     float glossSmooth = saturate(glossiness);
     float glossBand = 0.03 + 0.20 * glossSmooth * glossSmooth + 0.04 * darkPaint * (1.0 - metallicness);
     float kr = saturate(clearcoatFresnel * shineK + glossBand * (1.0 - 0.45 * metallicness));
-    kr = max(kr, metallicness * 0.65);
+    // Metal coverage: the texel albedo decides how much hemisphere the metal
+    // mirrors (dark baked detail = less mirror, bright polished = full mirror).
+    // metalW == 0 -> the old flat metallicness * 0.65 literal (bit-identical).
+    // Floor raised (0.30 -> 0.60) so dark-chrome texels stay mirror-metallic at
+    // night instead of collapsing to dark plastic (wet-plastic defect).
+    kr = max(kr, metallicness * 0.65 * lerp(1.0, lerp(0.60, 1.0, saturate(diffLuma * 1.25)), metalW));
     // Strength knob (c44.z mode): exactly ONE of coverage/content, never both.
     // Energy mode (default) scales the COVERAGE, legacy scales the CONTENT.
     float kScale = 1.0;
@@ -836,9 +650,13 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // for wheel draws so the wheel texture's own design stays readable; the
     // alpha clip at the top of main() already kills the term entirely in
     // cutout holes, and grazing-angle Fresnel keeps a subtle alloy sheen.
+    // Metalness-aware: metal rims (metallicness ~0.6) keep more reflection
+    // than a flat tire-like surface so they read as metal; chrome rims keep
+    // a bit more. Still capped below body paint to avoid the spinning-blob.
     // Non-wheel draws (body paint / chrome / trim) never see isWheel ->
     // byte-identical. SM3.0 lerp, no new register.
-    kr *= lerp(1.0, 0.25, isWheel);
+    float wheelEnvKeep = lerp(0.25, 0.55, saturate(metallicness));
+    kr *= lerp(1.0, wheelEnvKeep, isWheel);
     // ONE composite: the env COVERS kr of the body (energy split, no double
     // count), delta luma-capped so a bright sky cannot blow out the panel.
     // Paint cap raised modestly (0.62) for visible sky/world detail; metal cap
@@ -871,6 +689,16 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     float ccStr = lerp(0.6, chromeParams.x, metallicness);
 #endif
 
+    // ---- Shared specular material block (SpecCommon.hlsl) ----
+    // Captures the lobe inputs ONCE for all three light loops below. Values
+    // are the exact expressions the call sites used inline (F0 after the
+    // chrome floor, 1.0 - glossiness with glossiness untouched since the wet
+    // block, ccStr defined by both #if variants above) -> bit-identical.
+    SpecMaterial sm;
+    sm.F0    = F0;
+    sm.sigma = 1.0 - glossiness;
+    sm.cc    = ccStr;
+
     // ---- Specular: GGX/Smith for direct sun highlight ----
     // glTF KHR_materials_pbrSpecularGlossiness: D_GGX and V_SmithCorrelated
     // take σ = (1 - glossiness) and square internally to get α = σ²
@@ -879,9 +707,9 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
         float3 H = HalfVecSafe(V, L);
         float NdotH = max(dot(N, H), 0.0);
         float LdotH = max(dot(L, H), 0.0);
-        specTotal += SpecGGX_LH(NdotH, NdotV, NdotL_sun, LdotH, F0, 1.0 - glossiness) * NdotL_sun * sunContrib;
+        specTotal += SpecLobe(sm, NdotH, NdotV, NdotL_sun, LdotH) * NdotL_sun * sunContrib;
         // Clearcoat specular: white dielectric highlight on top of paint
-        float3 ccLobe = ClearcoatSpec(NdotH, NdotV, NdotL_sun, LdotH, 0.25) * NdotL_sun * sunContrib * ccStr * lB6;
+        float3 ccLobe = ClearcoatSpec(NdotH, NdotV, NdotL_sun, LdotH, 0.25) * NdotL_sun * sunContrib * sm.cc * lB6;
         // ---- RAGE wide second specular lobe (R-10) ----
         // Anchor: vehicle_common.fxh:3587-3618 (forward), :3826-3869, :4470-4514.
         //   spec2Factor = 15.0 ; spec2Intensity = 0.75
@@ -920,14 +748,14 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
         float NdotH = max(dot(N, H), 0.0);
         float LdotH = max(dot(Ll, H), 0.0);
         if(NdotL > 0.0){
-            specTotal += SpecGGX_LH(NdotH, NdotV, NdotL, LdotH, F0, 1.0 - glossiness) * NdotL * lightC;
+            specTotal += SpecLobe(sm, NdotH, NdotV, NdotL, LdotH) * NdotL * lightC;
             // Clearcoat per-light
-            specTotal += ClearcoatSpec(NdotH, NdotV, NdotL, LdotH, 0.25) * NdotL * lightC * ccStr * lB6;
+            specTotal += ClearcoatSpec(NdotH, NdotV, NdotL, LdotH, 0.25) * NdotL * lightC * sm.cc * lB6;
         }
     }
 
     // ---- Clustered Point Lights (Forward+) ----
-    // ClusterResolve2 (top of file) returns the two nearest in-range lights of
+    // ClusterResolve2 (PBRSharedPS.hlsl) returns the two nearest in-range lights of
     // this pixel's tile; the loop is capped at 2 (see its header for why the
     // dynamic constant index cannot become a texture fetch).
 #if SFX_CLUSTER_LIGHTS
@@ -943,13 +771,14 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
                 float3 Hc = HalfVecSafe(V, Lc);  // guard: normalize(V+Lc) is NaN when V == -Lc
                 float NdotHc = max(dot(N, Hc), 0.0);
                 float LdotHc = max(dot(Lc, Hc), 0.0);
-                specTotal += SpecGGX_LH(NdotHc, NdotV, NdotLc, LdotHc, F0, 1.0 - glossiness) * NdotLc * clCol[ck] * atten;
+                specTotal += SpecLobe(sm, NdotHc, NdotV, NdotLc, LdotHc) * NdotLc * clCol[ck] * atten;
                 // Clearcoat per-cluster-light (0.05, not the 0.25 of the sun /
                 // 6-light paths, and NOT gated by lB6 - kept as-is).
-                specTotal += ClearcoatSpec(NdotHc, NdotV, NdotLc, LdotHc, 0.05) * NdotLc * clCol[ck] * atten * ccStr;
+                specTotal += ClearcoatSpec(NdotHc, NdotV, NdotLc, LdotHc, 0.05) * NdotLc * clCol[ck] * atten * sm.cc;
                 // Diffuse from cluster lights. Vehicles accumulated ONLY specular
                 // before this, so street lamps lit the road but left car bodies as
-                // black silhouettes at night. Mirrors main_building's clusterDiffuse.
+                // black silhouettes at night. Mirrors the building entry's
+                // clusterDiffuse (BuildingPBRPS.hlsl [main_building]).
                 clusterDiffuse += ClusterDiffuse(Lc, atten, clCol[ck], N, V, NdotV, baseColor, kDv, 1.0 - glossiness);
             }
         }
@@ -964,7 +793,8 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // Edge highlight: subtle Fresnel rim catches sun at grazing angles.
     // Reduced from 0.45 — game lighting already has edge detail from VS.
     float rimFresnel = pow(1.0 - saturate(NdotV), 2.0);
-    float3 rimLight = sunContrib * rimFresnel * 0.10 * lB3;
+    // c43.z = rimGain (vehRimLight slider / style preset; default 1.0 = identity).
+    float3 rimLight = sunContrib * rimFresnel * 0.10 * rimGain * lB3;
 
     specTotal *= 1.0 * lB2;  // visible sun glints
     // Part A3 (envSpecularityMult, PS c44.y): the CPU surfProps.specular mult was
@@ -974,6 +804,12 @@ float4 main(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // Ordered positive test: c44.y is a non-negative multiplier (default 1.0
     // = identity); a stale negative value reads as 0 = no specular.
     specTotal *= (chromeParams.y > 0.0f) ? chromeParams.y : 0.0f;
+    // Energy/scene consistency: direct specular uses the same ambient/sky
+    // envelope as env reflection (R-11). Without this, dusk/night ambient dims
+    // env (specEnvScale ~0.15-0.4) but specular stays at raw sunContrib and
+    // washes the paint out with white highlights. Floor 0.15 keeps night
+    // light-pickup alive.
+    specTotal *= specEnvScale;
 
     // ---- COMPOSITE ----
     // layer1 = VS game lighting (ambient + 7 directional × matCol, matches building pipe)
@@ -1106,255 +942,6 @@ float4 main_normMapVehicle(PS_INPUT_NORMMAP IN) : COLOR
 }
 
 // ============================================================
-// Pass: Building (unified PBR - material-driven, not arch-type)
-// Entry: main_building
-//
-// BRDF material properties uploaded via c22:
-//   c22 = {glossiness, reflectance, z/w unread}
-//   c23 = {specularTintR, specularTintG, specularTintB, 0}
-//
-// Uses vertex color as base color (buildings use vertex color).
-// Supports day/night blending via vertex alpha.
-// ============================================================
-struct PS_INPUT_BUILDING {
-    float2 texcoord0 : TEXCOORD0;
-    float3 WorldNormal : TEXCOORD1;
-    float3 WorldPos    : TEXCOORD2;
-    float3 ViewDir     : TEXCOORD3;
-    float3 SunDir      : TEXCOORD4;
-    // Camera-space normal from buildingPBRVS (TEXCOORD5) — MUST match the VS
-    // output list or the halves drift and the env UV reads an undefined
-    // interpolator. Ported from GTAIVBuilding_vs' Texcoord1.
-    float3 CamNormal   : TEXCOORD5;
-    float4 color       : COLOR0;  // vertex color (day/night blend in alpha)
-    float4 dayNight    : COLOR1;  // day/night parameters
-};
-
-float4 main_building(PS_INPUT_BUILDING IN, float4 vpos : VPOS) : COLOR
-{
-    // Base color from texture * vertex color
-    float4 diff = tex2D(diffuseTex, IN.texcoord0);
-    float3 baseColor = diff.rgb * IN.color.rgb;
-
-    // BRDF material properties from library
-    float glossiness   = pbrParams.x;  // from c22 (CryEngine glossiness workflow)
-    float roughness    = 1.0 - glossiness;
-    float reflectance  = pbrParams.y;
-    float3 specularTint = paintNoise.xyz; // c23 = {specTintR, specTintG, specTintB}
-
-    // Wet roads recovery: dayparam[3] = CWeather__WetRoads (0-1)
-    // Passed via vertex color alpha from buildingPipe.cpp setDnParams()
-    float wetRoads = IN.dayNight.a;
-
-    // Wet surfaces: increase reflectance, decrease roughness, darken diffuse
-    // This simulates water filling surface micro-structure (beta restoration)
-    if(wetRoads > 0.01){
-        // Wet surfaces are smoother (water fills gaps)
-        roughness *= lerp(1.0, 0.3, wetRoads);
-        // Wet surfaces are more reflective (higher F0)
-        reflectance = lerp(reflectance, 0.04, wetRoads);  // water F0 = 0.04
-        // Wet surfaces darken slightly (water absorption)
-        baseColor *= lerp(1.0, 0.85, wetRoads);
-        // Increase glossiness for wet surfaces
-        glossiness = lerp(glossiness, 0.8, wetRoads);
-    }
-
-    // Normals
-    float3 N = SafeNormalize(IN.WorldNormal, float3(0, 1, 0));
-    float3 V = SafeNormalize(IN.ViewDir, float3(0, 0, 1));
-    float3 L = SafeNormalize(IN.SunDir, float3(0, 0, -1));
-
-    // ---- Rounded hard edges (procedural; strength = PS c112.x from
-    // buildingPipe.cpp, 0 = exact identity) ----
-    // Accepted baseline ships edge smoothing off (edgeSmoothEnable=0 => c112.x=0).
-    // Skip ddx/ddy cross, edge UV/parallax offset (extra diffuseTex sample), and
-    // normal-map combine when off; output is bit-identical (N stays normalized).
-    const float edgeStrength = edgeParams.x;
-    if (edgeStrength > 0.0) {
-        // 1) Pull N toward the true face normal only where the interpolated normal
-        //    disagrees with it: edgeF > 0 across a hard edge, 0 on a flat pixel.
-        // Scale the detail-map combine by the same strength so 0 is an exact
-        // identity (PBR_ApplyNormalMapEdge returns early at k == 0, no sample).
-        const float edgeMapStrength = 0.35 * saturate(edgeStrength);
-        const float edgeParaScale   = 0.01;   // 1% of a detail tile
-        float3 Ns = PBR_EdgeSmoothNormal(N, IN.WorldPos, edgeStrength);
-        // 2) Edge factor for the parallax nudge: how far Ns moved off N.
-        float edgeF = saturate(1.0 - dot(Ns, N));
-        // 3) Shift the detail UV by centred noise gated by edgeF (the parallax
-        //    path's UV shift), then combine the normal map on the smoothed normal.
-        float2 edgeUV = IN.texcoord0
-                      + PBR_EdgeParaOffset(edgeF, IN.texcoord0 * 8.0, diffuseTex, edgeParaScale);
-        N = PBR_ApplyNormalMapEdge(Ns, edgeUV, diffuseTex, edgeMapStrength);
-    }
-
-    // Native-first: N stays the geometry normal (screen-space s4 blend removed,
-    // same reason as main(): view-space depth-reconstructed buffer must not
-    // tilt world-space N). SSAO/PipeChain keep their own s2/s6 consumers.
-
-    // Core PBR vectors
-    float NdotV = max(dot(N, V), 0.0);
-    float NdotL = max(dot(N, L), 0.0);
-
-    // F0: dielectric reflectance, optionally tinted by specular tint
-    float3 F0 = lerp(float3(reflectance, reflectance, reflectance), baseColor * reflectance, specularTint.r);
-
-    // Fresnel
-    float3 F_atNdotV = F_Schlick(NdotV, F0);
-    float3 kS = F_atNdotV;
-    float3 kD = 1.0 - kS;  // dielectric: all non-reflected energy is diffuse
-
-    // NOTE: Ambient is already baked into IN.color.rgb by the VS
-    // (OUT.Color = (prelight*surfDiff + ambient*surfAmb) * matCol).
-    // baseColor = tex * IN.color already contains ambient.
-    // DO NOT add ambientColor again — that creates ambient² and washes out blacks.
-    // Industry precedent: Skyrim Community Shaders fixed identical double-ambient bug
-    // by setting vertexColor=1 for PBR paths.
-
-    // Direct light from timecycle (PS c5) — 1:1 match with ped pipeline
-    float3 sunContrib = directCol.rgb;
-
-    // Diffuse lighting (Burley)
-    float3 H = HalfVecSafe(V, L);
-    float VdotH = max(dot(V, H), 0.0);
-    float diffuse = BurleyDiffuse(NdotL, NdotV, VdotH, roughness);
-
-    // Specular (GGX/Smith)
-    float NdotH = max(dot(N, H), 0.0);
-
-    float3 specTotal = SpecGGX_F(NdotH, NdotV, NdotL, max(dot(L, H), 0.0), F0, roughness) * NdotL * sunContrib;
-
-    // Multi-light accumulation
-    for(int i = 0; i < 6; i++){
-        float3 lightC = lightCol[i].rgb;
-        // Black-light skip (see main): zero light adds exactly zero.
-        if(LightBlack(lightC)) continue;
-        float3 Ll = -lightDir[i];
-        float NdotL_l = max(dot(N, Ll), 0.0);
-        if(NdotL_l > 0.0){
-            float3 Hl = HalfVecSafe(V, Ll);
-            float NdotH_l = max(dot(N, Hl), 0.0);
-            specTotal += SpecGGX_F(NdotH_l, NdotV, NdotL_l, max(dot(Ll, Hl), 0.0), F0, roughness) * NdotL_l * lightC;
-        }
-    }
-
-    // ---- Clustered Point Lights (Forward+) ----
-    // Two nearest lights of this pixel's tile (ClusterResolve2 at the top).
-#if SFX_CLUSTER_LIGHTS
-    float3 clusterDiffuse = float3(0, 0, 0);
-    float3 clLc[2]; float clAt[2]; float3 clCol[2];
-    ClusterResolve2(vpos.xy, IN.WorldPos.xyz, clLc, clAt, clCol);
-    [unroll] for(int ck = 0; ck < 2; ck++) {
-        if(clAt[ck] > 0.0) {
-            float3 Lc = clLc[ck];
-            float atten = clAt[ck];
-            float NdotLc = max(dot(N, Lc), 0.0);
-            if(NdotLc > 0.0) {
-                float3 Hc = HalfVecSafe(V, Lc);
-                float NdotHc = max(dot(N, Hc), 0.0);
-                float LdotHc = max(dot(Lc, Hc), 0.0);
-                specTotal += SpecGGX_F(NdotHc, NdotV, NdotLc, LdotHc, F0, roughness) * NdotLc * clCol[ck] * atten;
-                // Diffuse from cluster lights (Burley)
-                clusterDiffuse += ClusterDiffuse(Lc, atten, clCol[ck], N, V, NdotV, baseColor, kD, roughness);
-            }
-        }
-    }
-#else
-    // SFX_CLUSTER_LIGHTS == 0 (SKYGFX_QUALITY < HIGH): zero light contribution.
-    // Same gate as main(): no resolver, no tile fetch, no per-light BRDF.
-    float3 clusterDiffuse = float3(0, 0, 0);
-#endif
-
-    // Universal dynamic-sky ambient tint — MULTIPLICATIVE (see SkyHemisphereTint):
-    // modulates the surface so black stays black and shadows are preserved.
-    float3 ibl = SkyHemisphereTint(SkyElevationSample(N));
-
-    // Composite: modulate the VS-lit base by the sky tint (multiplicative => shadows
-    // preserved), then add PBR specular and cluster lights.
-    float3 color = baseColor * ibl;
-    color += specTotal;
-    color += clusterDiffuse;
-
-    // ==== ENVIRONMENT REFLECTION — PORTED FROM THE GTA IV BUILDING PATH ====
-    // [the gap this closes] IV, PS2 and Xbox ALL give materials flagged with
-    // the envmap bit (`*(int*)&material->surfaceProps.specular & 1`) a
-    // reflection: their callbacks bind CustomEnvMapPipeMaterialData::texture
-    // to s1 and run a second additive Envcolor = 192/128 * shininess pass
-    // (buildingPipe.cpp PS2 :683 / Xbox :809). The PBR cb had no equivalent
-    // branch at all, so under Building=PBR those materials rendered FLAT —
-    // PBR's reflection path was strictly WEAKER than IV's, which is what this
-    // ports (plus a superset term IV does not have).
-    //
-    // c47 = {enable, materialEnvWeight, skyReflectStrength, 0}:
-    //   .x  config->bldEnvReflect   — 0 disables the whole block
-    //   .y  1.5 * envData->GetShininess() for an env-mapped material, else 0
-    //       (192/128 == 1.5 is the exact Envcolor scale the IV/PS2 FX pass
-    //       uses; the CPU only fills it when s1 really holds an env map)
-    //   .z  config->bldSkyReflect   — Fresnel-weighted sky reflection from the
-    //       already-bound IBL capture, for materials with NO env map
-    //   UV  TEXCOORD5 = camera-space normal, `n.xy * 0.5 + 0.5` — IV's model
-    //       (GTAIVBuilding_ps does exactly this remap; its c0 = {0.5,0,0,0}
-    //       is the same affine map, folded into the expression here).
-    // CONSTANT BRANCH NOTE: c47.y and c47.z are filled mutually exclusively by
-    // the CPU (y only when s1 really holds an env map, z only for materials
-    // with NO env map), so per draw this if/else-if collapses to ONE constant
-    // arm. Kept dynamic because it differs per material batch, not per frame.
-    // QUALITY GATE (quality.hlsli SFX_ENV_REFLECTION, ON at MEDIUM+):
-    // SFX_ENV_REFLECTION == 0 (LOW) drops the env/IBL reflection for buildings
-    // too; `color` keeps the body + specular + cluster result (see #else).
-#if SFX_ENV_REFLECTION
-    if(bldEnv.x > 0.0){
-        if(bldEnv.y > 0.0){
-            float2 envUV = saturate(IN.CamNormal.xy * 0.5 + 0.5);
-            float3 envSample = tex2D(envMapTex, envUV).rgb;
-            // Never let a dead/empty sample touch the body: an unbound or
-            // black s1 would ADD nothing anyway, but a NaN would poison it
-            // (NaN * w is still NaN and renders black) — the same defined-
-            // sample rule the IV callback applies by binding the diffuse to s1.
-            //
-            // ENERGY MODEL: weight the additive env term by the Schlick
-            // Fresnel F(NdotV) (PBR_Common F_Schlick) instead of adding a FLAT
-            // envSample * bldEnv.y. The PBR base above is already fully lit, so
-            // a flat add saturated env-mapped glass/metal facades to white.
-            // F is the physically correct reflectance lobe: face-on dielectrics
-            // barely add (F -> F0 ~= 0.04) while only grazing views approach a
-            // mirror (F -> 1); tinted F0 also keeps metals colour-correct.
-            // bldEnv.y remains the CPU-supplied intensity input — it is now
-            // gated by F, so a high shininess (1.5 * shininess) no longer
-            // blows out. F_atNdotV is guaranteed finite (F0 in [0,1], NdotV in
-            // [0,1]) so no NaN can reach the additive.
-            if(Content(envSample) > 0.5)
-                color += envSample * F_atNdotV * bldEnv.y;
-        }else if(bldEnv.z > 0.0){
-            // Superset term (NOT in IV): reflect the sky capture along the
-            // mirrored view vector. s3 is already bound by the cb, and y is
-            // sampled as ELEVATION — the same convention skyFill and
-            // SkyHemisphereTint already use, so no new sampler or UV scheme.
-            float3 R = reflect(-V, N);
-            // FiniteSample: a NaN sky sample at envW == 0 still poisons
-            // lerp(color, NaN, 0) (NaN * 0 == NaN).
-            float3 skyEnv = FiniteSample(SkyElevationSample(R));
-            float skyValid = Content(skyEnv);
-            // Energy-consistent F*env + (1-F)*body (same rule the vehicle
-            // lane uses): an environment with no content replaces NOTHING, so
-            // a dead IBL can never darken a wall the way a raw lerp would.
-            float envW = saturate(bldEnv.z * saturate(F_atNdotV.r) * skyValid);
-            color = lerp(color, skyEnv, envW);
-        }
-    }
-#else
-    // SFX_ENV_REFLECTION == 0 (SKYGFX_QUALITY < MEDIUM): body colour only.
-    // c47 (bldEnv) and both env branches above are not compiled, so an
-    // env-mapped facade is exactly as lit as a non-env one in this variant.
-#endif
-
-    // Output linear HDR — PostFX TonemapPass handles tonemapping uniformly.
-    // Alpha must match PS2 simplePS (tex * IN.color * colorscale → a = tex.a
-    // * color.a): vertex/material alpha (WIND fade, decal vertex fade) was
-    // dropped → alpha-blended road decals rendered opaque → black marks.
-    return float4(max(color, 0.0), saturate(diff.a * IN.color.a));
-}
-
-// ============================================================
 // RUBBER/TIRE ENTRY POINT
 // Entry: main_rubber
 // Rubber/tire: diffuse-dominant (matte) - no specular lobe, plus a small
@@ -1431,7 +1018,7 @@ float4 main_rubber(PS_INPUT IN, float4 vpos : VPOS) : COLOR
     // Cluster (street) lights — tyres were lit ONLY by the 6 directional lobes,
     // so at night they went pure black while the body received cluster diffuse.
     // Matching the body keeps wheel shading in step with the paint.
-    // Two nearest lights of this pixel's tile (ClusterResolve2 at the top).
+    // Two nearest lights of this pixel's tile (ClusterResolve2, PBRSharedPS.hlsl).
 #if SFX_CLUSTER_LIGHTS
     float3 tireLc[2]; float tireAt[2]; float3 tireCol[2];
     ClusterResolve2(vpos.xy, IN.WorldPos.xyz, tireLc, tireAt, tireCol);

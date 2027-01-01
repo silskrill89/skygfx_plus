@@ -320,7 +320,9 @@ def _get_shader_list():
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_specCarFx', 'specCarFxPS.cso', False),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_mobileVehicle', 'mobileVehiclePS.cso', False),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_rubber', 'Rubber_Vehicle_Modern.cso', False),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_building', 'BuildingPBRPS.cso', False),
+        # main_building moved to its own translation unit (BuildingPBRPS.hlsl);
+        # see docs/reports/universal-specular.md "Building/vehicle separation".
+        ('ps_3_0', 'BuildingPBRPS.hlsl', 'main_building', 'BuildingPBRPS.cso', False),
     ]
     for profile, src_file, entry, out_cso, in_root in multi_entry:
         hlsl_path = os.path.join(shaders_dir, src_file) if in_root else os.path.join(shaders_dir, 'ps', src_file)

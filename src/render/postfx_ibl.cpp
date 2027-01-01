@@ -15,6 +15,7 @@
 #include "postfx_receipts.h"
 #include "postfx_temporal.h"
 #include "postfx_internal.h"
+#include "atmos_system.h"
 
 // IBL buffer (quarter-res sky/cloud ambient)
 IDirect3DTexture9 *g_iblTex = NULL;
@@ -365,19 +366,16 @@ void RenderIBLBuffer(void)
 	sunD[3] = tc.spriteBrightness / 10.0f;
 	RwD3D9SetPixelShaderConstant(3, sunD, 1);
 
-	// Weather type for smog support
-	// GTA SA weather types: 0=Sunny, 1=SunnyWindy, 2=Cloudy, 3=Rainy, 4=Smoggy, ...
-	extern int16 &CWeather__OldWeatherType;
-	extern int16 &CWeather__NewWeatherType;
-	extern float &CWeather__InterpolationValue;
-	float oldW = (float)CWeather__OldWeatherType;
-	float newW = (float)CWeather__NewWeatherType;
-	float wInterp = CWeather__InterpolationValue;
-	// Calculate smog boost: 1.0 when fully smoggy, 0.0 otherwise
-	float smogBoost = 0.0f;
-	if(CWeather__OldWeatherType == 4) smogBoost = 1.0f - wInterp;
-	if(CWeather__NewWeatherType == 4) smogBoost = wInterp;
-	float weatherP[4] = { newW, oldW, wInterp, smogBoost };
+	// Weather classes + vanilla smog altitude gate from the ONE atmosphere
+	// resolver (atmos_system.h) - no local weather-id/altitude re-read here.
+	AtmosFrame at;
+	Atmos_Resolve(at);
+	float weatherP[4] = {
+		(float)(at.newW >= 0 ? at.newW : 0),
+		(float)(at.oldW >= 0 ? at.oldW : 0),
+		at.wInterp,
+		at.iblSmogBoost
+	};
 	RwD3D9SetPixelShaderConstant(8, weatherP, 1);
 
 	// Horizon colors from timecycle (c4 = skyBot)

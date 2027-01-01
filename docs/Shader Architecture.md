@@ -1,5 +1,19 @@
 # Shader Architecture
 
+> **⚠️ SUPERSEDED-IN-PART — 2026-12-31 render/shader correlation lane.** This doc is a
+> pre-consolidation snapshot; **the tree and `tools/fast_build.py` `multi_entry` are the truth**
+> (also `docs/reports/deep-audit-shaders.md`, `docs/reports/dead-shader-resources.md`).
+> Known stale claims: (1) the directory tree lists **ghost files that do not exist**
+> (`GTAIV_ps20.hlsl`, `SSAO_ps20.hlsl`, `SSAO_ps20_simple.hlsl`, `SSAO_ps20_depthonly.hlsl`,
+> `PBR_Lighting.hlsl`) and misses most of the current `ps/` set (actual: 68 files, not 35);
+> (2) "Individual HLSL files are thin wrappers that `#include` the merged source" — **no wrapper
+> exists**; `ps/*.hlsl` are standalone (e.g. `simplePS.hlsl` has 0 includes) and `fix_build.py`
+> is no longer the build entry (`fast_build.py` is); (3) entry counts: `buildingPipePS` **6**
+> (not 5), `vehiclePipeVS` **9** (not 10), `stochasticBuildingPS` 3 entries are a **dead source**
+> (never compiled/embedded), `unifiedPipe.hlsl` is dead; (4) "Building shaders `ps_2_0`/`vs_2_0`" —
+> everything compiles `ps_3_0`/`vs_3_0` now. Full findings: `docs/reports/spec-docs-correlation.md`
+> §Render/shader half.
+
 #shaders #architecture
 
 ## Overview

@@ -341,86 +341,35 @@ vehSunPinUpdate(const RwRGBAReal &liveRaw)
 //     and eases to its target with a wall-clock dt exponential, so entering
 //     or leaving a garage never jumps the sun in one frame. legacyFaithful
 //     bypasses the gate (gate == 1, upload byte-identical to vanilla path).
-static const unsigned long kGarageDwellMs = 120;
-static const float kGarageSunEaseRate = 4.0f;	// 1/s (tau = 0.25 s)
-static bool s_garageVolInit = false;
+// vehicle-lamp-lighting: gate KILLED (see vehGarageSunGateUpdate). Only the
+// receipt state + the (always-1.0) gate value remain.
 static bool s_garageVolState = false;
-static unsigned long s_garageVolChangedMs = 0;
 static float s_garageSunGate = 1.0f;
-static unsigned long s_garageGateLastMs = 0;
 static int s_garageLastVolLogged = -1;
 static int s_garageLastGateLogged = -1;
 static unsigned long s_garageLastLogMs = 0;
 
-static bool
-vehGarageVolumeRaw(void)
-{
-	extern int *CGame__currArea;
-	extern bool CCullZones__PlayerNoRain(void);
-	const bool interior = CGame__currArea && *CGame__currArea != 0;
-	if(interior)
-		return false;
-	return CCullZones__PlayerNoRain();
-}
-
-// Conservative door-sun test: no garage-door state/transform is reachable
-// here, so the opening is treated as NOT sunlit (documented assumption).
-static bool
-vehGarageDoorSunlit(void)
-{
-	return false;
-}
+// vehGarageVolumeRaw() / vehGarageDoorSunlit() REMOVED with the gate kill
+// (darkening-disable.md §2.7): they were the only callers of
+// CCullZones::PlayerNoRain() in this file.
 
 // Advance dwell + eased gate; returns gate in [0,1] (1 = full sun allowed,
 // 0 = direct sun zeroed inside the garage volume).
 static float
 vehGarageSunGateUpdate(void)
 {
-	if(vehLegacyFaithful()){
-		s_garageVolInit = false;
-		s_garageVolState = false;
-		s_garageVolChangedMs = 0;
-		s_garageSunGate = 1.0f;
-		s_garageGateLastMs = 0;
-		return 1.0f;
-	}
-	const bool raw = vehGarageVolumeRaw() && !vehGarageDoorSunlit();
-	const unsigned long now = GetTickCount();
-	if(!s_garageVolInit){
-		s_garageVolInit = true;
-		s_garageVolState = raw;
-		s_garageVolChangedMs = 0;
-		s_garageSunGate = raw ? 0.0f : 1.0f;
-		s_garageGateLastMs = now;
-		return s_garageSunGate;
-	}
-	unsigned long dtMs = 0;
-	if(now >= s_garageGateLastMs)
-		dtMs = (unsigned long)(now - s_garageGateLastMs);
-	if(dtMs > 100)
-		dtMs = 100;	// clamp wall-clock jumps
-	s_garageGateLastMs = now ? now : 1;
-	if(raw != s_garageVolState){
-		if(s_garageVolChangedMs == 0)
-			s_garageVolChangedMs = now ? now : 1;
-		if((unsigned long)(now - s_garageVolChangedMs) >= kGarageDwellMs){
-			s_garageVolState = raw;
-			s_garageVolChangedMs = 0;
-		}
-	}else{
-		s_garageVolChangedMs = 0;
-	}
-	const float target = s_garageVolState ? 0.0f : 1.0f;
-	const float dtSec = (float)dtMs * 0.001f;
-	if(dtSec > 0.0f){
-		const float k = 1.0f - expf(-kGarageSunEaseRate * dtSec);
-		s_garageSunGate += (target - s_garageSunGate) * k;
-	}
-	if(s_garageSunGate < 0.0005f)
-		s_garageSunGate = 0.0f;
-	else if(s_garageSunGate > 0.9995f)
-		s_garageSunGate = 1.0f;
-	return s_garageSunGate;
+	// vehicle-lamp-lighting (darkening-disable.md §2.7 residual 3): the
+	// position-dependent NO_RAIN darkening class is KILLED. The gate keyed on
+	// CCullZones::PlayerNoRain() (tunnels/awnings/bridges/garages), so a
+	// vehicle's direct sun snapped to 0 inside those volumes while the road and
+	// peds beside it kept full sun - the "cars go dark under cover" report.
+	// (This file already removed its own ambient x0.55 shelter dampen at the
+	// comment below for the same live flicker; this was the leftover.)
+	// Neutralised: gate == 1.0 always, state machine unreachable, sun upload
+	// byte-identical everywhere. legacyFaithful unchanged (it also returned 1).
+	s_garageVolState = false;
+	s_garageSunGate = 1.0f;
+	return 1.0f;
 }
 
 static void
@@ -437,7 +386,7 @@ vehGarageSunReceipt(bool volState, float gate, int used, const float col[3])
 	s_garageLastGateLogged = gateI;
 	s_garageLastLogMs = now ? now : 1;
 	const char *usedStr = (used == 3) ? "pin" : ((used == 2) ? "hold" : ((used == 1) ? "live" : "zero"));
-	dbglog("[GarageSun] vol=%d doorSun=0 gate=%.3f sun=(%.3f,%.3f,%.3f) used=%s",
+	dbglog("[GarageSun] vol=%d doorSun=0 gate=%.3f sun=(%.3f,%.3f,%.3f) used=%s killed=1",
 		volI, gate, col[0], col[1], col[2], usedStr);
 }
 

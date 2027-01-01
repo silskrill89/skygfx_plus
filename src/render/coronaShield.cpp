@@ -69,14 +69,9 @@ DWORD g_coronaPreSrcBlend = (DWORD)D3DBLEND_SRCALPHA;
 DWORD g_coronaPreDstBlend = (DWORD)D3DBLEND_INVSRCALPHA;
 DWORD g_coronaPreBlendOp = (DWORD)D3DBLENDOP_ADD;
 DWORD g_coronaPreZWrite = TRUE;
-// Per-layer ZWRITE snapshot captured at the same entry, consumed by
-// CoronaWindow_Close's spriteRestoreZWrite replay. g_coronaPreZWrite is the L3
-// (device) leg; these are its L2 (RW driver cache) and L1 (rw cache) twins.
-// Passing the device value three times made the helper's cross-layer heal
-// (rw && drv && !dev) structurally dead - these are the real values. File-local:
-// the flush lane only reads the device leg through the header.
-DWORD    s_coronaPreZWriteDrv = TRUE;	// L2
-RwUInt32 s_coronaPreZWriteRw  = TRUE;	// L1
+// (The per-layer L1/L2 ZWRITE twins s_coronaPreZWriteDrv/Rw went away with
+// the non-zstate fallback replay in the corona-shield refactor; ZWRITE is
+// replayed through the zstate module only.)
 // Pre-window ZTEST snapshot, captured at the same entry. Like the BLEND family
 // (g_coronaPreBlend & co.) it is captured for diagnostics/validity, while the
 // exit/close RESTORE is the canonical depth contract (ZENABLE=TRUE,
@@ -114,12 +109,9 @@ static void (*CPointLights__Render_orig)(void);
 // and one replay site.
 struct CoronaPtLightSnapshot {
 	DWORD    blend, src, dst, op;
-	DWORD    zw, zwDrv;
-	RwUInt32 zwRw;
+	DWORD    zw;
 	DWORD    zen, zf;
-#if CORONA_HAS_ZSTATE
 	ZState   depth;		// ZENABLE / ZFUNC / ZWRITEENABLE (module-owned)
-#endif
 	DWORD    aFunc, aRef;
 	RwUInt32 aFuncRw, aRefRw;
 	DWORD    sepAlpha, colorWrite;
@@ -148,7 +140,6 @@ coronaReplayPointLightSnapshot(const CoronaPtLightSnapshot &pre)
 	DWORD parkOp = (pre.op == (DWORD)D3DBLENDOP_ADD) ? (DWORD)D3DBLENDOP_REVSUBTRACT : (DWORD)D3DBLENDOP_ADD;
 	pipeL2ParkSet(D3DRS_BLENDOP, parkOp, pre.op);
 	pipeL3Set(D3DRS_BLENDOP, pre.op);
-#if CORONA_HAS_ZSTATE
 	// Depth family: same replay policy as the CCoronas exit
 	// (coronaRestoreDepthExit). Only a real 3D depth pair is handed back; a
 	// captured ZENABLE=FALSE / ZFUNC=ALWAYS is a screen-space block and
@@ -169,19 +160,6 @@ coronaReplayPointLightSnapshot(const CoronaPtLightSnapshot &pre)
 			       (unsigned)pre.depth.zen, (unsigned)pre.depth.zfunc,
 			       (unsigned)pre.depth.zwrite);
 	}
-#else
-	// ZWRITE: captured per-layer replay (heals a cache/device split).
-	spriteRestoreZWrite(pre.zw, pre.zwDrv, pre.zwRw);
-	// ZENABLE: rw twin -> park-and-set.
-	RwUInt32 zenRw = pre.zen ? TRUE : FALSE;
-	coronaParkSet(D3DRS_ZENABLE, rwRENDERSTATEZTESTENABLE,
-		zenRw ? FALSE : TRUE, zenRw,
-		pre.zen ? (DWORD)D3DZB_FALSE : (DWORD)D3DZB_TRUE, pre.zen);
-	// ZFUNC: no rw twin -> L2 park -> target, raw L3.
-	DWORD parkZf = (pre.zf == (DWORD)D3DCMP_LESSEQUAL) ? (DWORD)D3DCMP_ALWAYS : (DWORD)D3DCMP_LESSEQUAL;
-	pipeL2ParkSet(D3DRS_ZFUNC, parkZf, pre.zf);
-	pipeL3Set(D3DRS_ZFUNC, pre.zf);
-#endif
 	// ALPHAFUNC / ALPHAREF: the per-draw shield normalises both (GREATEREQUAL
 	// @0), so the body exit must put the pre-body pair back or the next
 	// consumer inherits the normalisation. rw twin -> park-and-set + raw L3.
@@ -235,18 +213,12 @@ coronaCapturePointLightSnapshot(CoronaPtLightSnapshot *pre)
 	pre->src   = coronaGetRS(D3DRS_SRCBLEND, (DWORD)D3DBLEND_SRCALPHA);
 	pre->dst   = coronaGetRS(D3DRS_DESTBLEND, (DWORD)D3DBLEND_INVSRCALPHA);
 	pre->op    = coronaGetRS(D3DRS_BLENDOP, (DWORD)D3DBLENDOP_ADD);
-#if CORONA_HAS_ZSTATE
 	// Depth family: one module capture; the receipt mirrors keep the
 	// [PtLightBody] columns unchanged.
 	ZState_Save(&pre->depth);
 	pre->zw  = pre->depth.zwrite;
 	pre->zen = pre->depth.zen;
 	pre->zf  = pre->depth.zfunc;
-#else
-	pre->zw    = coronaGetRS(D3DRS_ZWRITEENABLE, TRUE);
-	pre->zen   = coronaGetRS(D3DRS_ZENABLE, TRUE);
-	pre->zf    = coronaGetRS(D3DRS_ZFUNC, (DWORD)D3DCMP_LESSEQUAL);
-#endif
 	// Per-draw states the shield normalises inside the body: ALPHAFUNC /
 	// ALPHAREF / SEPARATEALPHABLENDENABLE / COLORWRITEENABLE. Without them
 	// in the snapshot the body exit cannot undo the normalisation.
@@ -269,20 +241,6 @@ coronaCapturePointLightSnapshot(CoronaPtLightSnapshot *pre)
 		if(RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &v))
 			pre->aRefRw = v;
 	}
-#if !CORONA_HAS_ZSTATE
-	// ZWRITE per-layer capture, same idiom as the CCoronas entry:
-	// L2 has no error channel (pre-seed with the device value), L1 is
-	// overridden only by a successful read. Only the local 3-layer
-	// replay needs the cache legs; the module restore is device-authoritative.
-	pre->zwDrv = pre->zw;
-	RwD3D9GetRenderState(D3DRS_ZWRITEENABLE, &pre->zwDrv);
-	pre->zwRw = (RwUInt32)(pre->zw ? TRUE : FALSE);
-	{
-		RwUInt32 v = pre->zwRw;
-		if(RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &v))
-			pre->zwRw = v ? TRUE : FALSE;
-	}
-#endif
 }
 
 // ===========================================================================
@@ -374,8 +332,6 @@ CPointLights__Render_shield_hook(void)
 	pre.dst = (DWORD)D3DBLEND_INVSRCALPHA;
 	pre.op = (DWORD)D3DBLENDOP_ADD;
 	pre.zw = TRUE;
-	pre.zwDrv = TRUE;
-	pre.zwRw = TRUE;
 	pre.zen = TRUE;
 	pre.zf = (DWORD)D3DCMP_LESSEQUAL;
 	pre.aFunc = (DWORD)D3DCMP_GREATEREQUAL;
@@ -384,7 +340,6 @@ CPointLights__Render_shield_hook(void)
 	pre.aRefRw = 0;
 	pre.sepAlpha = 0;
 	pre.colorWrite = 0xF;
-#if CORONA_HAS_ZSTATE
 	// ZState family seed: ZState_Save below overwrites these with the live
 	// device values (and leaves them at the D3D9 defaults on a failed
 	// readback), but a fault BEFORE it ran must never hand the exit replay
@@ -392,7 +347,6 @@ CPointLights__Render_shield_hook(void)
 	pre.depth.zen = (DWORD)D3DZB_TRUE;
 	pre.depth.zfunc = (DWORD)D3DCMP_LESSEQUAL;
 	pre.depth.zwrite = (DWORD)TRUE;
-#endif
 	bool bodyOwned = false;
 
 	// Inherited compare for the 0x700817 cone/pool site: captured at the
@@ -430,12 +384,13 @@ CPointLights__Render_shield_hook(void)
 
 	// Body block. W4/W5: legacyFaithful skips the whole snapshot/pin block,
 	// so no pre snapshot is captured and no replay is armed (bodyOwned stays false).
-	// coronaBlendShield gates ONLY the additive blend/ZWRITE/BLENDOP pin (the
-	// black-quad repair) - NOT the depth contract. Depth must be enforced even
-	// when blend shield is off, otherwise point-light sprites can draw with
-	// ZTEST disabled and show through buildings.
+	// BAKED (corona-shield refactor): the old `coronaBlendShield` fix-node gate
+	// is gone - the additive blend/ZWRITE/BLENDOP pin (the black-quad repair)
+	// always runs. Depth must be enforced even when blend shield was off,
+	// otherwise point-light sprites can draw with ZTEST disabled and show
+	// through buildings.
 	if(d3d9device && !lf_win()){
-		const bool doBlend = (!config || config->coronaBlendShield);
+		const bool doBlend = true;	// baked (was coronaBlendShield, default 1)
 		// Arm the exit replay BEFORE the capture: every seed above is
 		// canonical, so a fault inside the capture fence still hands the
 		// body exit a safe snapshot to replay (unread legs keep their
@@ -451,22 +406,20 @@ CPointLights__Render_shield_hook(void)
 			// in the body's __finally hands the snapshot back on every path.
 		}
 		__try{
-			if(doBlend){
+			// BAKED (corona-shield refactor): the additive pin always runs
+			// (was gated on coronaBlendShield, default 1).
+			{
 				pipeDeviceStateSet(D3DRS_ALPHABLENDENABLE, stateProfileValue(SP_AdditiveGlow, SC_BlendEnable));
 				pipeDeviceStateSet(D3DRS_SRCBLEND, stateProfileValue(SP_AdditiveGlow, SC_SrcBlend));
 				pipeDeviceStateSet(D3DRS_DESTBLEND, stateProfileValue(SP_AdditiveGlow, SC_DestBlend));
 				pipeDeviceStateSet(D3DRS_BLENDOP, stateProfileValue(SP_AdditiveGlow, SC_BlendOp));
-#if CORONA_HAS_ZSTATE
 				// ZWRITE: module-owned (pipeL3Set, write-on-diff).
 				ZState_ForceZWrite((BOOL)stateProfileValue(SP_AdditiveGlow, SC_ZWrite),
 					"CPointLights_body");
-#else
-				pipeDeviceStateSet(D3DRS_ZWRITEENABLE, stateProfileValue(SP_AdditiveGlow, SC_ZWrite));
-#endif
 			}
 			// Depth contract: ZENABLE=TRUE, ZFUNC=LESSEQUAL (same helper as
-			// the per-draw shield, read-back gated). Always enforced (even when
-			// coronaBlendShield==0) so lights don't draw through buildings.
+			// the per-draw shield, read-back gated). Always enforced so lights
+			// don't draw through buildings.
 			coronaForceDepthTest("CPointLights_body");
 			if(dbglog_throttle("ptlight_body"))
 				dbglog("[PtLightBody] body entry: doBlend=%d was blend=%u "
@@ -588,36 +541,8 @@ haloReceiptAllowed(void)
 	return true;
 }
 
-// Texture identity at the draw: same shape as corona_draw.cpp's
-// coronaTextureTag (kept local - this file may not reach that static). The
-// point-light producer binds ONE texture for both the cone and the glow dots
-// (cloud1, see the note in corona_draw.cpp), so naming the raster separates
-// "square because cloud1" from "square because something else was bound".
-// Game-global reads are SEH-guarded; the raster header read needs no lock.
-static void
-haloTextureTag(RwUInt32 texRas, char *out, size_t cap)
-{
-	const char *name = texRas ? "other" : "null";
-	long w = -1, h = -1, depth = -1, fmt = -1;
-	__try{
-		const RwRaster *ras = (const RwRaster*)texRas;
-		if(ras){
-			w = (long)ras->width;
-			h = (long)ras->height;
-			depth = (long)ras->depth;
-			fmt = (long)ras->cFormat;
-		}
-		const RwTexture *cloud1 = *(const RwTexture *const *)0xC6AA78;
-		const RwTexture *cloudMasked = *(const RwTexture *const *)0xC6AA7C;
-		if(cloud1 && cloud1->raster == ras)
-			name = "cloud1";
-		else if(cloudMasked && cloudMasked->raster == ras)
-			name = "cloudmasked";
-	}__except(EXCEPTION_EXECUTE_HANDLER){
-		name = "readfault";
-	}
-	snprintf(out, cap, "%s %ldx%ld d=%ld f=%ld", name, w, h, depth, fmt);
-}
+// Texture identity at the draw: SHARED helper coronaTextureTag (corona_draw.cpp,
+// declared in corona_internal.h) - one implementation for every corona receipt.
 
 // Is a depth-stencil surface bound right now? 1 = a fragment CAN be rejected
 // (the only witness available without reading the depth buffer).
@@ -650,11 +575,7 @@ haloRepairDepthContract(const char *site, DWORD zen, DWORD zf, DWORD ztRw)
 		return;	// W6: legacyFaithful skips the added per-draw depth repair
 	if(!d3d9device)
 		return;
-#if CORONA_HAS_ZSTATE
 	ZState_ForceDepthTest(site);
-#else
-	coronaForceDepthTest(site);
-#endif
 	if(ztRw == 0)
 		coronaParkSet(D3DRS_ZENABLE, rwRENDERSTATEZTESTENABLE,
 			FALSE, TRUE, D3DZB_FALSE, D3DZB_TRUE);
@@ -682,7 +603,7 @@ haloDrawReceipt(const char *site, float w, float h,
 	RwUInt32 texRas = 0;
 	RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &texRas);
 	char texTag[48];
-	haloTextureTag(texRas, texTag, sizeof(texTag));
+	coronaTextureTag(texRas, texTag, sizeof(texTag));
 	const char *verdict = (zen == 0) ? "NOTEST"
 		: (zf == (DWORD)D3DCMP_ALWAYS) ? "ALWAYS" : "TESTED";
 	// CCutsceneMgr::ms_running (0xB5F851): the intro cutscene is the reported
@@ -744,20 +665,13 @@ static RwUInt32 s_haloMultBits = 0;	// raw ebp at the 0x700B6B call
 // giant extents, a draw made while the producer window is QUIET (no coronas /
 // point-light window open, so the per-draw shield gate skips every repair), or
 // a non-canonical blend / stage-0 / depth state that no repair will touch
-// (coronaBlendShield=0 / spriteStateShield=0 arms). Bounded by construction:
+// (legacyFaithful keeps vanilla). Bounded by construction:
 // at most CORONA_WHITE_MAX lines per RW render frame, shared by both sites and
 // re-armed on renderFrame. legacyFaithful keeps vanilla sizes/state; the state
 // verdict is skipped there (bad=0), only size/quiet still print.
 enum { CORONA_WHITE_MAX = 4 };
 static unsigned s_cwFrame = 0xFFFFFFFFu;
 static int      s_cwCount = 0;
-
-static bool
-coronaWhiteShieldActive(void)
-{
-	return g_inCoronasRender || g_inPointLightsRender ||
-	       SpriteWindow_IsOpen(SPRITE_WIN_POINTLIGHTS);
-}
 
 static void
 coronaClampSpriteSize(const char *site, float *w, float *h)
@@ -839,9 +753,11 @@ coronaWhiteReceipt(const char *site, float rawW, float rawH,
 	// A bad state only matters when no repair will touch it: quiet window
 	// (shield gate skips) or the INI lever that owns that repair is off.
 	// legacyFaithful keeps vanilla untouched - no state verdict there.
+	// BAKED: both levers are unconditional now (corona-shield refactor), so a
+	// non-legacy bad state is always a candidate for a repair elsewhere.
 	const bool lf = lf_win();
-	const bool blendFixOn = !lf && (!config || config->coronaBlendShield);
-	const bool stateFixOn = !lf && (!config || config->spriteStateShield);
+	const bool blendFixOn = !lf;
+	const bool stateFixOn = !lf;
 	const bool bad = !lf && ((!additive && !blendFixOn) ||
 	                         (!s0ok && !stateFixOn) ||
 	                         (!depthOk && !blendFixOn));
@@ -859,7 +775,7 @@ coronaWhiteReceipt(const char *site, float rawW, float rawH,
 	RwUInt32 texRas = 0;
 	RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &texRas);
 	char texTag[48];
-	haloTextureTag(texRas, texTag, sizeof(texTag));
+	coronaTextureTag(texRas, texTag, sizeof(texTag));
 	dbglog("[CoronaWhite] site=%s n=%d/%d quiet=%d clamped=%d huge=%d "
 	       "sz=(%.1f,%.1f)->(%.1f,%.1f) cap=%.0f col=(%u,%u,%u) f=%d a=%u "
 	       "additive=%d blend=%u src=%u dst=%u op=%u zw=%u zen=%u zf=%u "
@@ -907,7 +823,7 @@ haloGlowReceiptAndRepair(float x, float y, float z, float w, float h,
 	// reads the state the draw inherits when the producer window is quiet.
 	const float rawW = wh ? wh[0] : w;
 	const float rawH = wh ? wh[1] : h;
-	const bool quiet = !coronaWhiteShieldActive();
+	const bool quiet = !coronaShieldWindowActive();
 	// Viewport cap (see the block above): magnitude bound on both axes of the
 	// stack-passed w/h so the shield and the inner wrapper see the capped pair.
 	if(wh)
@@ -991,7 +907,7 @@ CSprite__RenderBufferedOneXLUSprite_Rotate_Aspect_halocone(float x, float y,
 	const DWORD zw  = coronaGetRS(D3DRS_ZWRITEENABLE, TRUE);
 	RwUInt32 zt = (RwUInt32)TRUE;
 	RwRenderStateGet(rwRENDERSTATEZTESTENABLE, &zt);
-	const bool quiet = !coronaWhiteShieldActive();
+	const bool quiet = !coronaShieldWindowActive();
 	haloDrawReceipt(kHaloSiteCone, rawW, rawH, r, g, b, f, alpha, zen, zf, zw,
 		(DWORD)zt, false);
 	coronaClampSpriteSize(kHaloSiteCone, &w, &h);
@@ -1223,9 +1139,9 @@ coronaFlushTailReceipt(DWORD site)
 	RwUInt32 texRas = 0;
 	RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &texRas);
 	char texTag[48];
-	haloTextureTag(texRas, texTag, sizeof(texTag));
+	coronaTextureTag(texRas, texTag, sizeof(texTag));
 	// Explicit raster size/format (the task's size/format columns). Kept in
-	// its own SEH block; haloTextureTag reads the same header but prints a
+	// its own SEH block; coronaTextureTag reads the same header but prints a
 	// compact tag, and the fields must be visible by name in the receipt.
 	long w = -1, h = -1, depth = -1, fmt = -1;
 	__try{

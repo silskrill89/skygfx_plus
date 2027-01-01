@@ -1,5 +1,23 @@
 # Deep-audit DA7 — Shader tree (all HLSL under `shaders/`)
 
+> **⚠️ Dated snapshot (2026-12-20) — superseded claims, re-verified 2026-12-31 (render/shader lane):**
+> - §5 "Operator > 0 tries `TonemapLUT`, which has no source/CSO in this tree" — **false now**:
+>   `shaders/ps/TonemapLUT.hlsl` (417 lines) exists, is embedded as `IDR_TONEMAPLUT 269`
+>   (`Resource.rc:161`), listed in `shader_variants.cpp:151`, loaded `postfx_newfx.cpp:104`
+>   (c5-c9 contract documented `postfx_newfx.cpp:171-175`).
+> - §6 counts "91 sources / 100 CSOs / 90 RCDATA / 10 unembedded" → now **108 sources
+>   (98 `.hlsl` + 10 `.hlsli`) / 117 CSOs / 104 RCDATA / 13 unembedded** — the13 unembedded and
+>   4 dead `IDR_*` are re-verified item-by-item in `dead-shader-resources.md` (2026-12-31).
+> - §6C: `Water_Parallax [main_gta5]` **is built** (`fast_build.py` multi_entry → `Water_GTA5.cso`,
+>   `IDR_WATER_GTA5`); §6D: `buildingPipePS.hlsl [main_terrainSplat]` **is built and consumed**
+>   (`IDR_TERRAINSPLATPS` `Resource.rc:123` → `bld_variants.cpp:272 buildingPipe_terrainSplatPS`),
+>   so "root files never compiled" is now only `stochasticBuildingPS.hlsl` + `unifiedPipe.hlsl`.
+> - Line cites into `pipelinecommon.cpp:858-877` (slot table) and `:1148-1170` (`pipeUploadPBR`)
+>   predate the pipeline split: they now live at `pipeline_shaders.cpp:295-303` and
+>   `pipelinecommon.cpp:60-66`. `vehiclePipe.cpp` / `postfx*.cpp` cites have drifted (edits
+>   12-27 → 12-31) — re-grep before relying on any line below.
+> Full cross-doc findings: `docs/reports/spec-docs-correlation.md` §Render/shader half.
+
 Date: 2026-12-20 · Lane: DA7 · Mode: read-only audit (no shader changed; only this report written)
 
 Files read in full: every `.hlsl` / `.hlsli` under `shaders/` (91 sources, ~13.4k lines) plus the

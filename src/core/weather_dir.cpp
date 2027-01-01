@@ -46,14 +46,33 @@ bool Weather_SyncDirectionalLight(void){
 		|| Weather__DirRed   != g_lastAppliedDirR
 		|| Weather__DirGreen != g_lastAppliedDirG
 		|| Weather__DirBlue  != g_lastAppliedDirB;
+	// Gameplay pDirect colour pin (main_lights.cpp glpGameplayPin, report
+	// docs/reports/light-fmult-pin.md): while it is active (mode 2) the
+	// canonical pDirect colour is 0.5 x DirectionalLightColourForFrame and the
+	// per-entity choke points (0x735D90 / 0x735D30) enforce exactly that.
+	// The frame-start write below is the ONLY other pDirect colour writer in
+	// gameplay (SetLightsWithTimeOfDayColour wrapper in main_lights.cpp is not
+	// wired). Writing the full 1.0x column here would seed a second, discrete
+	// state that every draw between Weather_Update and the first render-pass
+	// choke point samples -- the frame-start half of the [PipeLights] col0
+	// 1.000 <-> 0.5 two-state jump. One law: the writer here writes the same
+	// canonical value the pin enforces. legacyFaithful keeps pin mode 0, the
+	// cutscene gate keeps its own skip, so both paths stay byte-identical.
+	extern int Lights_DirPinMode(void);
+	const bool gameplayPin = !clsGate && (Lights_DirPinMode() == 2);
+	RwRGBAReal dirWrite;
+	dirWrite.red   = gameplayPin ? (DirectionalLightColourForFrame.red   * 0.5f) : DirectionalLightColourForFrame.red;
+	dirWrite.green = gameplayPin ? (DirectionalLightColourForFrame.green * 0.5f) : DirectionalLightColourForFrame.green;
+	dirWrite.blue  = gameplayPin ? (DirectionalLightColourForFrame.blue  * 0.5f) : DirectionalLightColourForFrame.blue;
+	dirWrite.alpha = DirectionalLightColourForFrame.alpha;
 	// The light is only re-set when needed: our Dir column moved, or the game
 	// refreshed pDirect with its own colour. Writing an unchanged colour again
 	// would just burn a call per frame.
 	if(!clsGate && pDirect && (changed
-	   || pDirect->color.red   != DirectionalLightColourForFrame.red
-	   || pDirect->color.green != DirectionalLightColourForFrame.green
-	   || pDirect->color.blue  != DirectionalLightColourForFrame.blue)){
-		RpLightSetColor(pDirect, &DirectionalLightColourForFrame);
+	   || pDirect->color.red   != dirWrite.red
+	   || pDirect->color.green != dirWrite.green
+	   || pDirect->color.blue  != dirWrite.blue)){
+		RpLightSetColor(pDirect, &dirWrite);
 	}
 	g_lastAppliedDirR = Weather__DirRed;
 	g_lastAppliedDirG = Weather__DirGreen;
@@ -63,12 +82,12 @@ bool Weather_SyncDirectionalLight(void){
 }
 
 
-// Dir-column restore for the vanilla (altTimecycEnable=0) path.
+// Dir-column restore — the only timecyc path (exp-19 weathers2.dat alt path
+// removed, docs/reports/atmosphere-unification.md).
 // SA's CTimeCycle::Initialise never stores the timecyc "Dir" column into
 // m_CurrentColours (that slot holds ambient-before-brightness instead), so
-// every directional consumer reads the ambient colour. The alt
-// (weathers2.dat) path re-applies Dir in Weather_Update's directional block;
-// this helper does the same from data\timecyc.dat. It writes ONLY
+// every directional consumer reads the ambient colour. This helper restores
+// it from the game dir data\timecyc.dat. It writes ONLY
 // Weather__DirRed/Green/Blue, every CColourSet field keeps the game's value.
 // With WX_SUNLIGHT_SOURCE_ILLUMINATION it applies Rockstar's grey scalar
 // instead of the Dir column (see Weather_ApplyRockstarSunScalar).

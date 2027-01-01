@@ -12,23 +12,18 @@
 // Every moved function body is verbatim from the original file (linkage-only
 // edits: `static` removed on the symbols declared here). The public surface is
 // coronaShield.h.
+//
+// zstate.h is the SINGLE owner of ZENABLE/ZFUNC/ZWRITEENABLE writes for this
+// module (it is in the same directory, so the include always resolves; the
+// old optional `CORONA_HAS_ZSTATE` fallback copies of every depth helper were
+// dead code and were removed in the corona-shield refactor).
 
 #include "skygfx.h"
-
-// Optional depth-state module (zstate.h) - one probe for every corona TU, so
-// CORONA_HAS_ZSTATE is identical in all of them.
-#if __has_include("zstate.h")
-#  include "zstate.h"
-#  define CORONA_HAS_ZSTATE 1
-#else
-#  define CORONA_HAS_ZSTATE 0
-#endif
+#include "zstate.h"
 
 // ---- shared state (coronaShield.cpp) ----
 extern bool s_coneReceiptDone;
 extern DWORD s_poolInheritedZf;
-extern DWORD s_coronaPreZWriteDrv;
-extern RwUInt32 s_coronaPreZWriteRw;
 extern DWORD s_coronaPreZEnableDev;
 extern DWORD s_coronaPreZFuncDev;
 extern DWORD s_coronaPreAtestDev;
@@ -47,7 +42,14 @@ void  coronaParkSet(D3DRENDERSTATETYPE d3d, RwRenderState rw,
                     DWORD d3dPark, DWORD d3dTarget);
 void  coronaForceDepthTest(const char *where);
 void  spriteEnforceDepthContract(const char *path);
-void  spriteRestoreZWrite(DWORD devZw, DWORD drvZw, RwUInt32 rwZw);
+
+// ---- shared helpers (corona_draw.cpp; de-static'd in the corona-shield
+// refactor so coronaShield.cpp's receipts use the SAME implementation) ----
+// TRUE while any glow producer window shields the per-draw repairs.
+bool coronaShieldWindowActive(void);
+// Names the bound stage-0 raster (cloud1 / cloudmasked / other / null +
+// WxHxdepth/format) for the receipt lines.
+void coronaTextureTag(RwUInt32 texRas, char *out, size_t cap);
 
 // ---- window (corona_window.cpp) ----
 void CCoronas__Render_blendprobe_hook(void);

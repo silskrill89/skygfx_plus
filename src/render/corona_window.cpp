@@ -76,21 +76,9 @@ coronaCaptureDepthState(void)
 	g_coronaPreZWrite     = coronaGetRS(D3DRS_ZWRITEENABLE, TRUE);
 	s_coronaPreZEnableDev = coronaGetRS(D3DRS_ZENABLE, TRUE);
 	s_coronaPreZFuncDev   = coronaGetRS(D3DRS_ZFUNC, (DWORD)D3DCMP_LESSEQUAL);
-	// ZWRITE per-layer capture for the close replay: L2 has no error channel
-	// (RwD3D9GetRenderState returns void), so it is pre-seeded with the
-	// device value; L1 is pre-seeded the same way and only overridden by a
-	// successful read. A failed read therefore never fabricates a
-	// cross-layer disagreement.
-	s_coronaPreZWriteDrv = g_coronaPreZWrite;
-	RwD3D9GetRenderState(D3DRS_ZWRITEENABLE, &s_coronaPreZWriteDrv);
-	s_coronaPreZWriteDrv = s_coronaPreZWriteDrv ? TRUE : FALSE;
-	{
-		RwUInt32 rwZw = (RwUInt32)(g_coronaPreZWrite ? TRUE : FALSE);
-		RwUInt32 v = rwZw;
-		if(RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &v))
-			rwZw = v;
-		s_coronaPreZWriteRw = rwZw ? TRUE : FALSE;
-	}
+	// ZWRITE is replayed through the zstate module only (device-authoritative,
+	// write-on-diff); the old per-layer L1/L2 ZWRITE capture went away with
+	// the non-zstate fallback path (corona-shield refactor).
 }
 
 static void
@@ -179,16 +167,8 @@ coronaDepthExitReceipt(const char *where, bool captureReplayed)
 static void
 coronaRestoreDepthExit(void)
 {
-#if CORONA_HAS_ZSTATE
 	// Canonical ZWRITE through the module (pipeL3Set, write-on-diff).
 	ZState_ForceZWrite(TRUE, "CCoronas_exit");
-#else
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-	if(d3d9device)
-		pipeL3Set(D3DRS_ZWRITEENABLE, TRUE);
-	pipeDeviceStateSet(D3DRS_ZENABLE, TRUE);
-#endif
 	// N2 residual: ZENABLE is pushed TRUE above but ZFUNC is never
 	// re-asserted - a zfunc=8 (ALWAYS) device survives the corona exit and
 	// dead-depth-tests the next consumer. UNIFY: reuse the single
@@ -204,21 +184,9 @@ coronaRestoreDepthExit(void)
 	if(g_coronaPreValid && s_coronaPreZEnableDev != 0 &&
 	   s_coronaPreZFuncDev != (DWORD)D3DCMP_ALWAYS &&
 	   s_coronaPreZFuncDev != (DWORD)D3DCMP_NEVER){
-#if CORONA_HAS_ZSTATE
 		// Explicit pair through the module (pipeL3Set, write-on-diff).
 		ZState_Force(NULL, s_coronaPreZEnableDev ? TRUE : FALSE,
 			s_coronaPreZFuncDev, "CCoronas_exit");
-#else
-		RwUInt32 zenRw = s_coronaPreZEnableDev ? (RwUInt32)TRUE : (RwUInt32)FALSE;
-		DWORD zenDev = s_coronaPreZEnableDev ? (DWORD)TRUE : (DWORD)FALSE;
-		coronaParkSet(D3DRS_ZENABLE, rwRENDERSTATEZTESTENABLE,
-			zenRw ? (RwUInt32)FALSE : (RwUInt32)TRUE, zenRw,
-			zenDev ? (DWORD)D3DZB_FALSE : (DWORD)D3DZB_TRUE, zenDev);
-		DWORD parkZf = (s_coronaPreZFuncDev == (DWORD)D3DCMP_LESSEQUAL)
-			? (DWORD)D3DCMP_ALWAYS : (DWORD)D3DCMP_LESSEQUAL;
-		pipeL2ParkSet(D3DRS_ZFUNC, parkZf, s_coronaPreZFuncDev);
-		pipeL3Set(D3DRS_ZFUNC, s_coronaPreZFuncDev);
-#endif
 		captureReplayed = true;
 	}
 	coronaDepthExitReceipt("CCoronas_exit", captureReplayed);
@@ -295,18 +263,9 @@ coronaRestoreDepthClose(void)
 	if(!g_coronaPreValid)
 		return;
 	DWORD preZw  = g_coronaPreZWrite ? (DWORD)TRUE : (DWORD)FALSE;
-#if CORONA_HAS_ZSTATE
 	// ZWRITEENABLE: replay the captured value; the module owns the device set
 	// (pipeL3Set, write-on-diff) and its own receipt.
 	ZState_ForceZWrite((BOOL)preZw, "CoronaWindow_Close");
-#else
-	// ZWRITEENABLE: park the boolean inverse, then replay the captured value
-	// through the shared helper (cross-layer heal + L1/L2/L3).
-	DWORD parkZw = preZw ? (DWORD)FALSE : (DWORD)TRUE;
-	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)parkZw);
-	RwD3D9SetRenderState(D3DRS_ZWRITEENABLE, parkZw);
-	spriteRestoreZWrite(preZw, s_coronaPreZWriteDrv, s_coronaPreZWriteRw);
-#endif
 }
 
 static void
@@ -625,15 +584,10 @@ CCoronas__Render_blendprobe_hook(void)
 					addDst == (DWORD)D3DBLEND_ZERO ? (DWORD)D3DBLEND_ONE
 					                               : (DWORD)D3DBLEND_ZERO);
 				pipeDeviceStateSet(D3DRS_DESTBLEND, addDst);
-#if CORONA_HAS_ZSTATE
 				// Additive ZWRITE: module-owned (pipeL3Set, write-on-diff).
 				// The old park transient has no ZState twin; no draw sits
 				// between the writes, so the pin alone is the contract.
 				ZState_ForceZWrite((BOOL)addZw, "CCoronas_entry");
-#else
-				pipeDeviceStateSet(D3DRS_ZWRITEENABLE, addZw ? FALSE : TRUE);
-				pipeDeviceStateSet(D3DRS_ZWRITEENABLE, addZw);
-#endif
 				// Depth contract: the "additive drift" log used to print ztest
 				// as "0->1" without enforcing it. When the corona z-test is
 				// enabled (PC vanilla), pin ZENABLE/ZFUNC at entry so a

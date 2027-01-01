@@ -128,7 +128,18 @@ VS_OUTPUT main(in VS_INPUT IN)
 	// Alpha path unchanged: prelight.w * surfDiff, saturated, then * matCol -
 	// the same value the old saturate(OUT.Color) produced for .w.
 	float4 prelight = IN.DayColor * dayparam + IN.NightColor * nightparam;
-	float3 pre = saturate(prelight.xyz * surfDiff);
+	// F-Y1 PRELIGHT CEILING 0.90 (final-fixes-approval.md 5c row Y-C): a
+	// degenerate mesh (LOD/bush/grass with prelight baked at full 1.0 and
+	// surfDiff forced to 1) produced pre == 1.0 -> head == 0 -> the law below
+	// returns addUsed == 0 for EVERY light -> saturate(pre + addUsed) == 1.0
+	// FLAT white plate with zero shading gradient (the pre=1.0 plates this
+	// fix targets). The 0.90 ceiling guarantees head >= 0.10 on every channel,
+	// so the harmonic compression always has room to keep the ratio. Bit-
+	// identity: min(s, 0.90) returns s itself for every s <= 0.90, so the fit
+	// regime (all assets whose prelight*surfDiff stays under the ceiling,
+	// including every nSrc=1 asset) renders exactly as before - the ceiling
+	// only bites the degenerate full-prelight class. SM3.0 ops only.
+	float3 pre = min(saturate(prelight.xyz * surfDiff), 0.90);
 	float3 add = ambient * surfAmb;
 	for (int i = 0; i < 7; i++){
 		float l = max(0.0, dot(worldNormal, -directDir[i]));

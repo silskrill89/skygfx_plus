@@ -1,5 +1,12 @@
 # Implemented Features
 
+> **Status note (2026-12-31):** this list pre-dates the source-coverage sweep. Three groups below
+> are **not** live in the current tree — flagged inline: SMAA preset/predication keys (dead),
+> SSS/skin/hair/vegetation enhancement keys (parsed + menu rows, **0 consumers** — see
+> `docs/reports/spec-match-audit.md` §3.2 I6), and the `fix_build.py` build entry (superseded by
+> `tools/fast_build.py`). Preset count is **17** (`skygfx.h:290` `NUM_PRESETS`), not 16.
+> Canonical state: `docs/reports/source-coverage-map.md`.
+
 ## Rendering
 - **PBR Vehicle Shader** — GGX/Smith/Schlick, metallic energy conservation, clearcoat reflections, IBL
 - **Vehicle Glass** — Schlick Fresnel, per-vehicle tint, sun lighting
@@ -26,8 +33,8 @@
 - **Sphere Map Buildings** — Sphere-mapped environment mapping
 
 ## Anti-Aliasing
-- **SMAA** — 4-level quality (LOW/MED/HIGH/ULTRA)
-- **SMAA Predication** — Depth-based edge detection
+- **SMAA** — `smaaEnable` only; quality is an internal constant (`smaaPreset` is **not parsed** — `skygfx.h:455` padding)
+- ~~**SMAA Predication** — Depth-based edge detection~~ **stale**: `smaaPredication` is not parsed (`skygfx.h:456` padding)
 
 ## Ambient Occlusion
 - **SSAO** — Hemisphere-oriented with normal buffer
@@ -37,10 +44,10 @@
 - **Motion Blur** — Burnout Paradise-style speed blur
 - **Height Fog** — Crytek exponential height fog with depth-based world reconstruction (Phase F)
 - **God Rays** — Screen-space radial blur toward sun (Phase F)
-- **SSS Post-Process** — Screen-space skin translucency blur
-- **Skin Enhancement** — Wrap lighting for SSS approximation
-- **Hair Enhancement** — Anisotropic Kajiya-Kay highlights
-- **Vegetation Enhancement** — SSS-like translucency
+- **SSS Post-Process** — Screen-space skin translucency blur *(key `sssPostProcessThreshold` is retired — no consumer)*
+- ~~**Skin Enhancement**~~ — **keys inert**: `skinWrapFactor`, `skinSpecularPower/Strength`, `sssSkinIntensity` have 0 consumers
+- ~~**Hair Enhancement**~~ — **keys inert**: `hairAnisotropicPower/Strength`, `hairSSSStrength` have 0 consumers
+- ~~**Vegetation Enhancement**~~ — **keys inert**: `vegetationAmbientBoost`, `vegetationSSSStrength`, `sssVegIntensity` have 0 consumers
 - **Pipe Chain** — 4-pass post-processing chain
 - **Color Filters** — PS2, PC, Mobile, III, VC, VCS, GTAIV (8 filters)
 - **GTA IV Filmic Tonemapping** — Hable curve, luminance-only
@@ -70,11 +77,11 @@
 
 ## Quality System
 - **Quality Presets** — LOW/MED/HIGH/ULTRA with sensible defaults
-- **Game Presets** — 16 pre-configured game presets
-- **Config Profiles** — INI cycling (skygfx.1.ini - skygfx.9.ini)
+- **Game Presets** — 17 pre-configured game presets (`NUM_PRESETS`, incl. Vanilla + Vanilla+QoL)
+- **Config Profiles** — INI cycling via named config slots written as `skygfxN.ini` (`debugmenu_ui.cpp:2165`)
 
 ## Build
-- **fix_build.py** — Auto-detect SDK, compile shaders, MSBuild, deploy
+- **fast_build.py** — Auto-detect SDK, compile shaders, MSBuild, deploy (`fix_build.py` is the superseded predecessor)
 - **Guard against multiple CreateShaders calls**
 - **Bundled shader support** — Multiple entry points per HLSL
 
@@ -85,6 +92,17 @@
 - **Crash Handler** — Exception handling with diagnostics
 - **SAMP Compatibility** — Multiplayer fix
 - **Shared Memory Bridge** — IPC bridge for external tools
+
+## Recent (2026-12-31 wave; several items unbuilt/runtime-unverified)
+
+- **Shadow Map mode (M5)** — `shadowMode=3` implemented as single-cascade sun shadow map (R32F+D24S8, 4-tap Poisson PCF, building+vehicle casters) + `shadowStyle` resolver (`auto/legacy/modern/mcla/gtaiv/gtav`); see `docs/reports/shadow-system-mcla-rage.md`.
+- **Distance fog vanilla match** — hybrid vanilla-linear/Koschmieder height-fog curve; see `docs/reports/fog-vanilla-match.md` (builds on `distance-fog.md`).
+- **Smog restore** — see `docs/reports/smog-restore.md`.
+- **Yellow/drab foliage fix** — hue-preserving luma PostGrade (per-channel contrast no longer crushes olive B); see `docs/reports/yellow-foliage-drab.md`, `saturation-parity.md`.
+- **Vehicle presets/styles** — vehicle style resolver/presets (MCLA/GTAIV/GTAV/modern); see `docs/reports/vehicle-presets-mcla.md`, `vehicle-unification.md`.
+- **Menu parity + GTA V-style overlay** — missing key rows surfaced + full-screen settings overlay; see `docs/reports/menu-parity-gtav.md`.
+- **INI slimming** — fix-key purge (QOL/FEATURE kept, dead/fix keys baked/retired); see `docs/reports/ini-slimming.md`.
+- **Corona/shield refactor** — analysis + tidy; see `docs/reports/corona-shield-refactor.md`.
 
 ## See Also
 - [[Future Features]] — What's deferred

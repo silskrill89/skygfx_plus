@@ -31,6 +31,13 @@
 #ifndef TONEMAP_HLSLI_INCLUDED
 #define TONEMAP_HLSLI_INCLUDED
 
+// The vignette-shaped darkening geometry (inscribed clean circle + smoothstep
+// falloff to the corners) is owned by VignetteCommon.hlsli - pure maths, no
+// sampler/uniform, so it obeys this header's register-free rule. It is the
+// single formula for EVERY deliberate darkening we apply (report:
+// docs/reports/vignette-darkening.md).
+#include "VignetteCommon.hlsli"
+
 // === Output dither (CE and Atom both dither before the 8-bit write) ===
 // CE: triangular noise in sRGB space, NRand3(uv) + NRand3(uv + 0.5789) - 0.5,
 // scaled by 1/255 and applied after every grading stage (HDRPostProcess.cfx:
@@ -314,10 +321,14 @@ float3 LinearToSRGB(float3 c)
 // === Range/contrast control constants (docs/reports/grading-contrast-fix) ===
 // Scene-luma INPUT CONTRACT (eye-adaptation lane): the c5.z sceneLuma that
 // feeds rangeAmt (and PostGrade's adaptive scale) is SLEW-LIMITED on the CPU
-// before upload (postfx_colourfilter_modern.cpp, kEyeLumaRate 0.5/s), so
-// per-frame timecycle jitter can no longer snap amt between 0.00 and 1.00
-// buckets - the window crossing takes >= 0.36 s of real travel. Constants
-// and receipt ([Contrast] mirror) unchanged.
+// before upload (postfx_colourfilter_modern.cpp, ASYMMETRIC: 8.0/s up /
+// 0.5/s down), so per-frame timecycle jitter can no longer snap amt between
+// 0.00 and 1.00 buckets - the window crossing takes >= 0.36 s of real travel,
+// and camera-turn content changes can only brighten fast, never darken fast.
+// Constants and receipt ([Contrast] mirror) unchanged.
+// DARKENING-DISABLE 2027-01-01: both the slew and rangeAmt are now killed
+// (kSceneAdaptKillSwitch / kTonemapRangeKill = 1) - the paragraph above is the
+// retained design, see docs/reports/darkening-disable.md.
 // Scene-luma window: full strength only on daylight EXTERIOR frames.
 //   <= kTonemapRangeLo : exact identity - night (sceneLuma ~0.02-0.15),
 //                       dawn (~0.10), interiors/tunnels and cutscenes (the
@@ -336,7 +347,27 @@ const float kTonemapRangeHi    = 0.46; // at/above: full strength
 const float kTonemapRangeBlack = 0.05; // black point at full strength
 const float kTonemapRangeGain  = 0.45; // extra gain at full strength (1.45x)
 
-float3 PostGrade(float3 c, float sceneLuma, float4 gradeParams)
+// === DARKENING-DISABLE (docs/reports/darkening-disable.md) ==================
+// The scene-luma-driven levels stretch snapped amt 0.00 <-> 1.00 while driving
+// (live log 14:09:32.339..703: amt 0.15 -> 0.98 in 364 ms = a global
+// brightness/contrast step at a garage exit). Hard OFF: rangeAmt is the
+// constant 0.0 so the stage is the exact IEEE identity (c - 0) * 1 == c -
+// night/cutscene/identity-grade were already amt=0 and stay bit-exact.
+// C++ mirror: kSceneAdaptKillSwitch (postfx_luminance.cpp, false-mirror of
+// this define: the [Contrast]/[Sat] receipts print amt=0.00 killed=1).
+// Re-enable: set to 0 AND flip kSceneAdaptKillSwitch to false together.
+#define kTonemapRangeKill 1
+
+// hueOp    : 0.5+ runs the HUE-PRESERVING levels path, 0.0 the original
+//            per-channel path (see the branch below). Uploaded per draw so
+//            operator 2 (ACES 2.0, the shipped default) can carry the chroma
+//            compensation intrinsically while operators 0/1/3/4/5/6 stay
+//            BYTE-IDENTICAL to the pre-change shader (TonemapPass passes a
+//            literal 0.0f; TonemapLUT passes opParams.x == 2.0).
+// chromaSat: luma-preserving saturation trim, c9.z, default 1.0 = neutral.
+//            0 / negative reads back as neutral so an uninitialised c9 can
+//            never grey the frame; only the hueOp path consults it.
+float3 PostGrade(float3 c, float sceneLuma, float4 gradeParams, float hueOp, float chromaSat)
 {
 	float brightness = gradeParams.x;
 	float contrast   = gradeParams.y;
@@ -370,6 +401,62 @@ float3 PostGrade(float3 c, float sceneLuma, float4 gradeParams)
 	float lf = lift * adaptive;                // identity: 0.0
 	float cb = curveBlend * adaptive;          // identity: 0.0
 
+	// === Range amount: computed ONCE, shared by both paths (same value, same
+	// IEEE expression as before, so the per-channel path is bit-identical). ===
+#if kTonemapRangeKill
+	// DARKENING-DISABLE: scene-luma-driven stretch killed -> constant 0
+	// (identity: (c - 0) * 1 == c in IEEE fp).
+	float rangeAmt = 0.0;
+#else
+	float rangeAmt = saturate((sceneLuma - kTonemapRangeLo) * (1.0 / (kTonemapRangeHi - kTonemapRangeLo)));
+#endif
+
+	// === HUE-PRESERVING LEVELS (hueOp > 0.5) =================================
+	// docs/reports/yellow-foliage-drab.md - the per-channel chain below
+	// ROTATES hue: lift, S-curve, pivot contrast and the black-point stretch
+	// each act on R/G/B independently, so the weakest channel of a low-blue
+	// albedo (olive/dry: R~=G, B < R/4) is crushed first. Olive
+	// (0.60,0.57,0.12)x0.78 enters this stage at B/R 0.26 and leaves the
+	// per-channel path at 0.04 - saturated yellow, B one code off zero.
+	// Fix: run the SAME scalar tone curve on LUMA and rescale RGB by the
+	// luma ratio, so hue and chroma RATIOS survive exactly while the luma
+	// transfer (lift / S-curve / pivot contrast / black point / gain) - i.e.
+	// the contrast and level range - is the very same curve.
+	//   lin -> lift -> S-curve -> pivot contrast -> range stretch -> rescale
+	// Contracts preserved:
+	//   * neutral pixels: lin == l to ~1e-8 (weights sum to 1.0), `l != lin`
+	//     fails, the rescale is skipped -> greys stay bit-identical;
+	//   * amt == 0 (night / interior / cutscene, sceneLuma <= kTonemapRangeLo)
+	//     the range term is exactly `l * 1.0` -> the stage is an exact
+	//     identity there, same as the per-channel path (night baseline);
+	//   * operators 0/1/3/4/5/6 never enter this branch (hueOp == 0).
+	if(hueOp > 0.5f)
+	{
+		const float3 kLumaW = float3(0.299, 0.587, 0.114);
+		float lin = dot(c, kLumaW);
+		float l = lin;
+		l = l + lf * (1.0 - l);                                  // shadow lift
+		l = l + cb * (l * l * (3.0 - 2.0 * l) - l);              // S-curve
+		l = (l - 0.5) * ct + 0.5 + b;                            // pivot contrast
+		l = (l - kTonemapRangeBlack * rangeAmt) * (1.0 + kTonemapRangeGain * rangeAmt);
+		l = saturate(l);
+		// Rescale RGB by the luma ratio. Divide guard: every legal near-black
+		// pixel reaches l == 0 here (lift ~0.012 -> pivot contrast < 0 ->
+		// negative), so the ratio is 0 and the pixel stays black instead of
+		// dividing a tiny lin; max(lin,1e-4) only covers non-finite garbage.
+		if(l != lin)
+			c = c * (l / max(lin, 1e-4));
+		// Luma-preserving saturation trim (c9.z). Neutral (1.0) is skipped
+		// outright so the default is a bit-exact no-op.
+		if(chromaSat > 0.0f && chromaSat != 1.0f)
+		{
+			float ls = dot(c, kLumaW);
+			c = ls + (c - ls) * chromaSat;
+		}
+		return saturate(c);
+	}
+
+	// ---- original per-channel path (operators 0/1/3/4/5/6: byte-identical) ----
 	// Shadow lift: raise blacks from 0 to ~lift value
 	c = c + lf * (1.0 - c);
 
@@ -396,7 +483,7 @@ float3 PostGrade(float3 c, float sceneLuma, float4 gradeParams)
 	// IEEE fp, so night / dawn / interior / cutscene / identity-grade render
 	// bit-exact (night A/B: control is identity at night BY CONSTRUCTION,
 	// see kTonemapRangeLo above). Mirrored receipt: [Contrast] ...
-	float rangeAmt = saturate((sceneLuma - kTonemapRangeLo) * (1.0 / (kTonemapRangeHi - kTonemapRangeLo)));
+	// (rangeAmt itself is computed above, before the hueOp branch.)
 	c = (c - kTonemapRangeBlack * rangeAmt) * (1.0 + kTonemapRangeGain * rangeAmt);
 
 	return saturate(c);
@@ -518,6 +605,30 @@ float3 PivotCurve(float3 c, float dither, float4 curveParams)
 #else
 	return c * gain;
 #endif
+}
+
+// ===========================================================================
+// Vignette-shaped darkening stage - THE darkening shaper (report:
+// docs/reports/vignette-darkening.md).
+// ---------------------------------------------------------------------------
+// Shared by TonemapPass.hlsl (operator 0) and TonemapLUT.hlsl (operators
+// 1-6, including the shipped ACES 2.0 default) at the SAME chain position:
+// after the black-lift, BEFORE the pivot curve + output dither (so the dither
+// keeps its exact +/-0.5 LSB amplitude and the pivot curve stays the final
+// output stage).
+//   * Geometry + formula: VignetteCommon.hlsli (VignetteMaskInscribed) - ONE
+//     owner, no duplicate vignette math in either entry.
+//   * vigParams (c4) = {strength, invU, invV, aspect}; strength 0 -> the
+//     multiply is `color * 1.0` == colour (bit-exact identity), and inside
+//     the inscribed clean circle the mask is exactly 0 -> the centre of the
+//     screen is never darkened.
+//   * Do NOT move this before the sRGB encode: the mask shapes the
+//     display-referred darkening we apply (the same domain the IV grade
+//     vignette multiplied in), so the perceptual falloff is even.
+// ===========================================================================
+float3 Tonemap_VignetteDarkening(float3 c, float2 uv, float4 vignetteParams)
+{
+	return VignetteDarken(c, uv, vignetteParams);
 }
 
 #endif // TONEMAP_HLSLI_INCLUDED

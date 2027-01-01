@@ -442,11 +442,16 @@ void VehShaders_GetHeadlightTint(int modelID, float *r, float *g, float *b){
 
 void VehShaders_GetTaillightTint(int modelID, float *r, float *g, float *b){
     if(!r || !g || !b) return;
-    int era = GetVehicleEraByID(modelID);
-    if(era < 0 || era > 3) era = 1;
+    // UNIFORM TAIL TINT (docs/reports/final-fixes-approval.md §3a): the clamp
+    // was era-dependent (min(lightTints[era][1], 0.16/0.10)), so two cars in
+    // the same traffic shot could resolve to different rear-lens hues — the
+    // "some lights normal, some broken" uniformity row. The clamp ceiling is
+    // now the value for EVERY era: red-dominant (r=1.0) with a fixed, day-
+    // neutral g=0.16 / b=0.10. Every rear moves together; the LensPolicy
+    // interpolation below is unchanged, so the blackout models still dim.
     *r = 1.00f;
-    *g = min(lightTints[era][1].g, 0.16f);
-    *b = min(lightTints[era][1].b, 0.10f);
+    *g = 0.16f;
+    *b = 0.10f;
 
     // Same policy, but the tail lens stays red-dominant: only its
     // brightness follows tint/alpha.

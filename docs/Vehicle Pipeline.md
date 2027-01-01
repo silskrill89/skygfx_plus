@@ -2,6 +2,17 @@
 
 #vehicles #pipeline #backwards-compatible
 
+> **⚠️ Correlation fixes (2026-12-31, render/shader lane):**
+> - §Shader Consolidation below: **`main_envCar` does not exist** — `VehiclePBR_Modern.hlsl` has
+>   exactly 7 entries (`main`, `main_building`, `main_rubber`, `main_ps2EnvSpecFx`, `main_specCarFx`,
+>   `main_mobileVehicle`, `main_normMapVehicle`; `fast_build.py` multi_entry + file header). The
+>   env-map PS is the **separate** `envCarPS.hlsl` (`IDR_ENVCARPS`, standalone, 0 `#include`), so
+>   "Individual wrapper files … redirect to the merged source" is wrong for this tree.
+> - Rows naming `mobileVehiclePipeVS`/`mobileVehiclePipePS` refer to no such files; the CSOs are
+>   `mobileVehicleVS.cso` / `mobileVehiclePS.cso` built from `vehiclePipeVS.hlsl [main_mobileVehicle]`
+>   / `VehiclePBR_Modern.hlsl [main_mobileVehicle]`.
+> - Full findings: `docs/reports/spec-docs-correlation.md` §Render/shader half.
+
 ## Overview
 
 The vehicle pipeline handles rendering of all vehicle models. Selected via `vehiclePipe=` in INI. Each mode dispatches to a separate render callback in `vehiclePipe.cpp` through `CCustomCarEnvMapPipeline__CustomPipeRenderCB_Switch`.
@@ -53,8 +64,8 @@ Mesh classification uses `VehShaders_IsGlassTexture`, `VehShaders_IsHeadlightTex
 
 ## Shader Consolidation
 
-All legacy vehicle pixel shaders are entry points in [[VehiclePBR Modern]]:
-- `main_envCar` — PS2/PC env-map car
+All legacy vehicle pixel shaders are entry points in [[VehiclePBR Modern]] *(2026-12-31: corrected list — `main_envCar` never existed; the env PS is the standalone `envCarPS.hlsl`)*:
+- ~~`main_envCar` — PS2/PC env-map car~~ → `envCarPS.hlsl` (separate file, `IDR_ENVCARPS`)
 - `main_ps2EnvSpecFx` — PS2 env+spec dual-layer
 - `main_specCarFx` — Specular car FX
 - `main_mobileVehicle` — Mobile vehicle

@@ -99,7 +99,7 @@ extern void (*CCoronas__RenderSunReflection_orig)(void);
 void
 CCoronas__RenderSunReflection_hook(void);
 extern RwUInt32 pipeAlphaFuncToD3D(RwUInt32 rwFunc);
-extern bool cloudRenderFix;
+// cloudRenderFix removed (cloud-system unification: baked in)
 extern void (*CClouds__Render_orig)(void);
 void
 CClouds__Render_hygiene(void);

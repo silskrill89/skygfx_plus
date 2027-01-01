@@ -892,13 +892,25 @@ bldBlackReason(const RwRGBAReal &rawAmb, const RpMaterial *material, const RwRGB
 // main_building's base is baseColor = diffuseTex * IN.color, and IN.color is
 // already saturated in the vertex shader, so a mesh whose interpolated colour
 // is ~0 renders black no matter how healthy the texture or the ambient upload
-// is. buildingPBRVS.hlsl builds it as
-//   saturate(prelight*surfDiff + ambient*surfAmb + sum(l*directCol*surfLightScale)) * matCol
-// Dropping the live-light sum can only LOWER the result (every term is >= 0
-// and saturate is monotone), so ignoring it is a true LOWER bound for every
-// interpolated colour of the mesh - exactly the question "can this draw be
-// black even with a sampleable texture and a non-black ambient?". The day/
-// night weights mirror setDnParams (same clamps, same no-extra-colours
+// is. buildingPBRVS.hlsl builds it (fix B headroom + F-Y1 0.90 ceiling) as
+//   saturate(min(prelight*surfDiff, 0.90)
+//            + min(ambient*surfAmb + sum(l*directCol*surfLightScale),
+//                  head*head/max(add, 1e-7))) * matCol      (head = 1 - pre)
+// and the model below mirrors BOTH new terms with the live-light sum dropped:
+//   * the0.90 ceiling keeps vsLum honest - the old plain sum reported a flat
+//     vsLum max of 1.0000 for every full-prelight mesh the shader now renders
+//     at <= ~0.95 (the degenerate pre=1.0 plates F-Y1 exists to fix);
+//   * the harmonic min() with lights dropped stays exact for every near-black
+//     verdict (the ONLY thing this floor's maxLum < 1e-3 test asks): while
+//     add fits head the law returns the plain sum, and that is the whole
+//     sub-1e-3 regime - so black detection is unchanged while the bright end
+//     stops over-reporting. (The light sum can no longer be called a strict
+//     lower bound once compression engages at add > head; it is an estimate
+//     of the draw's real colour with the unfavourable-to-black term dropped,
+//     which is all the verdict consumes.)
+// Dropping the live-light sum therefore still answers the question "can this
+// draw be black even with a sampleable texture and a non-black ambient?". The
+// day/night weights mirror setDnParams (same clamps, same no-extra-colours
 // force) so the estimate describes the constants the draw really used.
 // Bounded: at most 64 vertices, strided, and only from the throttled receipt
 // path - never per mesh.
@@ -949,10 +961,26 @@ bldVSColorFloor(RpAtomic *atomic, const RwRGBAReal &amb, float surfAmb,
 		const float pr = (day[i].red   * out.dayW + night[i].red   * out.nightW) * (1.0f/255.0f);
 		const float pg = (day[i].green * out.dayW + night[i].green * out.nightW) * (1.0f/255.0f);
 		const float pb = (day[i].blue  * out.dayW + night[i].blue  * out.nightW) * (1.0f/255.0f);
-		// saturate(prelight*prelightScale + ambient*surfAmb) * matCol, lights dropped
-		const float r = min(1.0f, max(0.0f, pr*prelightScale + amb.red  *surfAmb)) * mR;
-		const float g = min(1.0f, max(0.0f, pg*prelightScale + amb.green*surfAmb)) * mG;
-		const float b = min(1.0f, max(0.0f, pb*prelightScale + amb.blue *surfAmb)) * mB;
+		// F-Y1 + fix-B mirror of buildingPBRVS:130-146 (lights dropped, as
+		// always): pre = min(saturate(prelight*prelightScale), 0.90) so the
+		// headroom head = 1 - pre is always >= 0.10, then the same harmonic
+		// min(add, head*head/max(add, 1e-7)) the shader applies. Plumbs the
+		// 0.90 ceiling into vsLum so [BldBlack] cannot over-report the old
+		// flat 1.0000 max for full-prelight meshes the shader now renders at
+		// <= ~0.95 (sub-ceiling prelight + fitting ambient = the exact old
+		// value; near-black inputs = the exact old value, verdict unchanged).
+		const float preR = min(max(0.0f, pr*prelightScale), 0.90f);
+		const float addR = amb.red  * surfAmb;
+		const float headR = 1.0f - preR;
+		const float r = min(1.0f, max(0.0f, preR + min(addR, headR * headR / max(addR, 1e-7f)))) * mR;
+		const float preG = min(max(0.0f, pg*prelightScale), 0.90f);
+		const float addG = amb.green* surfAmb;
+		const float headG = 1.0f - preG;
+		const float g = min(1.0f, max(0.0f, preG + min(addG, headG * headG / max(addG, 1e-7f)))) * mG;
+		const float preB = min(max(0.0f, pb*prelightScale), 0.90f);
+		const float addB = amb.blue * surfAmb;
+		const float headB = 1.0f - preB;
+		const float b = min(1.0f, max(0.0f, preB + min(addB, headB * headB / max(addB, 1e-7f)))) * mB;
 		const float lum = 0.2126f*r + 0.7152f*g + 0.0722f*b;
 		if(out.sampled == 0 || lum < out.minLum) out.minLum = lum;
 		if(lum > out.maxLum) out.maxLum = lum;
@@ -962,10 +990,12 @@ bldVSColorFloor(RpAtomic *atomic, const RwRGBAReal &amb, float surfAmb,
 }
 
 // Cheap "cannot be black" pre-filter for the VS colour floor scan: the VS
-// colour is saturate(prelight*prelightScale + ambient*surfAmb + lights)*matCol
-// and every term is >= 0, so min(1, ambient*surfAmb)*matCol is a per-channel
-// LOWER bound for EVERY vertex. A bright bound proves the scan cannot find a
-// black vertex without reading a single colour.
+// colour is saturate(min(prelight*prelightScale, 0.90) + harmonic(ambient*
+// surfAmb + lights))*matCol (F-Y1 + fix B) and while the additive fits its
+// headroom - which is the entire sub-1e-3 regime this filter cares about -
+// the law returns the plain sum, so min(1, ambient*surfAmb)*matCol is still
+// a per-channel LOWER bound for EVERY vertex. A bright bound proves the scan
+// cannot find a black vertex without reading a single colour.
 bool
 bldVSFloorNeeded(const RwRGBAReal &amb, float surfAmb, const RwRGBA &matCol)
 {
@@ -1268,6 +1298,12 @@ bldLegacyReceipt(const BldReceiptArgs &a)
 	                (effAmb <= 1e-4f && effDiff <= 1e-4f)))
 		logLine = dbglog_throttle("BldBlack");
 	BldVSColor vc = {};
+	// vsLum plumbing (F-Y1): bldVSColorFloor now mirrors the 0.90 prelight
+	// ceiling + harmonic headroom of buildingPBRVS, so both call sites below
+	// report the colour the shader can really produce - a full-prelight mesh
+	// reads vsLum max <= ~0.95 instead of the old over-reported flat 1.0000.
+	// The black test (maxLum < 1e-3) is unchanged: the mirror is exact for
+	// every near-black input (see bldVSColorFloor header).
 	if(!logLine && bldVSFloorNeeded(a.upAmb, effAmb, effCol)
 	   && dbglog_throttle("BldBlackVS")){
 		vc = bldVSColorFloor(a.atomic, a.upAmb, effAmb, effDiff, effCol);

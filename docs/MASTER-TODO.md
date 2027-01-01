@@ -1,5 +1,21 @@
 # MASTER-TODO — skygfx_plus_expIV
 
+> **⚠️ Append-log, not a current-state index (note added 2026-12-31, docs-correlation lane B).**
+> Sections below were folded in at different times and are kept for history; later blocks
+> supersede earlier ones. Known internal contradictions — read the *newest* fold or the
+> per-subsystem report, not this file:
+> - **R19 report**: this file says both "R19 wired" (§landing tables) and "no R19 report on disk"
+>   (stale-items paragraph). The report now exists: `docs/reports/race-R19-rewards.md` (written
+>   2026-12-31 to close the dead citation in `src/race/race_rewards.cpp:2`).
+> - **Race/world "landed and wired"** (checkbox item) vs "Remaining lanes: R07 markers, R08 route
+>   line, R09 HUD, R10 integration" (later bullet) — R07–R10 shipped afterwards; see
+>   `docs/reports/race-R07..R10` and `docs/reports/spec-docs-correlation.md` §Core half.
+> - **Native menu section count**: "29→30" is stale — `MENUNAV_SECTION_COUNT = 31`
+>   (`src/core/menu_core.h:179`, section 30 = UI Settings).
+> - **Preset count**: 17 (`NUM_PRESETS`), not 16.
+> - Current state of record: `docs/reports/source-coverage-map.md`,
+>   `docs/reports/spec-match-audit.md`, `docs/reports/spec-docs-correlation.md`.
+
 Consolidated 2026-12-20 from every plan/design doc in the repo. This is the
 single index of what's left to do; the detailed programs live in the linked
 files. Update the program doc first, then this index.
@@ -784,3 +800,21 @@ File ladder (working order): shaders includes -> small shaders -> shader cores -
 | T18 | [pending report] | [pending report] |
 | T19 | [pending report] | [pending report] |
 | T20 | docs tracker (this lane) | §10 + backlog-100 §K seeded; stale water-profile comments fixed (`waterPipe.h:31`, `skygfx.h:592`, `main.cpp:4113`) after grep proved the consumers exist |
+
+## 2026-12-31 fold-in (docs correlation / wave register, this lane)
+
+Landed (code complete; several in unbuilt batch / runtime-unverified unless report states otherwise) — cross-registered:
+
+- [x] **Shadow Map mode (G-R1 / vanilla P1 #5) IMPLEMENTED** — single-cascade sun shadow map + shadow style resolver (`shadowStyle`), vehicle caster; resolves mode 3 to Map. Report: `docs/reports/shadow-system-mcla-rage.md`. (Spec closure: `docs/reports/spec-docs-correlation.md` §4b.)
+- [x] **Distance fog vanilla match** — hybrid vanilla-linear/Koschmieder curve. Report: `docs/reports/fog-vanilla-match.md` (builds on `distance-fog.md`). Vanilla-gap row #1 annotated fixed.
+- [x] **Smog restore** — code complete. Report: `docs/reports/smog-restore.md`. Vanilla-gap annotated fixed.
+- [x] **Yellow/drab foliage (PostGrade)** — hue-preserving luma grade. Reports: `docs/reports/yellow-foliage-drab.md`, `docs/reports/saturation-parity.md`.
+- [x] **Vehicle presets/MCLA styles** — vehicle style resolver/presets. Report: `docs/reports/vehicle-presets-mcla.md` (see also `vehicle-unification.md`).
+- [x] **Menu parity + GTA V-style overlay** — missing rows surfaced. Report: `docs/reports/menu-parity-gtav.md`.
+- [x] **INI slimming** — fix-key purge (QOL/FEATURE kept). Report: `docs/reports/ini-slimming.md`.
+- [x] **Corona/shield refactor** — analysis+tidy. Report: `docs/reports/corona-shield-refactor.md`.
+- [x] **Shadow shading parity** — report: `docs/reports/shadow-shading-parity.md`.
+- [x] **Spec/docs correlation** — render half + verified G-R1–G-R6 closures recorded: `docs/reports/spec-docs-correlation.md`.
+- [x] **Vanilla feature-gap survey** annotated with fixed statuses: `docs/reports/vanilla-feature-gaps.md`.
+
+Still open / verify: runtime captures for fog/smog/shadow-map; G-R2/G-R3/G-R4/G-R5 remain documented truth (not code-fixed here) — see spec-docs-correlation §4b.

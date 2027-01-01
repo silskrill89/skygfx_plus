@@ -367,11 +367,8 @@ CPlantMgr_Initialise(void)
 		config ? (int)config->ps2ModulateGrass : -1,
 		config ? (int)config->dualPassGrass : -1);
 
-	// grassInstancing: port of the source gate only. In the source lineage
-	// CGrassInstancer::SetEnabled writes a static bool with ZERO readers, so
-	// the key is inert there too; honor it explicitly so it is not silently
-	// ignored, but there is nothing to enable in this tree either.
-	if(config && config->grassInstancing)
-		dbglog("grassInstancing=1 (inert: zero readers in the source lineage)");
+	// grassInstancing purged (INI slimming, docs/reports/ini-slimming.md):
+	// dead key — zero readers in this tree and in the source lineage; gate
+	// removed.
 	return ret;
 }

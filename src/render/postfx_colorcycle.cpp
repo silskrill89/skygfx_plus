@@ -13,6 +13,7 @@
 #include "ModuleList.hpp"
 #include "postfx.h"
 #include "postfx_internal.h"
+#include "atmos_system.h"
 
 // Colorcycle stuff, partly taken from NTAuthority...at least originally
 
@@ -94,6 +95,18 @@ Colorcycle::Update(GradeColorset *colorset)
 	curHour = timecycleHours[curHourSel];
 	nextHour = timecycleHours[curHourSel+1];
 	timeInterp = (time - curHour) / (float)(nextHour - curHour);
+	// ToD parity (night-anchored): deep night (00:00-05:00 bucket endpoint 0,
+	// and 23:00-00:00 approaching it) is the golden reference. The evening
+	// buckets (19->20 sunset, 20->22 dusk, 22->24 early night) used linear
+	// interpolation, so 23:00 was only 50% toward the midnight grade and the
+	// dusk/early-evening look lagged behind. Ease-out (quadratic) biases these
+	// buckets toward their night-side endpoint so the deep-night grade arrives
+	// smoothly by ~23:00 and holds through 23-05. Endpoints are preserved
+	// (interp 0->0, 1->1) so 00:00/05:00/19:00/20:00/22:00 values are unchanged;
+	// deep-night 23-05 stays anchored to the midnight bucket.
+	if(curHourSel >= 5 && curHourSel <= 7){
+		timeInterp = 1.0f - (1.0f - timeInterp) * (1.0f - timeInterp);
+	}
 	invTimeInterp = 1.0f - timeInterp;
 	weatherInterp = CWeather__InterpolationValue;
 	invWeatherInterp = 1.0f - weatherInterp;
@@ -102,7 +115,29 @@ Colorcycle::Update(GradeColorset *colorset)
 	GradeColorset curnew(curHourSel, CWeather__NewWeatherType);
 	GradeColorset nextnew(nextHourSel, CWeather__NewWeatherType);
 
-	// Skipping smog weather handling
+	// Vanilla smog restore (gta-reversed TimeCycle.cpp:308,317-343): weathers
+	// 2/3 blend their row toward the clean twin (2->0, 3->1) by
+	// f = clamp((camZ - 20) / 200, 0, 1). Membership, altitude factor and the
+	// clean-twin map come from the ONE atmosphere resolver (atmos_system.h).
+	{
+		AtmosFrame at;
+		Atmos_Resolve(at);
+		const float smogF = at.ccSmogCleanW;	// 0 at <=20 m .. 1 at >=220 m
+		const float invF = 1.0f - smogF;
+		if(Atmos_IsSmogWeather(at.oldW)){
+			const int clean = Atmos_SmogCleanTwin(at.oldW);
+			GradeColorset cset(curHourSel, clean), nset(nextHourSel, clean);
+			curold.Interpolate(&curold, &cset, invF, smogF);
+			nextold.Interpolate(&nextold, &nset, invF, smogF);
+		}
+		if(Atmos_IsSmogWeather(at.newW)){
+			const int clean = Atmos_SmogCleanTwin(at.newW);
+			GradeColorset cset(curHourSel, clean), nset(nextHourSel, clean);
+			curnew.Interpolate(&curnew, &cset, invF, smogF);
+			nextnew.Interpolate(&nextnew, &nset, invF, smogF);
+		}
+	}
+
 	GradeColorset oldInterp, newInterp;
 	oldInterp.Interpolate(&curold, &nextold, invTimeInterp, timeInterp);
 	newInterp.Interpolate(&curnew, &nextnew, invTimeInterp, timeInterp);

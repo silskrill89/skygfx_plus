@@ -9,7 +9,8 @@
 // Apply sun config multipliers to m_CurrentColours.
 // Called every frame from RenderScene_hook, after CTimeCycle::Update()
 // but before any rendering reads the values.
-// Runs unconditionally — no weather blend or alt-timecyc checks.
+// Runs unconditionally — no weather blend checks (the exp-19 alt-timecyc
+// path was removed; see docs/reports/atmosphere-unification.md).
 // This is the SINGLE owner of the sun intensity knobs: Weather_Update must
 // not scale them as well or the effect is applied twice per frame.
 // ============================================================

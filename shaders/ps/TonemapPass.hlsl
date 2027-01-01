@@ -7,6 +7,12 @@
 //
 // Reads graded linear HDR from pRasterFrontBuffer, outputs gamma-corrected LDR.
 //
+// c4 = vignetteParams {strength, invU, invV, aspect} - the vignette-shaped
+//      darkening (shaders/include/VignetteCommon.hlsli): clean inscribed
+//      circle touching the top and bottom edges, smoothstep falloff to the
+//      corners. Uploaded by postfx_colourfilter_modern.cpp before this draw;
+//      strength 0 = bit-exact identity. (docs/reports/vignette-darkening.md)
+//
 // c5 = tonemapParams (timecycle COLOUR + exposure bias):
 //   x = exposure bias (brightness slider × carcols × sun dampening × garage dampen)
 //   y = toeStrength (postfx.cpp clamps to [0.18, 0.55]; higher = tighter toe =
@@ -63,6 +69,12 @@
 
 uniform sampler2D tex : register(s0);
 uniform sampler2D lumTex : register(s1);
+// c4 = vignetteParams {strength, invU, invV, aspect} - the vignette-shaped
+// darkening (shaders/include/VignetteCommon.hlsli): clean inscribed circle
+// touching top+bottom, smoothstep falloff to the corners. Uploaded by
+// postfx_colourfilter_modern.cpp right before this draw; strength 0 =
+// bit-exact identity (off), and the mask is 0 inside the clean circle.
+uniform float4 vignetteParams : register(c4);
 uniform float4 tonemapParams : register(c5);
 uniform float4 gradeParams : register(c6);
 uniform float4 blackLiftParams : register(c7);
@@ -120,7 +132,10 @@ float4 main(PS_INPUT IN) : COLOR
 	// Intensity scales with scene luminance — dark scenes get gentler grading.
 	// sceneLuma is the MEASURED frame luminance when auto-exposure is on and
 	// the measurement is valid, otherwise the timecycle value (c5.z).
-	c = PostGrade(c, sceneLuma, gradeParams);
+	// hueOp 0.0 + chromaSat 1.0: this entry IS operator 0 (Hable), so it must
+	// stay on the original per-channel path byte-for-byte - the hue-preserving
+	// levels branch is operator-2-only (TonemapLUT passes opParams.x == 2.0).
+	c = PostGrade(c, sceneLuma, gradeParams, 0.0f, 1.0f);
 
 	// Filmic color grading: warm shadows, warm highlights, mid-tone saturation,
 	// highlight desaturation — matches Xbox SA press kit rendering intent
@@ -129,6 +144,12 @@ float4 main(PS_INPUT IN) : COLOR
 	// Black-level lift: preserve deep shadow detail without a gray veil.
 	// Small constant (0.015-0.02) only affects near-black; midtones untouched.
 	c = c * (1.0f - blackLiftParams.x) + blackLiftParams.x;
+
+	// Vignette-shaped darkening (the ONE darkening shaper): clean inscribed
+	// circle = zero darkening, smoothstep falloff to the corners. Shared stage
+	// in Tonemap.hlsli -> VignetteCommon.hlsli; placed before the pivot curve
+	// so the output dither keeps its exact amplitude.
+	c = Tonemap_VignetteDarkening(c, IN.texcoord0, vignetteParams);
 
 	// User pivot curve — final OUTPUT stage (after black lift). Identity
 	// (bit-exact passthrough) when both intensities are 0 (the default).

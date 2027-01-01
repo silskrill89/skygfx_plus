@@ -549,28 +549,8 @@ InjectDelayedPatches()
 	InjectHook(0x711D95, &FX::GetFxQuality_stencil);
 	InjectHook(0x70F9B8, &FX::GetFxQuality_stencil);
 
-	if(fixPcCarLight){
-		// Verified mov-dword immediates: 0.25f on the first three, 0.75f on
-		// the next three; zeroing the immediate removes the PC light-mute.
-		static const BYTE kMuteQuarter[4] = { 0x00, 0x00, 0x80, 0x3E };	// 0.25f
-		static const BYTE kMuteThreeQuarter[4] = { 0x00, 0x00, 0x40, 0x3F };	// 0.75f
-		static const DWORD kMuteQuarterSites[3] = { 0x5D88D1, 0x5D88DB, 0x5D88E5 };
-		static const DWORD kMuteThreeQuarterSites[3] = { 0x5D88F9, 0x5D8903, 0x5D890D };
-		int mutePatched = 0;
-		for(int i = 0; i < 3; i++){
-			if(VerifySiteBytes(kMuteQuarterSites[i] + 6, kMuteQuarter, sizeof(kMuteQuarter), "site_fixPcCarLight_quarter")){
-				Patch<uint>(kMuteQuarterSites[i] + 6, 0);
-				mutePatched++;
-			}
-		}
-		for(int i = 0; i < 3; i++){
-			if(VerifySiteBytes(kMuteThreeQuarterSites[i] + 6, kMuteThreeQuarter, sizeof(kMuteThreeQuarter), "site_fixPcCarLight_threequarter")){
-				Patch<uint>(kMuteThreeQuarterSites[i] + 6, 0);
-				mutePatched++;
-			}
-		}
-		dbglog("[fixPcCarLight] mute immediates patched %d/6", mutePatched);
-	}
+	// fixPcCarLight purged (INI slimming, docs/reports/ini-slimming.md): the
+	// PC light-mute patch is baked OFF (shipped default) — branch removed.
 
 	if(disableClouds) InjectHook(0x714145, 0x71422A, PATCH_JUMP);
 	// CClouds::Render: wrap BOTH call sites (the mirror-skipping one at
@@ -587,7 +567,7 @@ InjectDelayedPatches()
 	// rectangles. Restore canonical stage-0 before the original runs.
 	InterceptCall(&CClouds__RenderBottomFromHeight_orig, CClouds__RenderBottomFromHeight_hygiene, 0x53E121);
 	dbglog("  HOOK: CClouds::RenderBottomFromHeight hygiene -> 0x53E121");
-	if(disableGamma) InjectHook(0x74721C, 0x7472F3, PATCH_JUMP);
+	// disableGamma purged (INI slimming): baked OFF (shipped default).
 	if(iCanHasNeoDrops) hookWaterDrops();
 	if(iCanHasSunGlare) InjectHook(0x6ABCFD, doglare, PATCH_JUMP);
 
@@ -601,31 +581,9 @@ InjectDelayedPatches()
 	// Shadows_LegacyActive() and called here at the old inline position.
 	Shadows_InstallLegacyFixes();
 
-	if(privateHooks){
-		static const char *loadsc0 = "loadsc0";
-		static const BYTE kLoadscPush[5] = { 0x68, 0xD8, 0x6C, 0x86, 0x00 };	// push 0x866CD8
-		// Vanilla bytes of the 0x748AA8..0x748AE7 block (63 bytes) that is
-		// NOP'd away; byte-verified so a drifted/other-modded block is left
-		// intact and reported instead of being overwritten blindly.
-		static const BYTE kPrivateHookBlock[63] = {
-			0x53, 0x57, 0xE8, 0x01, 0x76, 0xE4, 0xFF, 0x57, 0x57, 0xE8, 0xFA, 0x77,
-			0xE4, 0xFF, 0xE8, 0xA5, 0x7D, 0xE4, 0xFF, 0xE8, 0xD0, 0x7E, 0xE4, 0xFF,
-			0x53, 0xE8, 0x4A, 0x74, 0xE4, 0xFF, 0x57, 0x57, 0xE8, 0xE3, 0x75, 0xE4,
-			0xFF, 0x57, 0x57, 0xE8, 0xDC, 0x77, 0xE4, 0xFF, 0xE8, 0x87, 0x7D, 0xE4,
-			0xFF, 0xE8, 0xB2, 0x7E, 0xE4, 0xFF, 0x53, 0xE8, 0x2C, 0x74, 0xE4, 0xFF,
-			0x83, 0xC4, 0x28
-		};
-		int loadscApplied = 0, blockApplied = 0;
-		if(VerifySiteBytes(0x5901BD, kLoadscPush, sizeof(kLoadscPush), "site_5901BD_loadsc")){
-			Patch(0x5901BD + 1, loadsc0);
-			loadscApplied = 1;
-		}
-		if(VerifySiteBytes(0x748AA8, kPrivateHookBlock, sizeof(kPrivateHookBlock), "site_748AA8_block")){
-			Nop(0x748AA8, 0x748AE7-0x748AA8);
-			blockApplied = 1;
-		}
-		dbglog("[privateHooks] loadsc=%d blockNop=%d", loadscApplied, blockApplied);
-	}
+	// privateHooks purged (INI slimming, docs/reports/ini-slimming.md): the
+	// loadsc-string swap + 0x748AA8 NOP block are baked OFF (shipped default)
+	// — branch removed.
 
 	// Inject SkyGFX settings into native pause menu
 	// DISABLED: conflicts with MoonLoader's D3D9 hook (d3dhook::originalD3DDevice9 assertion)

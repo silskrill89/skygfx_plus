@@ -1,6 +1,6 @@
 // weather_internal.h - shared contract between the weather translation units.
-// Split out of weather.cpp: entry/float views of a timecyc entry plus the
-// helpers now called across files. No state is owned here.
+// Split out of weather.cpp: entry views of a timecyc entry plus the helpers
+// called across files. No state is owned here.
 
 #pragma once
 
@@ -9,8 +9,13 @@
 // These are the static arrays that CTimeCycle::Initialise() fills
 // ============================================================
 
-// We store our own copy of the alternate timecyc data
-// Format matches CTimeCycle static arrays exactly
+// Mod-side copy of the game dir data\timecyc.dat (the SAME file the engine
+// loads - vanilla or whatever timecyc is installed). Kept ONLY because the
+// timecyc "Dir" column has no CColourSet slot: CTimeCycle drops it, so
+// Weather_ApplyDirColumn restores it from this parse. Every other timecycle
+// value is read from the engine's CTimeCycle__m_CurrentColours (source of
+// truth; the engine already applies the vanilla smog altitude blend).
+// The exp-19 weathers2.dat set-2 copy (g_altTimecyc) was removed.
 
 struct TimecycEntry {
 	unsigned char ambR, ambG, ambB;
@@ -43,8 +48,7 @@ struct TimecycEntry {
 //                  m_fIllumination * 255/256 * CCoronas::LightsMult
 //                  (CTimeCycle::SetLightsWithTimeOfDayColour).
 // No existing Config value expresses this (usePCTimecyc is the PS2->PC colour
-// space, altTimecycEnable picks the timecyc file), so it is a documented
-// constant. To make it INI-selectable:
+// space, unrelated), so it is a documented constant. To make it INI-selectable:
 //   skygfx.h : int sunLightFromDirColumn;   // in struct Config
 //   main.cpp : c->sunLightFromDirColumn = readint(cfg.get("SkyGfx",
 //              "sunLightFromDirColumn", ""), 0);
@@ -53,26 +57,11 @@ struct TimecycEntry {
 #define WX_SUNLIGHT_SOURCE_ILLUMINATION 1
 static const int WX_SUNLIGHT_SOURCE = WX_SUNLIGHT_SOURCE_DIR_COLUMN;
 
-// Float view of the TimecycEntry fields consumed by Weather_Update. The
-// alternate timecyc is interpolated between the current and next hour slot,
-// so the values can no longer stay in the entry's integer types.
-struct TimecycF {
-	float ambR, ambG, ambB;
-	float dirR, dirG, dirB;
-	float skyTopR, skyTopG, skyTopB;
-	float skyBotR, skyBotG, skyBotB;
-	float sunCoreR, sunCoreG, sunCoreB;
-	float sunCoronaR, sunCoronaG, sunCoronaB;
-	float fogSt;
-	float lowCloudsR, lowCloudsG, lowCloudsB;
-};
-// Timecyc data: set 2 = weathers2.dat, set 1 = data\timecyc.dat (vanilla).
-extern TimecycEntry g_altTimecyc[184];
+// Timecyc data: the game dir data\timecyc.dat (vanilla or installed mod).
 extern TimecycEntry g_baseTimecyc[184];
 
 // weather_timecyc.cpp
 bool ParseTimecycFile(const char *path, TimecycEntry *dst);
-void InterpTimecycEntry(int weather, int curSlot, int nextSlot, float timeInterp, TimecycF &out);
 
 // weather_dir.cpp
 extern bool g_dirAppliedOnce;

@@ -350,6 +350,17 @@ void FxFramePass(void *ps, IDirect3DTexture9 *src1, IDirect3DTexture9 *src2,
 	FxSaveDepthState(&depth);
 	__try {
 	dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+	// Defensive: a leaked half/quarter-res viewport from a prior pass would
+	// clip this full-screen camera-RT draw and leave a horizontal (and/or
+	// vertical) seam at the viewport boundary (timecycle-coloured line when
+	// the pass blends fog/grade; 2027-01 seam report). Force full camera size.
+	{
+		int fxW = 0, fxH = 0;
+		if(GetScreenSize(&fxW, &fxH) && fxW > 0 && fxH > 0){
+			D3DVIEWPORT9 fullVP = { 0, 0, (DWORD)fxW, (DWORD)fxH, 0.0f, 1.0f };
+			dev->SetViewport(&fullVP);
+		}
+	}
 	CPostEffects::ImmediateModeRenderStatesStore();
 	CPostEffects::ImmediateModeRenderStatesSet();
 	FxProfileFullscreenPass(&depth);

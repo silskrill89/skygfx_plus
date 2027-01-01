@@ -34,8 +34,9 @@ void* ededConstruct(void* object, RwInt32 offsetInObject, RwInt32)
 {
 	if (object == NULL || offsetInObject <= 0)
 		return object;
-	if (forceWindShader) *RWPLUGINOFFSET(RwUInt32, object, offsetInObject) = DefinedVertexShader::WIND;
-	else *RWPLUGINOFFSET(RwUInt32, object, offsetInObject) = DefinedVertexShader::DEFAULT;
+	// forceWindShader purged (INI slimming): baked OFF (shipped default) —
+	// the slot stays DEFAULT, exactly like a live INI with 0.
+	*RWPLUGINOFFSET(RwUInt32, object, offsetInObject) = DefinedVertexShader::DEFAULT;
 	return object;
 }
 

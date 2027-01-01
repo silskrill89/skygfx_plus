@@ -86,7 +86,7 @@ enum MenuRowEditKind {
 enum {
 	MENUCORE_KIND_COUNT          = 12,	// RowKind values (RK_BOOL..RK_INIINT)
 	MENUCORE_GATE_COUNT          = 24,	// RowGate bits (RG_COLORFILTER..RG_SHADOW_OFF)
-	MENUCORE_STEP_OVERRIDE_COUNT = 16	// 6 float + 10 int per-key steps
+	MENUCORE_STEP_OVERRIDE_COUNT = 21	// 11 float + 10 int per-key steps
 };
 
 // Forward declaration only: callers pass the live Config pointer; the core

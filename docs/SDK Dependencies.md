@@ -91,8 +91,13 @@ All hooks target GTA SA v1.0 US (steam/retail executable). Hook methods:
 - Use `InterceptCall` over `InjectHook` where possible (safer, chains properly)
 - All hooks installed in `DllMain` → `DelayedInit` → specific `hook*()` functions
 
-## MoonLoader / Lua (Planned)
+## MoonLoader / Lua (runtime probe SHIPPED; the Lua-side script is still planned)
 
+- **Code side (live):** `main_hooks.cpp:435-455` probes `MoonLoader.asi` at startup
+  (`g_hasMoonLoader`, `main.cpp:33`); when present it **skips** the `InitialiseGame` intercept
+  (`0x748CFB`) and installs deferred hooks immediately (MoonLoader owns that call). Log lines:
+  `DETECT: MoonLoader` / `SKIP: InitialiseGame`.
+- **Lua side (planned):** TransFender replacement script, shipped optionally.
 - **MoonLoader**: Lua scripting runtime for GTA SA
 - **Purpose**: TransFender replacement script (extra wheels, spoilers via clump manipulation)
 - **Packaging**: Shipped as optional .lua file; game runs normally without it

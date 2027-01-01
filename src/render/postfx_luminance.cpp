@@ -37,6 +37,26 @@
 // Set for exactly one ColourFilter_Modern call from the bypass path.
 bool s_tonemapIdentityGrade = false;
 
+// === DARKENING-DISABLE kill switch (docs/reports/darkening-disable.md) ======
+// ONE switch for every scene-luminance-driven darkening path in normal
+// gameplay (user directive 2027-01-01: "turn it off completely" while driving
+// around Los Santos - the live log shows the zone ease flapping shelter <->
+// exterior 12x in 57 s and [Contrast] range amt snapping 0.00 -> 0.98 in
+// 364 ms at a garage exit). When true:
+//   * postfx_colourfilter_modern.cpp: zone detection + cfZoneEase dwell/ramp,
+//     the dark-zone latch, the shelter dampen (garageDampen 0.65x), the
+//     asymmetric sceneLuma slew, the CPU eye-adapt ease state machine and the
+//     frame-adaptive (auto=1) exposure path are all unreachable;
+//   * this file: HystereticAdaptSpeed / DtNormalizedAdaptSpeed /
+//     ComputeCEAdaptSpeeds / RunFrameExposure are no-ops, so the 8x8 measure +
+//     1x1 adapt passes never run and no [LumAudit]/[Tonemap] dt-adapt receipt
+//     fires;
+//   * the contrast levels-stretch is the HLSL mirror kTonemapRangeKill
+//     (shaders/include/Tonemap.hlsli) - flip both together.
+// Set to false and the exact previous code paths run again (the full design is
+// kept in docs/reports/darkening-disable.md for a future re-enable).
+extern const bool kSceneAdaptKillSwitch = true;
+
 
 // --- Unified tonemap: frame-adaptive exposure resources ---
 // 8x8 luminance measure target + two 1x1 temporal eye-adaptation targets.
@@ -437,6 +457,8 @@ int AdaptDirection(float exposureEstimate)
 // Returns the adapt speed to use for THIS frame's adapt pass.
 float HystereticAdaptSpeed(float adaptSpeed, float exposureEstimate)
 {
+	if(kSceneAdaptKillSwitch)
+		return 0.0f;	// DARKENING-DISABLE: eye-adapt speed path is dead
 	float speed = max(0.01f, min(1.0f, adaptSpeed));
 	// dir > 0 = estimate rising = image brightening = DARK adaptation -> slow.
 	// (R1-A: was `dir < 0`, i.e. it halved the LIGHT direction - reversed.)
@@ -501,6 +523,8 @@ float FxFrameDtSeconds(void)
 
 float DtNormalizedAdaptSpeed(float adaptSpeed, float exposureEstimate, float dtSec)
 {
+	if(kSceneAdaptKillSwitch)
+		return 0.0f;	// DARKENING-DISABLE: eye-adapt speed path is dead
 	int dir = AdaptDirection(exposureEstimate);
 	// s == 1 would make ln(0) = -inf: cap at 0.99 (the legacy clamp's 1.0 is
 	// an instant-snap EMA; 0.99 is the same snap to within 1%).
@@ -535,6 +559,13 @@ void ComputeCEAdaptSpeeds(float adaptSpeed, float exposureEstimate, float dtSec,
                           float *outEye, float *outRange)
 {
 	float eye = 0.0f, range = 0.0f;
+	if(kSceneAdaptKillSwitch){
+		// DARKENING-DISABLE: frame-adaptive eye adaptation is OFF - no rates,
+		// no [Tonemap] dt-adapt CE receipt (log proves nothing fires).
+		if(outEye) *outEye = 0.0f;
+		if(outRange) *outRange = 0.0f;
+		return;
+	}
 	float dt = max(dtSec, 0.0f);
 	if(dt > 0.0f){
 		int dir = AdaptDirection(exposureEstimate);
@@ -568,6 +599,8 @@ void ComputeCEAdaptSpeeds(float adaptSpeed, float exposureEstimate, float dtSec,
 // eyeSpeed/rangeSpeed are dt-normalized factors [0,1] (CE: 1-exp(-rate*dt)).
 IDirect3DTexture9 *RunFrameExposure(float eyeSpeed, float rangeSpeed)
 {
+	if(kSceneAdaptKillSwitch)
+		return NULL;	// DARKENING-DISABLE: no measure/adapt pass, no [LumAudit]
 	if(!EnsureLuminanceTargets())
 		return NULL;
 

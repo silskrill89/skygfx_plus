@@ -184,10 +184,9 @@ spriteWindowCloseResync(bool batchDrawn)
 	// canonical state push (vanilla flush leaves state as it drew it).
 	if(lf_win())
 		return;
-	// INI spriteFlushShield (default 1 = ON): 0 clears the window flags only
-	// and skips the canonical push (bisect lever, source :1390).
-	if(config && !config->spriteFlushShield)
-		return;
+	// BAKED (corona-shield refactor): the old `spriteFlushShield` fix-node
+	// early-out is gone - the canonical push below always runs (default-1
+	// behaviour); the INI key is accepted-and-ignored (INI-slimming lane shim).
 	if(!d3d9device)
 		return;
 	// The canonical state push belongs to whichever consumer runs NEXT. When
@@ -1471,8 +1470,9 @@ SpriteFlushIndexedDraw_hook(int primType, void *verts, int nverts,
 	// this draw carries an undrained batch; the flush's second draw site
 	// (after the reset) and empty flushes add ZERO state ops.
 	const int spriteBatch = *(const int *)0xC6A158;
-	const bool shield = (spriteBatch > 0 && d3d9device &&
-	                     (!config || config->spriteFlushShield));
+	// BAKED (corona-shield refactor): the old `spriteFlushShield` fix-node
+	// leg is gone - a non-empty batch with a device always takes the shield.
+	const bool shield = (spriteBatch > 0 && d3d9device);
 	// Caller attribution (task: name the producer/exe flush caller of every
 	// 0x70CF20 batch). _ReturnAddress() is the hook's own return into 0x70CF20
 	// (0x70CF67 / 0x70CFA0); the upward stack scan finds the exe caller
@@ -1883,8 +1883,8 @@ PostFxFlush_701FE9_hook(int primType, void *verts, int nverts,
 	// caller's post-call reset at 0x701FF9 - the same producer-ownership test
 	// the 0x70CF20 gate uses (the counter is not the shared 0xC6A158).
 	const int batch = *(const int *)0xC4B950;
-	const bool shield = (batch > 0 && d3d9device &&
-	                     (!config || config->spriteFlushShield));
+	// BAKED (corona-shield refactor): was gated on spriteFlushShield (default 1).
+	const bool shield = (batch > 0 && d3d9device);
 	// [FlushDraw] snapshot for this family (throttled 2 s, reads only).
 	postFx701FE9FlushDrawProbe(primType, verts, nverts, indices, nindices,
 	                           batch, shield ? 1 : 0);

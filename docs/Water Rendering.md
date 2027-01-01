@@ -10,6 +10,12 @@ Procedural PBR water rendering with parallax occlusion mapping and refraction. I
 
 **VS**: `Water_VS.hlsl` | **PS**: `Water_Parallax.hlsl`
 
+**Style selector (added to this doc 2026-12-31):** the INI key `waterStyle` (0-3) picks one of
+four entry points in `Water_Parallax.hlsl` (`:6-9`): `main_xbox` → `Water_Parallax.cso`,
+`main_iv` → `Water_IV.cso`, `main_v` → `Water_V.cso`, `main_gta5` → `Water_GTA5.cso`
+(`IDR_WATER_GTA5`, built via `fast_build.py` multi_entry, variant rows
+`shader_variants.cpp:87-90`). See `docs/reports/spec-docs-correlation.md` RS2.
+
 Fully procedural normals — no normal map texture dependencies. Uses Gerstner wave simulation for wave shape.
 
 ### Features

@@ -256,6 +256,31 @@ static bool FpGetSceneCameraMatrices(D3DMATRIX *viewMat, D3DMATRIX *projMat)
 	return true;
 }
 
+// ---- cluster/forward-plus per-light shadow tier (shadow overhaul lane) ----
+// Stored by the shadow resolver (shadow_system.cpp via
+// Shadows_ConfigureFromIni); no consumer reads it yet - see forwardplus.h for
+// the tier design (docs/reports/shadow-system-mcla-rage.md section 4). POD
+// only, no device work: the stencil drive (tier 1) and any per-light map
+// (tier 2) land later behind this switch.
+static int s_fpShadowTier = 0;
+
+int ForwardPlus_ShadowTier(void)
+{
+	return s_fpShadowTier;
+}
+
+void ForwardPlus_SetShadowTier(int tier)
+{
+	if(tier < 0) tier = 0;
+	if(tier > 2) tier = 2;
+	if(tier == s_fpShadowTier)
+		return;
+	s_fpShadowTier = tier;
+	// Bounded: one line per change (a reload storm cannot flood the log).
+	dbglog("[ForwardPlus] shadow tier -> %d (stub: no per-light shadow consumer yet)",
+	       s_fpShadowTier);
+}
+
 // Main entry point — call each frame before rendering
 void ForwardPlus_CullAndUpload(void)
 {

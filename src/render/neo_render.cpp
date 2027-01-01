@@ -158,15 +158,19 @@ CarPipe::ShaderSetup(RpAtomic *atomic)
 	RwD3D9SetVertexShaderConstant(LOC_eye, eyePos, 1);
 
 	// Use shared timecycle ambient (single source of truth for all pipelines)
-	extern bool CCullZones__PlayerNoRain(void);
 	extern int* CGame__currArea;
 	bool isInterior = (CGame__currArea != NULL && *CGame__currArea != 0);
-	bool isSheltered = CCullZones__PlayerNoRain() && !isInterior;
+	// vehicle-lamp-lighting (darkening-disable.md §2.7 residual 2): the
+	// position-dependent NO_RAIN darkening class is KILLED. isSheltered used
+	// CCullZones::PlayerNoRain() (tunnels/awnings/bridges/garages) to multiply
+	// the CAR_NEO vehicle ambient by 0.55 - cars dimmed under cover while the
+	// road/peds kept full light. Neutralised: false, dampening deleted, the
+	// predicate is no longer called here (same ambient law as the PBR path).
+	const bool isSheltered = false;
+	(void)isInterior;
 	RwRGBAReal tcAmbient = GetTimecycleAmbient();
 	if(isSheltered){
-		tcAmbient.red *= 0.55f;
-		tcAmbient.green *= 0.55f;
-		tcAmbient.blue *= 0.55f;
+		// KILLED: was ambient x0.55 inside NO_RAIN volumes.
 	}
 
 	// Finite gate on the timecycle ambient (NaN -> 0 channel; the ambient

@@ -115,10 +115,11 @@ void DrawSSAO_Overhaul(void)
 	// leaked the COM reference.
 	IDirect3DSurface9 *volatile aoRT = NULL;
 	// State captured before the guarded span and replayed on both exits:
-	// PS c0-c4, the raw sampler states the passes overwrite (stage 0-6 address
+	// PS c0-c6 (c5/c6 = the lighting-aware gate constants, 2026-12-31), the
+	// raw sampler states the passes overwrite (stage 0-6 address
 	// modes, stage 5/6 point min/mag), and the scissor enable (disabled for
 	// the whole sub-chain; a live scissor would clip the quarter/full quads).
-	float savedPS[20];
+	float savedPS[28];
 	bool psConstSaved = false;
 	DWORD savedSampU[7], savedSampV[7];
 	DWORD savedSamp56Min[2] = { D3DTEXF_LINEAR, D3DTEXF_LINEAR };
@@ -131,7 +132,7 @@ void DrawSSAO_Overhaul(void)
 		savedSampV[s] = D3DTADDRESS_WRAP;
 	}
 	if(dev){
-		psConstSaved = SUCCEEDED(dev->GetPixelShaderConstantF(0, savedPS, 5));
+		psConstSaved = SUCCEEDED(dev->GetPixelShaderConstantF(0, savedPS, 7));
 		scissorSaved = SUCCEEDED(dev->GetRenderState(D3DRS_SCISSORTESTENABLE, &savedScissor));
 		samplerSaved = true;
 		for(int s = 0; s < 7; s++){
@@ -245,6 +246,66 @@ void DrawSSAO_Overhaul(void)
 		float temporalBlend = SsaoOvFiniteFloat(config->ssaoTemporalBlend) ? config->ssaoTemporalBlend : 0.1f;
 		if(temporalBlend < 0.0f) temporalBlend = 0.0f;
 		if(temporalBlend > 1.0f) temporalBlend = 1.0f;
+		// Lighting-aware integration params (2026-12-31). Same finite+bounds
+		// doctrine as the clamps above (main_config clamps identically).
+		float intensity = SsaoOvFiniteFloat(config->ssaoIntensity) ? config->ssaoIntensity : 0.60f;
+		if(intensity < 0.0f) intensity = 0.0f;
+		if(intensity > 1.0f) intensity = 1.0f;
+		float depthBias = SsaoOvFiniteFloat(config->ssaoBias) ? config->ssaoBias : 0.03f;
+		if(depthBias < 0.0f) depthBias = 0.0f;
+		if(depthBias > 0.5f) depthBias = 0.5f;
+		float lightGate = SsaoOvFiniteFloat(config->ssaoLightGate) ? config->ssaoLightGate : 0.85f;
+		if(lightGate < 0.0f) lightGate = 0.0f;
+		if(lightGate > 1.0f) lightGate = 1.0f;
+		int debugView = config->ssaoDebugView;
+		if(debugView < 0) debugView = 0;
+		if(debugView > 2) debugView = 2;
+		// Distance-fade band now config-driven (ssaoFadeStart/ssaoFadeEnd);
+		// kSsaoFadeStart/End are only the fallback for non-finite values.
+		float fadeStart = SsaoOvFiniteFloat(config->ssaoFadeStart) ? config->ssaoFadeStart : kSsaoFadeStart;
+		if(fadeStart < 10.0f) fadeStart = 10.0f;
+		if(fadeStart > 300.0f) fadeStart = 300.0f;
+		float fadeEnd = SsaoOvFiniteFloat(config->ssaoFadeEnd) ? config->ssaoFadeEnd : kSsaoFadeEnd;
+		if(fadeEnd < fadeStart + 1.0f) fadeEnd = fadeStart + 1.0f;
+		if(fadeEnd > 400.0f) fadeEnd = 400.0f;
+
+		// Direct-light direction for the AO gate (c5). World direction TOWARD
+		// the light is -pDirect's frame `at` (the same convention every PBR
+		// VS/PS uses: l = dot(N, -directDir), buildingPBRVS.hlsl:92/134). It
+		// is transformed into VIEW space with the camera LTM basis (right, up,
+		// at), matching GetViewPos's view-space axes (x right, y up, z forward)
+		// that SSAO_Temporal's normals live in. lightAmount (c5.w) is the
+		// light-available factor from the light's elevation above the horizon
+		// (smoothstep 0.02..0.15 of world +Z): 0 when no directional light is
+		// above the horizon (gate off -> AO applies as pure ambient AO), 1
+		// when it is. Direction-based (not pDirect->color), because the color
+		// field is re-written by the game's per-frame lighting pass and
+		// flickers between (1,1,1)/(0,0,0)/(0.32) inside one second (SysDump).
+		float lightView[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+		{
+			RwFrame *camFrameL = RwCameraGetFrame(Scene.camera);
+			RwMatrix *camLTM = camFrameL ? RwFrameGetLTM(camFrameL) : NULL;
+			RwFrame *lightFrame = pDirect ? RpLightGetFrame(pDirect) : NULL;
+			RwMatrix *lightLTM = lightFrame ? RwFrameGetLTM(lightFrame) : NULL;
+			if(camLTM && lightLTM){
+				float wx = -lightLTM->at.x, wy = -lightLTM->at.y, wz = -lightLTM->at.z;
+				float wl = sqrtf(wx*wx + wy*wy + wz*wz);
+				if(wl > 1e-4f){
+					wx /= wl; wy /= wl; wz /= wl;
+					float vx = wx*camLTM->right.x + wy*camLTM->right.y + wz*camLTM->right.z;
+					float vy = wx*camLTM->up.x + wy*camLTM->up.y + wz*camLTM->up.z;
+					float vz = wx*camLTM->at.x + wy*camLTM->at.y + wz*camLTM->at.z;
+					float vl = sqrtf(vx*vx + vy*vy + vz*vz);
+					if(vl > 1e-4f){ vx /= vl; vy /= vl; vz /= vl; }
+					// smoothstep(0.02, 0.15, wz): light above horizon -> gate on
+					float t = (wz - 0.02f) / 0.13f;
+					if(t < 0.0f) t = 0.0f;
+					if(t > 1.0f) t = 1.0f;
+					float lightAmt = t * t * (3.0f - 2.0f * t);
+					lightView[0] = vx; lightView[1] = vy; lightView[2] = vz; lightView[3] = lightAmt;
+				}
+			}
+		}
 		// SSAO_Temporal multiplies this by the QUARTER-res screenSize.xy, so
 		// 4/fullW yielded (4*qw/w)=1 noise tile. Use the quarter width so the
 		// noise tiles ~4x across the screen like SSAO.hlsl (which gets full dims).
@@ -365,13 +426,25 @@ void DrawSSAO_Overhaul(void)
 		// c3: distance-fade band {fadeStart, fadeEnd, 0, 0} (SSAO_Temporal
 		// register c3; no other pass in this span reads/writes c3). Uploaded
 		// here every frame so the shader has no independent constant source.
-		float c3Fade[4] = { kSsaoFadeStart, kSsaoFadeEnd, 0.0f, 0.0f };
+		float c3Fade[4] = { fadeStart, fadeEnd, 0.0f, 0.0f };
 		RwD3D9SetPixelShaderConstant(3, c3Fade, 1);
-		// Throttled receipt: confirms the band actually shipping to the shader
-		// (same 2s global throttle as the other ssao_* tags).
+		// c5: lightDirView {toward-light xyz (view space), lightAmount}
+		// c6: aoGateParams {lightGate, depthBias, intensity, debugView}
+		// Only the SSAO_Temporal pass reads c5/c6 (blur/upsample use c0-c2
+		// with their own uploads, which overwrite c0-c2 in this span - c5/c6
+		// stay untouched for the rest of the span).
+		RwD3D9SetPixelShaderConstant(5, lightView, 1);
+		float c6Gate[4] = { lightGate, depthBias, intensity, (float)debugView };
+		RwD3D9SetPixelShaderConstant(6, c6Gate, 1);
+		// Throttled receipt: confirms the band + lighting gate actually
+		// shipping to the shader (same 2s global throttle as the other
+		// ssao_* tags). maxGate = the gate factor a fully sun-facing pixel
+		// gets: AO = lerp(ao, 1, lightAmount * lightGate).
 		if(dbglog_throttle("ssao_fade"))
-			dbglog("[SSAO] distance fade band: viewZ %.0fm -> %.0fm (radius=%.2f power=%.2f temporal=%d)",
-				kSsaoFadeStart, kSsaoFadeEnd, radius, power, (int)temporalUseHistory);
+			dbglog("[SSAO] fade %.0f->%.0fm radius=%.2f power=%.2f temporal=%d | gate: sunView=(%.2f,%.2f,%.2f) lightAmt=%.2f lightGate=%.2f maxGate=%.2f intensity=%.2f bias=%.3f debug=%d",
+				fadeStart, fadeEnd, radius, power, (int)temporalUseHistory,
+				lightView[0], lightView[1], lightView[2], lightView[3],
+				lightGate, lightView[3] * lightGate, intensity, depthBias, debugView);
 
 		// Quarter-res RT needs quarter-sized white quad (colorfilterVerts are a
 		// 2048x2048 quad whose UVs would sample only a corner of the depth map).
@@ -562,12 +635,16 @@ void DrawSSAO_Overhaul(void)
 		// near-black AO readback — see ValidateSSAOOutput.
 		// =====================================================================
 		bool aoOk = upOk && ValidateSSAOOutput(aoRT);
+		// Debug view (ssaoDebugView, 2026-12-31): 2 = bypass (no composite and
+		// NOT a valid AO frame for radiosity), 1 = show the AO(+gate) buffer
+		// only (replace the scene), 0 = normal multiply onto the scene.
+		bool aoComposite = aoOk && debugView != 2;
 		if(dbglog_throttle("ssao_ov_comp"))
-			dbglog("[PostFX] DrawSSAO_Overhaul composite: raster=%p aoOk=%d",
-				g_ssaoOutputRaster, (int)aoOk);
+			dbglog("[PostFX] DrawSSAO_Overhaul composite: raster=%p aoOk=%d debug=%d",
+				g_ssaoOutputRaster, (int)aoOk, debugView);
 		if(aoRT){ aoRT->Release(); aoRT = NULL; }
 
-		if(aoOk){
+		if(aoComposite){
 			// Blend factors through the RW cache FIRST (RwIm2D re-emits cached
 			// states at draw time and would clobber raw-only D3D9 factors),
 			// then mirror them raw immediately before the draw — same contract
@@ -575,12 +652,22 @@ void DrawSSAO_Overhaul(void)
 			RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 			RwRenderStateSet(rwRENDERSTATETEXTURERASTER, g_ssaoOutputRaster);
 			RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-			RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDZERO);        // src factor dropped
-			RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDSRCCOLOR);   // dest x src = multiply
-			RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-			RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-			RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
-			RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
+			if(debugView == 1){
+				// AO-only debug view: src*1 + dest*0 = replace the frame.
+				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDONE);
+				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
+				RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+				RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+				RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+				RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+			}else{
+				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDZERO);        // src factor dropped
+				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDSRCCOLOR);   // dest x src = multiply
+				RwD3D9SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+				RwD3D9SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+				RwD3D9SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
+				RwD3D9SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
+			}
 
 			// White RT-sized quad — NOT colorfilterVerts (their emissiveColor is 0
 			// under COLORFILTER_MODERN, which modulates SSAO to black).
@@ -609,7 +696,7 @@ void DrawSSAO_Overhaul(void)
 			}
 		}
 		if(psConstSaved)
-			dev->SetPixelShaderConstantF(0, savedPS, 5);
+			dev->SetPixelShaderConstantF(0, savedPS, 7);
 		if(scissorSaved)
 			dev->SetRenderState(D3DRS_SCISSORTESTENABLE, savedScissor);
 		CPostEffects::ImmediateModeRenderStatesReStore();
@@ -629,12 +716,18 @@ void DrawSSAO_Overhaul(void)
 		// history either. Leaving index + validity untouched makes the retry
 		// deterministic - the same doctrine as the luma adapt A/B pair
 		// (RunFrameExposure).
-		if(aoOk){
+		if(aoComposite && debugView == 0){
 			g_ssaoFrameIndex = otherIdx;
 			g_ssaoHistoryValid = true;
 			// INTRO-FIX: this frame's AO output is composite-validated and
 			// current - radiosity may consume it (same-frame contract).
 			g_ssaoOutputFrameValid = true;
+		}else if(aoOk && debugView != 0){
+			// Debug views still advance the temporal history (the AO pass ran
+			// and produced a validated frame) but are NOT offered to other
+			// consumers as a composited AO frame.
+			g_ssaoFrameIndex = otherIdx;
+			g_ssaoHistoryValid = true;
 		}
 
 		if(dbglog_throttle("ssao_ov_done"))
@@ -692,7 +785,7 @@ void DrawSSAO_Overhaul(void)
 				}
 			}
 			if(psConstSaved)
-				dev->SetPixelShaderConstantF(0, savedPS, 5);
+				dev->SetPixelShaderConstantF(0, savedPS, 7);
 			if(scissorSaved)
 				dev->SetRenderState(D3DRS_SCISSORTESTENABLE, savedScissor);
 		}

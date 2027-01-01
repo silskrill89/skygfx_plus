@@ -5,6 +5,10 @@
 // Register contract (postfx.cpp CONTRACT ASSUMPTIONS - TonemapLUT row):
 //   s0 : scene (front buffer, graded linear HDR carried as 8-bit)
 //   s1 : lumTex (auto-exposure frame luminance; read only when c5.w >= 0.5)
+//   c4 : vignetteParams  {strength, invU, invV, aspect} - vignette-shaped
+//        darkening (shaders/include/VignetteCommon.hlsli), uploaded by
+//        postfx_colourfilter_modern.cpp before this draw (docs/reports/
+//        vignette-darkening.md). Same c4 contract as TonemapPass.hlsl.
 //   c5 : tonemapParams   {exposure, toeStrength, sceneLuma, autoExposureFlag}
 //   c6 : gradeParams     {brightness, contrast, lift, curveBlend}
 //   c7 : blackLiftParams {blackLift, minExposure, maxExposure, keyStrength}
@@ -54,6 +58,13 @@ uniform float4 gradeParams : register(c6);
 uniform float4 blackLiftParams : register(c7);
 uniform float4 curveParams : register(c8);
 uniform float4 opParams : register(c9);
+// c4 = vignetteParams {strength, invU, invV, aspect} - the vignette-shaped
+// darkening (shaders/include/VignetteCommon.hlsli): clean inscribed circle
+// touching top+bottom, smoothstep falloff to the corners. Uploaded by
+// postfx_colourfilter_modern.cpp right before this draw; strength 0 =
+// bit-exact identity (off), and the mask is 0 inside the clean circle.
+// (c4 was unbound for this draw before; c5-c9 are untouched.)
+uniform float4 vignetteParams : register(c4);
 
 #include "../include/Tonemap.hlsli"
 
@@ -398,11 +409,23 @@ float4 main(PS_INPUT IN) : COLOR
 
 	c = saturate(LinearToSRGB(c));
 
-	c = PostGrade(c, sceneLuma, gradeParams);
+	// Hue-preserving levels + saturation trim are OPERATOR-2-ONLY (ACES 2.0,
+	// the shipped default): hueOp is derived from c9.x so operators
+	// 0/1/3/4/5/6 keep the original per-channel PostGrade byte-for-byte.
+	// chromaSat rides c9.z (default 1.0 = neutral, uploaded by
+	// postfx_colourfilter_modern.cpp kChromaSaturation).
+	c = PostGrade(c, sceneLuma, gradeParams,
+	              (opParams.x == 2.0f) ? 1.0f : 0.0f, opParams.z);
 
 	c = FilmicGrading(c);
 
 	c = c * (1.0 - blackLiftParams.x) + blackLiftParams.x;
+
+	// Vignette-shaped darkening (the ONE darkening shaper): clean inscribed
+	// circle = zero darkening, smoothstep falloff to the corners. Shared stage
+	// in Tonemap.hlsli -> VignetteCommon.hlsli; placed before the pivot curve
+	// so the output dither keeps its exact amplitude.
+	c = Tonemap_VignetteDarkening(c, IN.texcoord0, vignetteParams);
 
 	// 1-LSB output dither, same stage/amplitude as TonemapPass.hlsl (added
 	// after the pivot gain; folded into its mad).

@@ -15,8 +15,16 @@
 //             (stale/black c5-c18 on buildings).
 //   anyNaN  : any uploaded light component was non-finite before sanitizing
 //   anyZero : any uploaded light colour or direction was exactly (0,0,0)
+//   pin     : [DirPin] mode at emit (main_lights.cpp Lights_DirPinMode):
+//             0 = no pin (legacyFaithful / none yet), 1 = cutscene canonical
+//             pin, 2 = gameplay pDirect colour pin. Appended field; all
+//             earlier fields keep their order and meaning (key=value parsers
+//             read by name, e.g. tools/intro_flash_check.py).
 // 1 s window (not DBGLOG_THROTTLE_MS = 2 s): bounded to one line per second.
 enum { PIPE_LIGHT_WINDOW_MS = 1000 };
+
+// [DirPin] mode (main_lights.cpp, non-static): 0/1/2 as documented above.
+extern int Lights_DirPinMode(void);
 
 static DWORD s_plStamp = 0;          // tick of last emit (0 = never)
 static int   s_plWndN = 0;           // light uploads in the current window
@@ -35,11 +43,11 @@ pipeLightsReceiptTick(void)
 		return; // nothing uploaded yet
 	if(s_plStamp != 0 && (DWORD)(now - s_plStamp) < (DWORD)PIPE_LIGHT_WINDOW_MS)
 		return;
-	dbglog("[PipeLights] n=%d dir0=(%.3f,%.3f,%.3f) col0=(%.3f,%.3f,%.3f) anyNaN=%d anyZero=%d",
+	dbglog("[PipeLights] n=%d dir0=(%.3f,%.3f,%.3f) col0=(%.3f,%.3f,%.3f) anyNaN=%d anyZero=%d pin=%d",
 		s_plWndN,
 		s_plLastDir[0], s_plLastDir[1], s_plLastDir[2],
 		s_plLastCol[0], s_plLastCol[1], s_plLastCol[2],
-		s_plWndNaN, s_plWndZero);
+		s_plWndNaN, s_plWndZero, Lights_DirPinMode());
 	s_plStamp = now ? now : 1u;
 	s_plWndN = 0;
 	s_plWndNaN = 0;

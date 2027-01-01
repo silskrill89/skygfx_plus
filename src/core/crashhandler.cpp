@@ -36,6 +36,7 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdio.h>
+#include <stdlib.h>   // atexit: clean-exit marker (C3)
 #include <stdint.h>
 #include <string.h>
 #include <intrin.h>
@@ -374,9 +375,20 @@ crashInstallWerBackup(void)
 	HKEY hKey = NULL;
 	LONG rc = RegCreateKeyExA(HKEY_LOCAL_MACHINE,
 		"SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\gta_sa.exe",
-		0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL);
+		0, NULL, 0, KEY_WRITE | KEY_QUERY_VALUE, NULL, &hKey, NULL);
 	if(rc != ERROR_SUCCESS)
 		return;   // silent: no admin rights, etc. — never abort
+
+	// Respect an existing DumpType: if the user (or tools/wer_localdumps.reg,
+	// C4 crash-proofing) already configured LocalDumps, do NOT overwrite —
+	// this backup used to force DumpType=1 on every elevated launch and
+	// silently downgraded a deliberate full-dump (2) setup.
+	DWORD existing = 0, sz = sizeof(existing), typ = 0;
+	if(RegQueryValueExA(hKey, "DumpType", NULL, &typ, (LPBYTE)&existing, &sz) == ERROR_SUCCESS
+	   && typ == REG_DWORD){
+		RegCloseKey(hKey);
+		return;   // configured on purpose — leave it exactly as-is
+	}
 
 	RegSetValueExA(hKey, "DumpFolder", 0, REG_EXPAND_SZ,
 		(const BYTE *)dir, (DWORD)(len + 1));   // +1 = NUL
@@ -384,6 +396,98 @@ crashInstallWerBackup(void)
 	RegSetValueExA(hKey, "DumpType", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
 	RegSetValueExA(hKey, "DumpMonitored", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
 	RegCloseKey(hKey);
+}
+
+// ------------------------------------------------------------
+// (4b) Clean-exit marker (C3, 2027-01-01)
+// ------------------------------------------------------------
+// A silent termination once left NO evidence at all: no SEH, no dump, no WER,
+// no handler line - the handler simply never ran. Any orderly end of the
+// process must leave a mark, so the marker below is registered on the CRT
+// atexit table from the static installer (no main.cpp edit). For this DLL
+// (static CRT, /MT) the atexit table runs from __crt_deinitialize during
+// DLL_PROCESS_DETACH, i.e. AFTER main.cpp's detach teardown has already
+// closed the shared writer handle - therefore the direct independent-handle
+// write below, exactly like crashAppendLog.
+//
+// Decision table a post-mortem reads from the tail of skygfx_dbg.log (it is
+// read TOGETHER with the section-5 probe lines, which already fire on
+// NtTerminateProcess - the exit code lives there, because a CRT terminator
+// cannot read it):
+//   [PROBE] TERM code=0x00000000 + [EXIT] reason=clean -> orderly quit (code 0)
+//   [PROBE] TERM code!=0         + [EXIT] reason=clean -> orderly teardown,
+//       non-zero exit code (game-side ExitProcess(n) / error exit)
+//   [PROBE] TERM, NO [EXIT]                            -> TerminateProcess on
+//       the current process: the CRT atexit never ran (no DLL detach)
+//   [PROBE] FAILFAST                                   -> fastfail attempt
+//   neither [PROBE] nor [EXIT] (log just stops)        -> int 29h fastfail
+//       (heap-corruption abort, /GS, CFG) or an EXTERNAL kill: no user-mode
+//       hook of ours can run. Covered by WER LocalDumps
+//       (tools/wer_localdumps.reg, C4) + the [Modules] map (C2).
+// The path is resolved per call, so the marker lands in whatever segment is
+// CURRENT: after C1 ring rotation the live file is still skygfx_dbg.log.
+static void
+crashAppendRawLine(const char *line, int len)
+{
+	if(line == NULL || len <= 0)
+		return;
+	char path[MAX_PATH];
+	if(!selfDir(path, sizeof(path)))
+		return;
+	strncat(path, "skygfx_dbg.log", sizeof(path) - strlen(path) - 1);
+
+	HANDLE h = CreateFileA(path, FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if(h == INVALID_HANDLE_VALUE)
+		return;
+	// Fault-safe close (same contract as crashAppendLog): a fault mid-write
+	// must not leak the append handle.
+	__try {
+		DWORD written = 0;
+		WriteFile(h, line, (DWORD)len, &written, NULL);
+		FlushFileBuffers(h);
+	} __finally {
+		CloseHandle(h);
+	}
+}
+
+static void
+crashExitMarker(void)
+{
+	__try {
+		// ExitProcess has not set the exit code yet while its detach is still
+		// running through the CRT (code == STILL_ACTIVE); a value we CAN read
+		// means the code was already published (termination state).
+		DWORD code = 0;
+		if(!GetExitCodeProcess(GetCurrentProcess(), &code))
+			code = STILL_ACTIVE;
+		SYSTEMTIME st;
+		GetLocalTime(&st);
+		char line[288];
+		int n;
+		if(code == STILL_ACTIVE)
+			n = snprintf(line, sizeof(line),
+				"[%04u-%02u-%02u %02u:%02u:%02u.%03u] [EXIT] code=pending(0x%08X) reason=clean pid=%u\n",
+				(unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
+				(unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
+				(unsigned)st.wMilliseconds, (unsigned)code,
+				(unsigned)GetCurrentProcessId());
+		else
+			n = snprintf(line, sizeof(line),
+				"[%04u-%02u-%02u %02u:%02u:%02u.%03u] [EXIT] code=0x%08X reason=clean pid=%u\n",
+				(unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
+				(unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
+				(unsigned)st.wMilliseconds, (unsigned)code,
+				(unsigned)GetCurrentProcessId());
+		if(n <= 0)
+			return;
+		if(n >= (int)sizeof(line))
+			n = (int)sizeof(line) - 1;
+		crashAppendRawLine(line, n);
+	} __except(EXCEPTION_EXECUTE_HANDLER) {
+		// never raise out of a CRT terminator
+	}
 }
 
 // ------------------------------------------------------------
@@ -402,6 +506,11 @@ CrashHandlerInstaller::CrashHandlerInstaller()
 
 	// WER backup for the case our own dump write fails (disk full, etc.).
 	crashInstallWerBackup();
+
+	// C3 clean-exit marker: the CRT runs the atexit table on DLL_PROCESS_DETACH
+	// (ExitProcess / orderly game quit). Registered here so no main.cpp hook is
+	// needed. See the decision table above crashExitMarker.
+	atexit(crashExitMarker);
 }
 
 // Namespace-scope static: constructor executes during CRT initialization of

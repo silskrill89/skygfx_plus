@@ -8,7 +8,7 @@
 // Every stub below is MENU-SIDE ONLY: no render path reads it, and
 // each is marked BACKPORT-TODO with the feature it stands in for.
 // ============================================================
-extern bool cloudRenderFix;	// main.cpp (cloud render-state hygiene)
+// cloudRenderFix removed (cloud-system unification: baked in).
 // BACKPORT-TODO: debug_handl.cpp verbosity latch
 int g_diagLevel = 0;
 // BACKPORT-TODO: profiler.cpp live globals
@@ -273,7 +273,6 @@ installMenu(void)
 		menu.envFresnel = DebugMenuAddVar("Graphics|Misc", "Env Car Fresnel", &config->envFresnel, nil, 0.01f, 0.0f, 0.4f);
 		menu.vehEnvIntensity = DebugMenuAddVar("Graphics|Misc", "Env Reflection Intensity", &config->vehEnvIntensity, nil, 0.01f, 0.0f, 0.4f);
 		menu.ambientNightClamp = DebugMenuAddVarBool32("Graphics|Misc", "Night Ambient Clamp", &config->ambientNightClamp, nil);
-		DebugMenuAddVarBool8("Graphics|Misc", "Cloud Render Hygiene", (int8_t*)&cloudRenderFix, nil);
 		menu.vehChromeEnvThreshold = DebugMenuAddVar("Graphics|Misc", "Chrome Env Threshold", &config->vehChromeEnvThreshold, nil, 0.1f, 0.0f, 10.0f);
 		menu.pbrIblAmbientWeight = DebugMenuAddVar("Graphics|Misc", "IBL Ambient Weight", &config->pbrIblAmbientWeight, nil, 0.05f, 0.0f, 2.0f);
 		menu.tonemapAutoExposure = DebugMenuAddVarBool32("Graphics|Misc", "Frame-adaptive Tonemap", (int32*)&config->tonemapAutoExposure, nil);
@@ -382,9 +381,9 @@ void UploadUnifiedConstants(IDirect3DDevice9 *device)
 	device->SetPixelShaderConstantF(28, c28, 1);
 
 	float c35[4] = {
-		config->unifiedShadowSoftness,
-		config->unifiedCloudShadowStr,
-		config->unifiedSunShadowStr,
+		0.0f,	// unifiedShadowSoftness — removed (dead unified-pipe shadow block, cloud-system.md)
+		0.0f,	// unifiedCloudShadowStr — removed (dead: never uploaded in production)
+		0.0f,	// unifiedSunShadowStr — removed
 		config->unifiedDayReduction
 	};
 	device->SetPixelShaderConstantF(35, c35, 1);
@@ -401,9 +400,9 @@ void UploadUnifiedConstants(IDirect3DDevice9 *device)
 	device->SetPixelShaderConstantF(40, c40, 1);
 
 	float c41[4] = {
-		config->unifiedEnableStoredShadows ? 1.0f : 0.0f,
-		config->unifiedEnableCloudShadows ? 1.0f : 0.0f,
-		config->unifiedEnableSunShadows ? 1.0f : 0.0f,
+		0.0f,	// unifiedEnableStoredShadows — removed (dead unified-pipe shadow block)
+		0.0f,	// unifiedEnableCloudShadows — removed (dead: no render consumer)
+		0.0f,	// unifiedEnableSunShadows — removed
 		config->unifiedEnableTimeOfDay ? 1.0f : 0.0f
 	};
 	device->SetPixelShaderConstantF(41, c41, 1);

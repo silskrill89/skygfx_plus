@@ -49,6 +49,12 @@ A baseline GTA SA PC runs at ~200+ FPS on modern hardware. SkyGFX Plus with all 
 
 ## Tuning Recommendations
 
+> **Key status (2026-12-31):** the sample blocks below still carry two settings that do **nothing**
+> in this tree — `smaaPreset` (no parser; `Config` slot is padding `_reserved_smaaPreset`,
+> `skygfx.h:455`) and `unifiedEnable` (no parser; the unified pipeline is selected with the
+> `pipeline=` key, see `docs/INI Configuration.md` §Pipeline Selection). Every other key shown here
+> is live. Do not tune with `smaaPreset`; SMAA quality is an internal constant.
+
 ### For Maximum Performance
 
 ```ini

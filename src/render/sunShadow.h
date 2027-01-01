@@ -29,6 +29,10 @@
 bool SunShadow_Enabled(void);
 void SunShadow_SetEnabled(bool enabled);
 
+// Composite quality tier (0/1 = shipped M1 4-tap defaults, 2 = soft/wide;
+// see sunShadow.cpp). Pure flag/constant write, no device work.
+void SunShadow_SetQuality(int quality);
+
 // One-line state summary (flag, targets, frame stamps, light matrix, shader
 // handles, one-shot log flags) written to `out`; NULL `out` is ignored.
 // Read-only: touches no device state.

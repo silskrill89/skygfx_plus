@@ -300,7 +300,7 @@ void WaterPresetSyncChoice(void);
 // defined in src/core/debugmenu_ui.cpp
 void cfEnableRowIntent(void);
 // defined in src/core/debugmenu_ui.cpp
-extern bool cloudRenderFix;
+// cloudRenderFix removed (cloud-system unification: baked in)
 // defined in src/core/debugmenu_ui.cpp
 void diagLevelRowEdit(void);
 // defined in src/core/debugmenu_ui.cpp

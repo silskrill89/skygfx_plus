@@ -21,6 +21,15 @@
 // unpaired atlas.
 static bool s_fpConstantsPublished = false;
 static bool s_fpForceZeroLights = false;
+// Gain the currently published c48-c111 block was encoded with (1.0 =
+// building/legacy rgb*intensity, VEH_CLUSTER_LAMP_GAIN = vehicle rgb*gain).
+// Part of the frame-cache key: see UploadLightConstants.
+static float s_fpGainLive = 1.0f;
+// Set when a tile upload failed: the published block must stay paired with
+// the atlas it was built for, so the cache hits regardless of the requested
+// gain (a gain switch must not republish this frame's counts against an
+// unpaired atlas). Cleared by the next successful publish / release.
+static bool s_fpBlockPinned = false;
 
 // Device reset / teardown: drop the atlas<->constant pairing state with the
 // textures. Without this a reset while a block is published leaves
@@ -32,6 +41,8 @@ void FpUploadOnRelease(void)
 {
 	s_fpConstantsPublished = false;
 	s_fpForceZeroLights = false;
+	s_fpGainLive = 1.0f;
+	s_fpBlockPinned = false;
 }
 
 // Common bookkeeping when a tile upload did not happen (LockRect failure or a
@@ -47,6 +58,7 @@ static void FpOnTileUploadFailed(void)
 		g_fpConstFrame = RWSRCGLOBAL(renderFrame);
 		g_fpConstValid = true;
 		s_fpForceZeroLights = false;
+		s_fpBlockPinned = true;   // gain switch must not republish (see decl)
 	}else{
 		// No paired block exists yet: never advertise this frame's lights
 		// against an unpaired atlas; the next publish writes c45.w = 0.
@@ -263,14 +275,19 @@ static bool FpFiniteFloat(float v)
 // c48+ is free in every shader that declares the cluster arrays: the other
 // users of that range (Noise.hlsl c49-c52, DepthPrepass c220-c222) are
 // different shaders and never link with VehiclePBR_Modern.
-static void UploadLightConstants(void)
+static void UploadLightConstants(float gain)
 {
 	g_fpConstCalls++;
 	// Frame-constant cache: everything below is derived from g_fpLights
 	// (collected once per frame), never from the mesh/material. A repeat call
 	// in the same frame is a pure no-op.
+	// vehicle-lamp-lighting: the gain is part of the cache key - a vehicle
+	// callback (gain VEH_CLUSTER_LAMP_GAIN) interleaved with a building
+	// callback (gain 1) must re-publish c48-c111 instead of reusing the other
+	// path's colour encoding.
 	unsigned int frame = RWSRCGLOBAL(renderFrame);
-	if(g_fpConstValid && g_fpConstFrame == frame && !s_fpForceZeroLights){
+	if(g_fpConstValid && g_fpConstFrame == frame &&
+	   (s_fpGainLive == gain || s_fpBlockPinned) && !s_fpForceZeroLights){
 		g_fpConstReused++;
 		return;
 	}
@@ -295,13 +312,37 @@ static void UploadLightConstants(void)
 		num = 0;
 
 	int nanFields = 0;
+	// vehicle-lamp-lighting: two colour encodings.
+	//   gain == 1 (building/road path): legacy rgb*(r+g+b) - bit-identical to
+	//     the accepted look, so buildings/roads do not move.
+	//   gain != 1 (vehicle path): rgb*gain. No self-square by the light's own
+	//     brightness sum, so a light's strength is its authored colour times
+	//     one constant - a dim lamp and a saturated red signal no longer
+	//     differ by the square of their sums ("some lights feel randomly
+	//     brighter"). Clamped to 24 so a corrupt 1e9 registry colour cannot
+	//     ship an absurd HDR value into the paint.
+	const bool vehEnc = (gain != 1.0f);
+	const float gainClamped = (gain > 0.0f && gain < 64.0f) ? gain : 1.0f;
 	for(int i = 0; i < num; i++){
 		const ClusterLight &light = g_fpLights[i];
 		float posData[4] = { light.x, light.y, light.z, light.radius };
-		float colData[4] = { light.r * light.intensity, light.g * light.intensity, light.b * light.intensity, 0.0f };
+		float colData[4];
+		if(vehEnc){
+			colData[0] = light.r * gainClamped;
+			colData[1] = light.g * gainClamped;
+			colData[2] = light.b * gainClamped;
+			colData[3] = 0.0f;
+		}else{
+			colData[0] = light.r * light.intensity;
+			colData[1] = light.g * light.intensity;
+			colData[2] = light.b * light.intensity;
+			colData[3] = 0.0f;
+		}
 		for(int k = 0; k < 4; k++){
 			if(!FpFiniteFloat(posData[k])){ posData[k] = 0.0f; nanFields++; }
 			if(k < 3 && !FpFiniteFloat(colData[k])){ colData[k] = 0.0f; nanFields++; }
+			if(k < 3 && colData[k] > 24.0f){ colData[k] = 24.0f; }
+			if(k < 3 && colData[k] < 0.0f){ colData[k] = 0.0f; }
 		}
 		RwD3D9SetPixelShaderConstant(48 + i, posData, 1);
 		RwD3D9SetPixelShaderConstant(80 + i, colData, 1);
@@ -318,6 +359,8 @@ static void UploadLightConstants(void)
 	g_fpConstUploads++;
 	s_fpConstantsPublished = true;
 	s_fpForceZeroLights = false;
+	s_fpGainLive = gain;
+	s_fpBlockPinned = false;
 
 	// Bounded throttled upload receipt (window accumulators reset on emit):
 	// n = lights published this block, maxN = peak raw requested count in the
@@ -337,7 +380,8 @@ static void UploadLightConstants(void)
 		s_fpUploadNan = 0;
 		static FpLogGate s_lightGate;
 		if(fpLogWant(s_lightGate, wN, wPeak, wNan))
-			dbglog("[FpUpload] n=%d maxN=%d nan=%d", wN, wPeak, wNan);
+			dbglog("[FpUpload] n=%d maxN=%d nan=%d gain=%.1f", wN, wPeak, wNan,
+				vehEnc ? gainClamped : 1.0f);
 	}
 
 	// Throttled before/after counters: how many SetConstants calls in the
@@ -351,7 +395,7 @@ static void UploadLightConstants(void)
 }
 
 // Called from vehicle/building pipe render callbacks to bind cluster texture
-void ForwardPlus_SetConstants(void)
+void ForwardPlus_SetConstantsGain(float gain)
 {
 	PF_SCOPE("FP.setConstants");
 	IDirect3DDevice9 *dev = d3d9device;
@@ -368,6 +412,7 @@ void ForwardPlus_SetConstants(void)
 			g_fpConstValid = false;
 			s_fpConstantsPublished = false;
 			s_fpForceZeroLights = false;
+			s_fpBlockPinned = false;
 		}
 		return;
 	}
@@ -389,7 +434,7 @@ void ForwardPlus_SetConstants(void)
 
 	// Upload cluster light constants (c45, c48-c111). Valid here because
 	// pipe callbacks run inside the frame render where RW shader state exists.
-	UploadLightConstants();
+	UploadLightConstants(gain);
 
 	// Bind index texture on s5. The sampler state (POINT/CLAMP) is asserted on
 	// EVERY bind, not once per frame: both pipe families reset stage 5 in their
@@ -408,4 +453,11 @@ void ForwardPlus_SetConstants(void)
 	dev->SetSamplerState(5, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
 	dev->SetTexture(5, tex);
 	g_fpBoundTex5 = tex;
+}
+
+// Legacy entry (building/road path + every pre-existing caller): gain 1 =
+// the rgb*(r+g+b) encoding those paths were accepted on.
+void ForwardPlus_SetConstants(void)
+{
+	ForwardPlus_SetConstantsGain(1.0f);
 }

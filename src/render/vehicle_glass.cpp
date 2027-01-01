@@ -217,10 +217,38 @@ void vehLensGlassTint(int modelID, float *r, float *g, float *b, float *strength
 	VehShaders_GetGlassTint(modelID, r, g, b, strength);
 }
 
+// TOD night factor for the light boost (docs/reports/final-fixes-approval.md
+// §3a): 1 = full night, 0 = day. Same source as the glass c28 upload —
+// CTimeCycle__m_CurrentColours.skyTop, the skyTop the engine has already
+// interpolated (vehiclePipe.cpp:3380-3382) — and the same law the glass
+// shader uses for nightDim (saturate(Luma(skyTop) * 1.8), Glass_Vehicle.hlsl).
+// The 1/1.8 = 0.556 luma crossover is deliberate: every daytime sky
+// (day skyTop ~0.59 luma) resolves to nightK = 0, so the boosts below stay
+// byte-identical to the pre-TOD values in daylight. Single owner: the
+// receiver in vehiclePipe.cpp ([VehLightTod]) calls this too, so receipt and
+// upload can never disagree.
+float vehLightNightK(void)
+{
+	const CColourSet &cs = CTimeCycle__m_CurrentColours;
+	const float skyLuma = (0.299f * (float)cs.skyTopR +
+	                       0.587f * (float)cs.skyTopG +
+	                       0.114f * (float)cs.skyTopB) / 255.0f;
+	float k = 1.0f - skyLuma * 1.8f;
+	if(k < 0.0f) k = 0.0f;
+	if(k > 1.0f) k = 1.0f;
+	return k;
+}
+
 // c22/c23 for the LIGHT path: the getters already fold in LensPolicy
 // (veh_shaders.cpp owns the tint), so this only budgets the light boost. A
 // blacked-out lens is not a glowing lamp: the policy query dims the boost,
 // but the tint is never re-applied here.
+//
+// TOD lift (§3a): night lenses were reading dead because the boost is
+// constant across the clock while the sky-side lighting is not. The boost now
+// follows the night factor — tail 1.5 -> 2.025, head 1.2 -> 1.5 at full
+// night — which is a uniform lift for every model (the uniformity half of the
+// fix: no per-era split, day byte-identical at nightK = 0).
 void vehLensLightTint(int modelID, bool isTaillight, float *r, float *g, float *b,
 	float *lightBoost)
 {
@@ -228,7 +256,9 @@ void vehLensLightTint(int modelID, bool isTaillight, float *r, float *g, float *
 		VehShaders_GetTaillightTint(modelID, r, g, b);
 	else
 		VehShaders_GetHeadlightTint(modelID, r, g, b);
-	*lightBoost = isTaillight ? 1.5f : 1.2f;
+	const float nightK = vehLightNightK();
+	*lightBoost = isTaillight ? 1.5f * (1.0f + 0.35f * nightK)
+	                          : 1.2f * (1.0f + 0.25f * nightK);
 	if(vehLensPolicyForModel(modelID) == 1)
 		*lightBoost = 0.10f;	// stealth/FBI lens: dim, not a lamp
 }
@@ -569,6 +599,18 @@ vehLightSideFromGeometry(RpAtomic *atomic, const RpMaterial *material)
 	return side;
 }
 
+// Geometry side probe, exported for the [VehLightTod] receipt in
+// vehiclePipe.cpp (same value the classifier stores as geoLightSide: +1 head,
+// -1 tail, 0 unknown). The cache above is keyed on (material, geometry), so a
+// repeat call inside the same draw is a hash hit - no extra vertex walk. The
+// receipt needs it to count the geoLightSide == 0 cases: those are the lenses
+// that fall through to the name/material-colour hint and are the
+// lenscrack/misclass suspects (capture-first plan, final-fixes-approval §3a).
+int vehLightSideProbe(RpAtomic *atomic, const RpMaterial *material)
+{
+	return (int)vehLightSideFromGeometry(atomic, material);
+}
+
 static void
 vehGlassRouteReceipt(int modelIndex, int matA, int path, const char *reason,
                      const char *nodeName)
@@ -643,6 +685,108 @@ vehGlassInvalidateCaches(void)
 }
 
 // ---------------------------------------------------------------------------
+// Cabin / interior surface predicate - ONE predicate, three consumers.
+//
+// ROOT CAUSE (docs/reports/vehicle-cabin-dark.md): SA cabin geometry carries
+// the DFF bytes of a *window-like* material: a near-black material colour
+// (runtime [VehBlack] copcarla92interior128 matCol=(0.00,0.00,0.00) base=0.003,
+// vehicledash32 base=0.000) and a non-255 material alpha (0 / 16 / 32 / 48).
+// The vehicle path consumed BOTH as signals:
+//   * alpha < 200 -> VehShaders_IsGlassTexture's alpha fallback claimed cabin
+//     textures (runtime [VehGlass2] frame=49364 tex='peren92interior128'
+//     surf=160 glass=1 matA=32 opacity=0.13 -> [VehPBRConst] path=glass
+//     c22=(0.100,0.220,0.300,0.125) = the WINDOW tint at 13 % opacity), and
+//   * material alpha != 255 -> blend with shaderAlpha=0.00 (runtime
+//     [VehGlass2] demoted-glass draw tex='vehicledash32' matA=0 TAC=FADED
+//     blend=1 shaderAlpha=0.00) = a translucent dash over the dark cabin.
+// Neither byte is a lighting or translucency signal for cabin geometry: a
+// seat/dash/floor is solid and keeps its colour in the texture. So all three
+// consumers share this name predicate (same pattern as vehNameIsPaintTexture
+// / vehNameIsHardware):
+//   1. vehicle_glass.cpp  vehClassifyMesh  - cabin is never glass (this file)
+//   2. vehiclePipe.cpp    body alpha policy - cabin is solid (blend off, PS
+//                                            alpha 1, cutout holes kept)
+//   3. vehiclePipe.cpp    matCol upload     - near-black cabin tint lifted to
+//                                            neutral white
+// "window"/"windscreen" nodes and every real glass texture name (glassbake,
+// vehiclegeneric256, vehicleshatter128) match none of the nouns below.
+bool
+vehNameIsCabin(const char *n)
+{
+	static const char *cabin[] = {
+		"interior", "cabin", "dash", "seat", "carpet", "console",
+		"upholst", "headrest", "armrest",
+	};
+	if(!n || !n[0])
+		return false;
+	for(size_t i = 0; i < sizeof(cabin)/sizeof(cabin[0]); i++)
+		if(strstri(n, cabin[i]))
+			return true;
+	return false;
+}
+
+// [VehMissingTex] FLIP COUNTER (damaged-vehicle-yellow Phase 0,
+// final-fixes-approval §3c). The root hypothesis is not "this material never
+// had a texture" but "the raster comes and goes on the SAME RpMaterial"
+// (game-side raw swap / TXD eviction UAF -> zeroed reuse = yellow, wrong-object
+// reuse = purple, heap churn = frame flip). A one-shot miss line cannot show
+// that: it only proves the material was missing at the instant it printed.
+// So sample EVERY hit of the body/paint material set (not just the misses) and
+// keep the previous hasTex/hasRaster per material pointer; a change is a flip.
+//
+// Bounded: fixed 32-entry table, no allocator work, no static destructor.
+// Throttled: flips are counted always, the line prints through the global 2 s
+// dbglog_throttle("VehMissingTexFlip") gate. Receipt only, no behaviour change.
+struct VehMissingTexFlipEntry {
+	const RpMaterial *mat;
+	unsigned char hasTex;
+	unsigned char hasRaster;
+	unsigned flips;
+};
+enum { VEH_MISSINGTEX_FLIP_SIZE = 32 };
+static VehMissingTexFlipEntry s_vehMissFlip[VEH_MISSINGTEX_FLIP_SIZE];
+static int s_vehMissFlipCount = 0;
+
+static void
+vehMissingTexFlipSample(const RpMaterial *material, const char *texName,
+                        int surfType, int modelIndex)
+{
+	if(!material)
+		return;
+	const unsigned char hasTex = (material->texture != NULL) ? 1 : 0;
+	const unsigned char hasRaster =
+		(material->texture && material->texture->raster) ? 1 : 0;
+	VehMissingTexFlipEntry *e = NULL;
+	for(int i = 0; i < s_vehMissFlipCount; i++){
+		if(s_vehMissFlip[i].mat == material){
+			e = &s_vehMissFlip[i];
+			break;
+		}
+	}
+	if(e == NULL){
+		// First sighting: seed the baseline, never a flip.
+		if(s_vehMissFlipCount >= VEH_MISSINGTEX_FLIP_SIZE)
+			return;	// table full: no new keys, existing ones keep counting
+		e = &s_vehMissFlip[s_vehMissFlipCount++];
+		e->mat = material;
+		e->hasTex = hasTex;
+		e->hasRaster = hasRaster;
+		e->flips = 0;
+		return;
+	}
+	if(e->hasTex == hasTex && e->hasRaster == hasRaster)
+		return;
+	if(dbglog_throttle("VehMissingTexFlip"))
+		dbglog("[VehMissingTexFlip] mat=%p tex='%s' surf=%d model=%d hasTex=%u->%u hasRaster=%u->%u flips=%u",
+		       (const void*)material, texName ? texName : "", surfType, modelIndex,
+		       (unsigned)e->hasTex, (unsigned)hasTex,
+		       (unsigned)e->hasRaster, (unsigned)hasRaster, e->flips + 1u);
+	e->hasTex = hasTex;
+	e->hasRaster = hasRaster;
+	e->flips++;
+}
+
+// ---------------------------------------------------------------------------
 // Mesh classification - moved verbatim out of the EnvPBR callback.
 // ---------------------------------------------------------------------------
 VehMeshClass
@@ -679,8 +823,26 @@ vehClassifyMesh(RpMaterial *material, const char *texName, int surfType,
 	// otherwise classify opaque. The guards below still demote it (ghost
 	// alpha 0/16, untextured), same as any other glass candidate.
 	const bool windscreenNode = nodeName && _strnicmp(nodeName, "windscreen", 10) == 0;
+	// Cabin predicate (see vehNameIsCabin above): a windscreen node is vanilla's
+	// authoritative glass rule and always wins; every other cabin-named texture
+	// is interior geometry, never glazing.
+	const bool cabinMesh = !windscreenNode && vehNameIsCabin(texName);
 	bool isGlassMesh = VehShaders_IsGlassTexture(texName, hasAlpha, material->color.alpha) ||
 	                   windscreenNode;
+	// Cabin veto (root-cause fix #1): the material-alpha fallback in
+	// VehShaders_IsGlassTexture claimed cabin textures carrying SA's
+	// intermediate alphas (peren92interior128 A32/A48) and drew them through
+	// Glass_Vehicle: window tint (0.10,0.22,0.30) at 13-19 % opacity = a dark
+	// panel instead of a lit one. Runs BEFORE the ghost guard so a cabin mesh
+	// never picks up glassDemoted (which would re-enable the FADED blend arm).
+	if(isGlassMesh && cabinMesh){
+		routeReason = "cabin-opaque";
+		isGlassMesh = false;
+		if(dbglog_throttle("VehInteriorRoute"))
+			dbglog("[VehInterior] glass route vetoed: cabin tex='%s' surf=%d matA=%d hasA=%d model=%d node='%s'",
+			       texName, surfType, material->color.alpha, hasAlpha ? 1 : 0,
+			       modelIndex, nodeName ? nodeName : "");
+	}
 	// Ghost-car guard: IsGlassTexture's alpha<200 fallback also fires for
 	// body panels whose material alpha is <200. Positive window/glass name
 	// matches classify as SURFACE_CAR_GLASS, not BODY - so BODY + glass
@@ -748,6 +910,26 @@ vehClassifyMesh(RpMaterial *material, const char *texName, int surfType,
 			dbglog("[VehGlass2] untextured glass -> opaque path matA=%d hasA=%d",
 			       material->color.alpha, hasAlpha ? 1 : 0);
 		isGlassMesh = false;
+	}
+	// [VehMissingTex] diagnosis (damaged-vehicle-yellow): a body/paint material
+	// whose texture is missing (NULL texture or NULL raster) binds gpWhiteTexture
+	// and keeps the carcols paint colour => flat saturated paint-coloured blob
+	// with no texture detail (yellow for taxis). Common trigger: damage/remap
+	// state leaves a paint-marker or #emap/92body material with a lost raster.
+	// Bounded (throttled); receipt only, no behaviour change.
+	if(surfType == SURFACE_CAR_BODY || paintName || material->color.alpha == 16){
+		// Phase 0 flip counter runs on the whole material set (hit AND miss) so
+		// a present->missing->present cycle on one RpMaterial is visible; the
+		// miss line below keeps its own format.
+		vehMissingTexFlipSample(material, texName, surfType, modelIndex);
+		if(vehMaterialTexMissing(material)){
+			if(dbglog_throttle("VehMissingTexBody"))
+				dbglog("[VehMissingTex] body texture missing tex='%s' surf=%d matA=%d paint=%d paintMarker=%d model=%d node='%s' hasTex=%d hasRaster=%d",
+				       texName, surfType, (int)material->color.alpha, paintName ? 1 : 0,
+				       (material->color.alpha == 16) ? 1 : 0, modelIndex, nodeName ? nodeName : "",
+				       (material->texture != NULL) ? 1 : 0,
+				       (material->texture && material->texture->raster) ? 1 : 0);
+		}
 	}
 	// Tail/head split (parity delta #6): vehiclelights128 is one shared
 	// texture, so a surface-type-only check forces HEADLIGHT and every lens
@@ -828,7 +1010,11 @@ vehClassifyMesh(RpMaterial *material, const char *texName, int surfType,
 	// every mesh). A body paint panel whose alpha byte is 0 must reach the
 	// body-alpha decision (vehiclePipe.cpp TAC/translucent policy), not
 	// vanish - skip only zero-alpha meshes on the non-body surface classes.
-	out.skip = zeroAlpha && !isGlassMesh && !isLightMesh &&
+	// Cabin meshes are excluded from the skip: the glass router used to draw
+	// them, so a cabin texture with material alpha 0 on a non-BODY surface
+	// would otherwise vanish now that the cabin veto (above) sends it to the
+	// opaque path.
+	out.skip = zeroAlpha && !cabinMesh && !isGlassMesh && !isLightMesh &&
 	           surfType != SURFACE_CAR_BODY && surfType != SURFACE_DEFAULT;
 	if(isTaillight)
 		routeReason = nodeTail ? "lens-tail-node" :

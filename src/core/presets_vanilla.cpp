@@ -155,9 +155,8 @@ ApplyVanillaBaseline(Config *c, bool qol)
 	c->unifiedEnablePrePass = false;
 	c->unifiedEnableEdgeDetect = false;
 	c->unifiedEnableOcclusion = false;
-	c->unifiedEnableStoredShadows = false;
-	c->unifiedEnableCloudShadows = false;
-	c->unifiedEnableSunShadows = false;
+	// unified* shadow fields removed (dead unified-pipe path, see
+	// docs/reports/cloud-system.md §Fix-node removal)
 	c->unifiedEnableTimeOfDay = false;
 	c->unifiedEnableVertexAO = false;
 	c->unifiedEnablePointLightOverride = false;
@@ -216,7 +215,9 @@ ApplyVanillaBaseline(Config *c, bool qol)
 	c->ambientClampEnable = 0;
 	c->ambientFloor = 0.0f;
 	c->ambientMult = 1.0f;
-	c->altTimecycEnable = 0;
+	// altTimecycEnable (exp-19 weathers2.dat test toggle) removed - see
+	// docs/reports/atmosphere-unification.md. Field stays 0 (set by the
+	// deferred main_config patch) with no consumer.
 	c->legacyCompat = 1;			// vanilla/legacy INI parity
 
 	// --- colour filter maths: identity (the filter itself is NONE) ---

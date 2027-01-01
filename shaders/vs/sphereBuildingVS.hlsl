@@ -73,7 +73,14 @@ VS_OUTPUT main(in VS_INPUT IN)
 	// saturate(Day.a*dayparam + Night.a*nightparam) * matCol.a - the same
 	// value the old unclamped write carried for any prelight.a in [0,1].
 	float4 prelight = IN.DayColor*dayparam + IN.NightColor*nightparam;
-	float3 pre = saturate(prelight.xyz);
+	// F-Y1 PRELIGHT CEILING 0.90 - env-capture parity with buildingPBRVS:131
+	// (final-fixes-approval.md 5c row Y-C): same degenerate class, same fix -
+	// a full-1.0 prelight left head == 0, so the law below returned addUsed
+	// == 0 and the sphere RT clipped the vertex to a flat white reflection
+	// plate. head >= 0.10 keeps the gradient alive; min(s, 0.90) returns s
+	// itself for every s <= 0.90, so sub-ceiling prelight is bit-identical
+	// (all normal assets). SM3.0 ops only, no new registers.
+	float3 pre = min(saturate(prelight.xyz), 0.90);
 	float3 add = ambient * surfAmb;
 	float3 head = 1.0 - pre;	// per-channel headroom left by the prelight
 	float3 addUsed = min(add, head * head / max(add, 1e-7));	// add==0 -> rcp(large) -> min picks add

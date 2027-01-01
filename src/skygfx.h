@@ -533,22 +533,7 @@ struct Config {
 	float moonDiscSize;
 	float moonInten, starsInten;
 	float moonInfluenceRadius, moonScatterInten;
-	
-	// Clouds
-	float cloudGenFreq, cloudGenScale, cloudGenThresh, cloudGenSoftness;
-	float cloudDensityMult, cloudDensityBias;
-	float cloudMidR, cloudMidG, cloudMidB;
-	float cloudBaseR, cloudBaseG, cloudBaseB;
-	float cloudBaseStrength;
-	float cloudShadowR, cloudShadowG, cloudShadowB;
-	float cloudShadowStrength;
-	float cloudGenDensityOffset, cloudOffset;
-	float cloudOverallStrength, cloudOverallColor, cloudEdgeStrength;
-	float cloudFadeout, cloudHDR, cloudDitherStrength;
-	float smallCloudR, smallCloudG, smallCloudB;
-	float smallCloudDetailStrength, smallCloudDetailScale;
-	float smallCloudDensityMult, smallCloudDensityBias;
-	
+
 	// Light
 	float lightDirR, lightDirG, lightDirB, lightDirMult;
 	float lightDirAmbR, lightDirAmbG, lightDirAmbB, lightDirAmbInten, lightDirAmbIntenMult, lightDirAmbBounce;
@@ -635,13 +620,10 @@ struct Config {
 	int unifiedVersion;
 	float unifiedSatBoost, unifiedIblTintStrength;
 	float unifiedSsaoNoiseScale;
-	float unifiedShadowSoftness;
-	float unifiedCloudShadowStr, unifiedSunShadowStr;
 	float unifiedVertexAOBoost, unifiedDayReduction, unifiedPointLightOverride;
 	float unifiedSmaaThreshold, unifiedSmaaCornerRounding, unifiedSmaaMaxSearchSteps;
 	bool unifiedShowMenu, unifiedShowOverlay, unifiedDebugOcclusion;
 	bool unifiedEnablePrePass, unifiedEnableEdgeDetect, unifiedEnableOcclusion;
-	bool unifiedEnableStoredShadows, unifiedEnableCloudShadows, unifiedEnableSunShadows;
 	bool unifiedEnableTimeOfDay, unifiedEnableVertexAO, unifiedEnablePointLightOverride;
 	bool unifiedEnablePostPass, unifiedEnableIBL, unifiedEnableIBLTint;
 	bool unifiedEnableSurfaceWeights, unifiedEnableGrading, unifiedEnableGamma;
@@ -825,8 +807,11 @@ struct Config {
 	// exists here (grep the field name).
 	// ============================================================
 
-	// Alt timecyc (weathers2.dat set-2) overwrite of m_CurrentColours.
-	// 0 = OFF (default, vanilla); 1 = legacy exp-19 behavior (set-2 at t=1.0).
+	// DEPRECATED / no consumer. Former exp-19 alt-timecyc test toggle
+	// (weathers2.dat set-2 overwrite of m_CurrentColours) - the entire code
+	// path was removed (docs/reports/atmosphere-unification.md). Kept only
+	// until the deferred main_config.cpp read/save + menu row patches land;
+	// always 0.
 	int altTimecycEnable;
 
 	// Absolute ambient floor (ClampAmbientToSky tail) - INI: ambientFloor,
@@ -867,13 +852,18 @@ struct Config {
 	int camRasterRepair;
 	int shadowContractEnable;	// 1 = three-layer shadow render-state contract (default 0)
 
-	// Cloud render-state granular sub-fixes (all default 1).
-	int cloudNoiseFix;
-	int cloudFilterFix;
-	int cloudAlphaFix;
-	int cloudFogFix;
-	int cloudStage0Fix;
-	int cloudZFix;
+	// (cloudNoiseFix/cloudFilterFix/cloudAlphaFix/cloudFogFix/cloudStage0Fix/cloudZFix
+	// removed 2026-12-31, cloud-system.md §9: fix-nodes baked in, no consumers.)
+
+	// Cloud system master + style (2026-12-31 unification, cloud-system.md).
+	// cloudsEnable = the ONLY on/off for the whole SkyGFX cloud system
+	// (hygiene block + CloudsPS noise field); all former fix nodes are the
+	// unconditional code path. cloudStyle selects how the vanilla cloud
+	// sprite batch is drawn: 0=vanilla (no CloudsPS), 1=skygfx (full noise
+	// drive, default = shipped look), 2=blend (drive scaled by cloudBlend).
+	int cloudsEnable;	// default 1
+	int cloudStyle;	// 0=vanilla, 1=skygfx, 2=blend (INI also accepts the names)
+	float cloudBlend;	// 0..1, default 0.5; only used when cloudStyle==2
 
 	// Building PBR wet/procedural GGX + material/FX table (default 1).
 	RwBool buildingPBRWetGGX;
@@ -933,7 +923,7 @@ struct Config {
 	float dofFocusRange;	// depth window kept sharp (default 15.0, >= 0)
 	float dofBokehRadius;	// bokeh disc scale (default 4.0, >= 0)
 	float dofMaxBlur;		// max blur/CoC mix 0..1 (default 0.5)
-	int   tonemapOperator;	// 0=filmic (default) .. 5=GT7
+	int   tonemapOperator;	// 0=filmic (default), 1=ACES1.3, 2=ACES2.0, 3=AgX, 4=Frostbite, 5=GT7, 6=ACEScc (loader clamp 0..6, main_config.cpp:2752)
 	int   bloomEnable;		// 0=off (default), 1=on
 	int   bloomQuality;		// 0-3 = 2..6 mips (default 2)
 	float bloomThreshold;	// bright-pass threshold (default 1.0, >= 0)
@@ -1117,6 +1107,91 @@ struct Config {
 	// never touched. 0 = off (RW trilinear/bilinear), 1..16, default 16.
 	// Not preset-owned; legacyFaithful forces 0. INI key `anisoLevel`.
 	int anisoLevel;
+
+	// ---- SSAO lighting-aware integration (separate SSAO menu, 2026-12-31) ----
+	// Appended at END of Config: every pre-existing offset is unchanged.
+	// Consumed by DrawSSAO_Overhaul (postfx_ssao_overhaul.cpp c5/c6) and
+	// SSAO_Temporal.hlsl (SSAO_ApplyLightGate). AO only darkens areas NOT
+	// directly lit by the game's directional light (N.L against pDirect).
+	float ssaoIntensity;	// 0..1 overall AO strength (0 = off, 1 = full); default 0.60
+	float ssaoBias;		// 0..0.5 view-Z occluder bias in metres; default 0.03
+	float ssaoLightGate;	// 0..1 direct-sun AO suppression (0 = legacy always-on); default 0.85
+	float ssaoFadeStart;	// view-Z metres: AO full below this; default 50.0
+	float ssaoFadeEnd;	// view-Z metres: AO faded to none at/after this; default 85.0
+	int   ssaoDebugView;	// 0 = apply to scene, 1 = AO(+gate) buffer only, 2 = bypass; default 0
+
+	// ---- UNIFIED VEHICLE SYSTEM (docs/reports/vehicle-unification.md) ----
+	// Appended at END of Config: every pre-existing offset is unchanged.
+	// ONE resolver (src/render/vehicle_system.h: Veh_ResolveParams) turns the
+	// style preset + these sliders into the per-draw VehParams that the
+	// Env/Modern vehicle callback consumes. Config is zero-initialised and
+	// main_config.cpp does not parse these keys yet (deferred patch in the
+	// report §"Deferred"), so 0 on a slider means "inherit the style preset
+	// default" and an INI without these keys resolves to the `modern`
+	// identity row == today's shipped vehicle look (bit-identical).
+	// vehicleStyle: 0=auto (follow vehiclePipe: PS2->ps2, PC/SPEC/ENV->
+	// sa_classic, XBOX/MOBILE->xbox, VCS->vc, GTAIV/NEO/MODERN->modern),
+	// 1=ps2, 2=xbox, 3=vc, 4=sa_classic, 5=modern. INI key `vehicleStyle`.
+	int   vehicleStyle;
+	// Glass opacity multiplier on Glass_Vehicle c22.w (0 = preset default;
+	// modern 1.0 = material alpha/255, ps2 0.80, vc 0.90).
+	float vehGlassOpacity;
+	// Glass reflection strength multiplier on Glass_Vehicle c23.z (0 = preset
+	// default; modern 1.0, ps2 0.30, xbox 0.60, vc 0.85, sa_classic 0.45).
+	float vehGlassFresnel;
+	// Cabin tint-lift threshold: a cabin material colour whose max channel is
+	// below this is lifted to neutral white so the cabin texture owns the
+	// colour (0 = preset default 0.05). Range 0.01..0.25.
+	float vehCabinLight;
+	// Unpainted-trim demotion colour floor 0..255 (0 = preset default 224):
+	// a SURFACE_CAR_BODY material with no carcols paint marker whose min
+	// colour channel is >= this is texture-coloured trim, not painted body.
+	float vehMatteThreshold;
+	// Wheel alpha-clip reference 0..1 (0 = preset default 0.376 = 96 = 0x60):
+	// the D3D9 ALPHAREF the rubber/wheel cutout draw uses (and the PS wheel
+	// clip constant, c46/paintNoise path stays the 96.5 literal).
+	float vehWheelClipAlpha;
+	// Rim highlight gain (0 = preset default 1.0; 0.0 = off via layers bit3):
+	// PS c43.z, multiplies the sun Fresnel rim term.
+	float vehRimLight;
+	// Paint/clearcoat lobe gain (0 = preset default 1.0): PS c44.x multiplier.
+	float vehPaintClearcoat;
+	// Chrome texture detail 0..1: the diffuse texel drives the metal hue and
+	// reflection coverage (0 = preset default for modern = 1.0). NEGATIVE
+	// forces 0 = legacy flat-mirror chrome; 0 = inherit the preset.
+	float vehChromeTexDetail;
+	// Chrome roughness multiplier (0 = preset default 1.0): scales the chrome
+	// BRDF roughness (1 - chromeGloss) before the texel detail modulation.
+	float vehChromeRoughness;
+
+	// ---- SHADOW SYSTEM STYLE / PRESET (docs/reports/shadow-system-mcla-rage.md) ----
+	// FEATURE keys (never fix-flags; the INI-slimming lane purges FIX/DEAD keys).
+	// Appended at END of Config: every pre-existing offset is unchanged.
+	// Consumed ONLY by the shadow resolver (src/render/shadow_system.cpp),
+	// applied inside Shadows_ConfigureFromIni (shadows.cpp). The main_config.cpp
+	// read/save hunks are DEFERRED (report section "Deferred"), so until they
+	// land these read 0 = auto/off and an INI without them behaves exactly as
+	// today (zero behavior change by default).
+	// shadowStyle: 0=auto (report-only: mirror the existing levers shadowMode/
+	// sunShadowEnable/shadowContractEnable exactly as today), 1=legacy
+	// (byte-identical legacy floor; legacyFaithful also forces this floor),
+	// 2=modern (best-of stack: contract + single-cascade sun map + runtime bias
+	// model + V-model decal fade), 3=mcla, 4=gtaiv, 5=gtav (past-title variants
+	// of the modern stack — preset table in the report section 3). An explicit
+	// style >= 2 is an umbrella ABOVE shadowMode: it resolves Map (contract +
+	// sun-map scaffold) and turns the new levers on. INI key `shadowStyle`.
+	int   shadowStyle;
+	// Cluster/forward-plus per-light shadow tier (report section 4):
+	// 0=off (shipped default), 1=projected/stencil per cluster spot,
+	// 2=per-light small maps (documented stub under SM3.0 — cost). Forwarded to
+	// ForwardPlus_SetShadowTier(); tier>=1 has no consumer until the stencil
+	// drive lands. INI key `clusterShadowTier`.
+	int   clusterShadowTier;
+
+	// ---- CHROMA / CONTRAST (docs/reports/saturation-parity.md §6) ----
+	// Appended at END of Config. 1.0 = neutral/no-op.
+	float chromaSaturation = 1.0f;
+	float chromaContrast   = 1.0f;
 };
 static_assert(offsetof(Config, version) == 0, "pinned: asm reads in main.cpp");
 static_assert(offsetof(Config, fixGrassPlacement) == 8, "pinned: fixSeed asm in main.cpp");
@@ -1359,6 +1434,17 @@ void ReleaseSMAAStaticResources(void);
 void ForwardPlus_CullAndUpload(void);
 void ForwardPlus_ReleaseResources(void);
 void ForwardPlus_SetConstants(void);
+// vehicle-lamp-lighting (docs/reports/vehicle-lamp-lighting.md):
+//   - SetConstantsGain(gain): vehicle paths publish the cluster light block in
+//     the vehicle encoding (col = rgb*gain), building/road keeps gain 1
+//     (legacy rgb*(r+g+b)) -> buildings bit-identical.
+//   - SubmitVehicleLight: vehicle headlight emitter, appended to the cluster
+//     list next frame (vehicle-domain only: intensity 0 -> building drops it).
+#define VEH_CLUSTER_LAMP_GAIN 8.0f
+void ForwardPlus_SetConstantsGain(float gain);
+void ForwardPlus_SubmitVehicleLight(const void *key, float x, float y, float z,
+                                    float dx, float dy, float dz,
+                                    float radius, float r, float g, float b);
 
 char *getpath(char *path);
 
@@ -1612,7 +1698,9 @@ void CreateShaders(void);
 extern void *cloudsPS;
 void *GetCloudsPS(void);
 void *GetTreeAlphaPS(void);	// pipelinecommon.cpp - TreeAlpha PS (treeWind.cpp owns the handle)
-void pipeBindNoise(int samplerStage);
+// driveScale (cloud-system.md clash switch): scales the erosion knobs the
+// CloudsPS sprite path reads (c49.w / c51.w); 0 = exact vanilla pass-through.
+void pipeBindNoise(int samplerStage, float driveScale = 1.0f);
 void RwToD3DMatrix(void *d3d, RwMatrix *rw);
 void MakeProjectionMatrix(void *d3d, RwCamera *cam, float nbias = 0.0f, float fbias = 0.0f);
 void pipeGetComposedTransformMatrix(RpAtomic *atomic, float *out);

@@ -427,14 +427,20 @@ def get_shader_list(include_colliding=False):
         ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_mobileVehicle', 'mobileVehicleVS.cso'),
         ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass1', 'neoVehiclePass1VS.cso'),
         ('vs_3_0', 'vehiclePipeVS.hlsl', 'main_neoPass2', 'neoVehiclePass2VS.cso'),
-        # VehiclePBR_Modern.hlsl — all 7 entry points from one file
+        # VehiclePBR_Modern.hlsl — the 6 VEHICLE entry points from one file.
+        # main_building is NOT here: the building PBR entry was split into its
+        # own translation unit (shaders/ps/BuildingPBRPS.hlsl, row below) so
+        # the building pipeline shares only include files with the vehicle one
+        # (docs/reports/universal-specular.md "Building/vehicle separation").
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main', 'VehiclePBR_Modern.cso'),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_normMapVehicle', 'normMapVehiclePS.cso'),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_mobileVehicle', 'mobileVehiclePS.cso'),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_specCarFx', 'specCarFxPS.cso'),
-        ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_building', 'BuildingPBRPS.cso'),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_rubber', 'Rubber_Vehicle_Modern.cso'),
         ('ps_3_0', 'VehiclePBR_Modern.hlsl', 'main_ps2EnvSpecFx', 'ps2EnvSpecFxPS.cso'),
+        # BuildingPBRPS.hlsl — building PBR entry (own TU). Output CSO name and
+        # IDR_BUILDINGPBRPS (239) are contracts and stay unchanged.
+        ('ps_3_0', 'BuildingPBRPS.hlsl', 'main_building', 'BuildingPBRPS.cso'),
         # buildingPipePS.hlsl (shaders/ root) — terrain splat PS. Consumed ONLY
         # by the PBR building callback under buildingPBRVS (the one building VS
         # exporting world normal/pos in TEXCOORD1/2). IDR_TERRAINSPLATPS.
@@ -500,7 +506,10 @@ def get_shader_list(include_colliding=False):
             if 'GTAIV' in f.name and subdir == 'vs' and f.name != 'GTAIVBuilding_vs.hlsl':
                 continue
             # Skip files handled by multi_entry (dedicated entry points)
-            if f.name in ('VehiclePBR_Modern.hlsl', 'normMapVehiclePS.hlsl',
+            # BuildingPBRPS.hlsl is a multi_entry source whose only entry is
+            # main_building (no `main`), so it must not get a single-entry job.
+            if f.name in ('VehiclePBR_Modern.hlsl', 'BuildingPBRPS.hlsl',
+                           'normMapVehiclePS.hlsl',
                            'mobileVehiclePS.hlsl', 'mobileVehicleVS.hlsl',
                            'Water_Parallax.hlsl', 'BloomPyramid.hlsl',
                            'DOFChain.hlsl'):

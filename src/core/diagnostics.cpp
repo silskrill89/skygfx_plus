@@ -87,13 +87,23 @@ static unsigned long long s_logVolTagBytes[DIAG_LOGVOL_TAG_SLOTS];
 static unsigned long long s_logVolTagLines[DIAG_LOGVOL_TAG_SLOTS];
 static int               s_logVolTagCount = 0;
 
-// Per-run size cap (config-free default): once this many bytes have been
-// handed to the kernel, diag_logWrite emits ONE "[LogVol] capped bytes=..."
-// receipt and stops FILE writes for the rest of the run. The memory-only ring
-// ([SEQ] entries, crash-dump context) and the crash-safety paths (durable
-// VEH [SEQ] persistence, diag_ringDump's own handle) are unaffected.
+// Ring log (C1, 2027-01-01). The old behaviour latched a hard per-run cap: at
+// DIAG_LOG_SIZE_CAP the writer emitted one "[LogVol] capped ..." line and then
+// dropped every later dbglog line — which blinded the last 29 minutes of a
+// 2027-01-01 session that terminated silently. There is NO latch any more:
+// when the ACTIVE segment reaches the cap, diag_logRotateLocked closes it,
+// renames skygfx_dbg.log -> skygfx_dbg.log.1 (overwrite), reopens a fresh
+// skygfx_dbg.log and writes the receipt as the new segment's first line.
+// Disk cost stays bounded at 2x cap (only one .1 is kept); telemetry never
+// goes silent mid-session. The memory-only ring ([SEQ] entries, crash-dump
+// context) and the crash-safety paths (durable VEH [SEQ] persistence,
+// diag_ringDump's own handle) are unaffected: they write to s_logHandle /
+// s_logPath, so they follow the rotation automatically. crashhandler.cpp's
+// crashAppendLog / probeAppendLog / [EXIT] marker open skygfx_dbg.log by path
+// per line, so they too always land in the CURRENT (post-rotation) segment.
 #define DIAG_LOG_SIZE_CAP (16ull * 1024ull * 1024ull)
-static int s_logCapped = 0;   // writer lock only; latched by diag_logWrite
+static unsigned long long s_logSegBytes = 0;  // bytes in the ACTIVE segment (rotation trigger)
+static int s_logRotations = 0;                // writer lock only; segments rotated this run
 
 // Ring persistence helper (defined below): flushes pending ring-only entries
 // when a normal write happens, so they ride the same writer lock.
@@ -205,6 +215,90 @@ diag_logVolTagOf(const char *msg, char *out, int outSize)
 	out[n] = 0;
 }
 
+// Caller must hold s_diagThrottleLock.cs, and s_logHandle must be a live
+// append handle. Rotates the active segment and writes the receipt into the
+// FRESH segment (so a reader of the current skygfx_dbg.log immediately sees
+// that older history continues in skygfx_dbg.log.1). Never latches, never
+// gives up: worst case (rename refused because some tool holds the file
+// without FILE_SHARE_DELETE) the same file keeps growing and a rotated=0
+// receipt documents it - the log never goes blind.
+static void
+diag_logRotateLocked(DWORD now)
+{
+	const unsigned long long segBytes = s_logSegBytes;
+	const unsigned long long totalBytes = s_logVolBytes;
+
+	// 1. Close the finished segment. Every line already reached the kernel
+	// file cache (write-through); the flush makes the tail survive even an OS
+	// crash between the close and the reopen.
+	FlushFileBuffers(s_logHandle);
+	CloseHandle(s_logHandle);
+	s_logHandle = INVALID_HANDLE_VALUE;
+
+	// 2. Move it aside, replacing the previous backup: exactly ONE backup is
+	// kept, so a long session costs 2x cap of disk and nothing more.
+	char rotated[MAX_PATH];
+	_snprintf(rotated, sizeof(rotated), "%s.1", s_logPath);
+	rotated[sizeof(rotated) - 1] = 0;
+	DWORD mvErr = 0;
+	if(!MoveFileExA(s_logPath, rotated, MOVEFILE_REPLACE_EXISTING)){
+		// A reader holding skygfx_dbg.log.1 open (sharing violation) blocks
+		// the replace; delete-then-move is the second chance.
+		DeleteFileA(rotated);
+		if(!MoveFileA(s_logPath, rotated)){
+			mvErr = GetLastError();
+			if(mvErr == 0)
+				mvErr = 1;   // unknown failure: still report rotated=0
+		}
+	}
+
+	// 3. Reopen fresh. If this fails, s_logHandle stays INVALID and the lazy
+	// open at the top of diag_logWrite retries on the next line: a transient
+	// error costs lines' worth of nothing, never the session.
+	s_logHandle = CreateFileA(s_logPath, FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	s_logSegBytes = 0;
+	s_logLastFlush = now;
+	s_logRotations++;
+
+	// 4. Receipt. Keeps the old latch line's recognizable prefix
+	// ("[LogVol] capped bytes=... cap=...") so existing greps still match,
+	// and adds the ring semantics: rotated=1 (rename ok) | rotated=0 (rename
+	// refused, same file continues), seg = segment index, total = cumulative
+	// bytes handed to the kernel since init, next = the finished segment.
+	if(s_logHandle == INVALID_HANDLE_VALUE)
+		return;
+	char cap[320];
+	int clen;
+	if(mvErr == 0)
+		clen = _snprintf(cap, sizeof(cap),
+			"[LogVol] capped bytes=%llu cap=%llu rotated=1 seg=%d total=%llu next=%s\n",
+			segBytes, (unsigned long long)DIAG_LOG_SIZE_CAP, s_logRotations,
+			totalBytes, rotated);
+	else
+		clen = _snprintf(cap, sizeof(cap),
+			"[LogVol] capped bytes=%llu cap=%llu rotated=0 seg=%d total=%llu renameErr=%u\n",
+			segBytes, (unsigned long long)DIAG_LOG_SIZE_CAP, s_logRotations,
+			totalBytes, (unsigned)mvErr);
+	if(clen < 0)
+		clen = 0;
+	if(clen >= (int)sizeof(cap))
+		clen = (int)sizeof(cap) - 1;
+	if(clen > 0){
+		DWORD cw = 0;
+		WriteFile(s_logHandle, cap, (DWORD)clen, &cw, NULL);
+		if(cw > 0){
+			s_logVolLines++;
+			s_logVolBytes += cw;
+			s_logSegBytes += cw;
+			diag_logVolCountTagLocked("LogVol", cw);
+		}
+	}
+	FlushFileBuffers(s_logHandle);
+	s_logLastFlush = now;
+}
+
 static void
 diag_logWrite(const char *data, int len, bool forceFlush, const char *tag)
 {
@@ -217,14 +311,6 @@ diag_logWrite(const char *data, int len, bool forceFlush, const char *tag)
 	DWORD now = GetTickCount();
 
 	EnterCriticalSection(&s_diagThrottleLock.cs);
-
-	// Per-run size cap latched: FILE writes are over for this run. The single
-	// capped receipt has already gone out; only the memory-only ring and the
-	// crash-safety paths (durable [SEQ], ring dump) keep writing.
-	if(s_logCapped){
-		LeaveCriticalSection(&s_diagThrottleLock.cs);
-		return;
-	}
 
 	if(s_logHandle == INVALID_HANDLE_VALUE){
 		s_logHandle = CreateFileA(s_logPath, FILE_APPEND_DATA,
@@ -240,31 +326,14 @@ diag_logWrite(const char *data, int len, bool forceFlush, const char *tag)
 		if(written > 0){
 			s_logVolLines++;
 			s_logVolBytes += written;
+			s_logSegBytes += written;
 			diag_logVolCountTagLocked(tag, written);
 		}
 
-		if(s_logVolBytes >= (unsigned long long)DIAG_LOG_SIZE_CAP){
-			// Cap reached: emit the one receipt, flush it out, latch the cap
-			// so every later FILE write from dbglog is skipped.
-			char cap[192];
-			int clen = _snprintf(cap, sizeof(cap), "[LogVol] capped bytes=%llu cap=%llu\n",
-				s_logVolBytes, (unsigned long long)DIAG_LOG_SIZE_CAP);
-			if(clen < 0)
-				clen = 0;
-			if(clen >= (int)sizeof(cap))
-				clen = (int)sizeof(cap) - 1;
-			if(clen > 0){
-				DWORD cw = 0;
-				WriteFile(s_logHandle, cap, (DWORD)clen, &cw, NULL);
-				if(cw > 0){
-					s_logVolLines++;
-					s_logVolBytes += cw;
-					diag_logVolCountTagLocked("LogVol", cw);
-				}
-			}
-			FlushFileBuffers(s_logHandle);
-			s_logLastFlush = now;
-			s_logCapped = 1;
+		if(s_logSegBytes >= (unsigned long long)DIAG_LOG_SIZE_CAP){
+			// Active segment full: rotate (close -> .1 -> fresh -> receipt).
+			// No latch: the writer keeps working on the new segment.
+			diag_logRotateLocked(now);
 		}else if(forceFlush || s_logLastFlush == 0 ||
 		   (DWORD)(now - s_logLastFlush) >= (DWORD)DIAG_LOG_FLUSH_MS){
 			FlushFileBuffers(s_logHandle);
@@ -408,6 +477,7 @@ diag_ringPersistTry(void)
 			if(written > 0){
 				s_logVolLines++;
 				s_logVolBytes += written;
+				s_logSegBytes += written;   // counted toward the rotation trigger
 				s_logVolRingLines++;
 				diag_logVolCountTagLocked("SEQ", written);
 				if(InterlockedExchange(&s_ringDurable[idx], 0))
@@ -684,6 +754,8 @@ diag_logVolMaybeEmit(bool force)
 		return;
 
 	unsigned long long lines, bytes, ring;
+	unsigned long long segBytes;
+	int rots;
 	int ntags;
 	char tagName[DIAG_LOGVOL_TAG_SLOTS][DIAG_LOGVOL_TAG_LEN];
 	unsigned long long tagBytes[DIAG_LOGVOL_TAG_SLOTS];
@@ -692,6 +764,8 @@ diag_logVolMaybeEmit(bool force)
 	lines = s_logVolLines;
 	bytes = s_logVolBytes;
 	ring  = s_logVolRingLines;
+	segBytes = s_logSegBytes;   // bytes in the CURRENT segment (C1 ring)
+	rots = s_logRotations;
 	ntags = s_logVolTagCount;
 	memcpy(tagName, s_logVolTagName, ntags * sizeof(tagName[0]));
 	memcpy(tagBytes, s_logVolTagBytes, ntags * sizeof(tagBytes[0]));
@@ -742,8 +816,12 @@ diag_logVolMaybeEmit(bool force)
 		ms = 1ull;
 	unsigned lps = (unsigned)((lines * 1000ull) / ms);
 	unsigned bps = (unsigned)((bytes * 1000ull) / ms);
-	dbglog("[LogVol] %.3fs lines=%llu bytes=%llu linesPerSec=%u bytesPerSec=%u seqLines=%llu top8=%s",
-		(double)ms / 1000.0, lines, bytes, lps, bps, ring, top);
+	// seg/rot (C1): bytes holds the cumulative total since init (it spans the
+	// rotated-away segments too), seg is what the CURRENT skygfx_dbg.log
+	// holds, rot is how many rotations happened this run. Appended at the
+	// end so every existing field keeps its position.
+	dbglog("[LogVol] %.3fs lines=%llu bytes=%llu linesPerSec=%u bytesPerSec=%u seqLines=%llu top8=%s seg=%llu rot=%d",
+		(double)ms / 1000.0, lines, bytes, lps, bps, ring, top, segBytes, rots);
 	InterlockedExchange(&s_logVolBusy, 0);
 }
 
@@ -1530,6 +1608,62 @@ diag_renderPassId(void)
 	return (unsigned)s_phasePassId;
 }
 
+// ============================================================
+// [Modules] session inventory (C2, 2027-01-01)
+// ============================================================
+// Maps any raw EIP to its owning module offline, with no debugger and no
+// symbols: every loaded module is logged once at session start as
+// base/size/name/path, so a later fault address (e.g. the recurring
+// 0x5FBCD41D seen in a third-party logger's output) resolves by arithmetic:
+//     owner  = the module with base <= EIP < base + size
+//     offset = EIP - base  (SkyGFX.map / the game exe disassembly)
+// This matters exactly when the failure is attributed only by another
+// module's log: our own dump may be absent, but the inventory line already
+// names the owner.
+//
+// Bounded and one-shot: at most DIAG_SESSION_MODULES per-module lines plus one
+// overflow summary, so a pathological loader can never flood the log. The
+// walk is Toolhelp (kernel32 only) - deliberately NOT EnumProcessModules, so
+// no psapi.lib link change is needed.
+#define DIAG_SESSION_MODULES 64
+static void
+diag_logModules(void)
+{
+	if(!s_logInit)
+		return;
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+	if(snap == INVALID_HANDLE_VALUE){
+		dbglog("[Modules] enumerate failed err=%u pid=%u",
+			(unsigned)GetLastError(), (unsigned)GetCurrentProcessId());
+		return;
+	}
+	MODULEENTRY32 me;
+	me.dwSize = sizeof(me);
+	int total = 0;
+	int listed = 0;
+	if(Module32First(snap, &me)){
+		int guard = 0;
+		do{
+			if(++guard > DIAG_MODULE_CAP)
+				break;
+			total++;
+			if(listed < DIAG_SESSION_MODULES){
+				// path is truncated: attribution needs the folder + name,
+				// not the full path, and the line stays short enough for the
+				// ring buffer.
+				dbglog("[Modules] %02d base=0x%08X size=0x%08X name=%s path=%.112s",
+					listed, (unsigned)(DWORD_PTR)me.modBaseAddr,
+					(unsigned)me.modBaseSize, me.szModule, me.szExePath);
+				listed++;
+			}
+		}while(Module32Next(snap, &me));
+	}
+	CloseHandle(snap);
+	dbglog("[Modules] done total=%d listed=%d cap=%d overflow=%d pid=%u",
+		total, listed, DIAG_SESSION_MODULES, total - listed,
+		(unsigned)GetCurrentProcessId());
+}
+
 void
 diag_init(const char *logPath)
 {
@@ -1550,7 +1684,8 @@ diag_init(const char *logPath)
 	s_logVolBytes = 0;
 	s_logVolRingLines = 0;
 	s_logVolTagCount = 0;
-	s_logCapped = 0;
+	s_logSegBytes = 0;   // fresh segment after the startup rotate/truncate
+	s_logRotations = 0;
 	InterlockedExchange(&s_logVolBusy, 0);
 	if(s_logHandle != INVALID_HANDLE_VALUE){
 		CloseHandle(s_logHandle);
@@ -1563,6 +1698,36 @@ diag_init(const char *logPath)
 	// rename, so startup is the only reliable point). The timestamp is the
 	// previous file's last-write time = when that run ended. Newest 4 kept.
 	if(s_logPath[0]){
+		// A leftover segment backup from the previous run (C1 ring rotation)
+		// belongs to THAT run, not this one: archive it under the same
+		// timestamped scheme before the archive cap runs, so this run's first
+		// skygfx_dbg.log.1 is never a mix of two sessions.
+		{
+			char segPath[MAX_PATH];
+			_snprintf(segPath, sizeof(segPath), "%s.1", s_logPath);
+			segPath[sizeof(segPath) - 1] = 0;
+			WIN32_FILE_ATTRIBUTE_DATA segFad;
+			if(GetFileAttributesExA(segPath, GetFileExInfoStandard, &segFad)){
+				char segBase[MAX_PATH];
+				strncpy(segBase, s_logPath, MAX_PATH - 1);
+				segBase[MAX_PATH - 1] = 0;
+				char *segExt = strrchr(segBase, '.');
+				if(segExt) *segExt = 0;
+				SYSTEMTIME sst;
+				FileTimeToSystemTime(&segFad.ftLastWriteTime, &sst);
+				char segDst[MAX_PATH];
+				_snprintf(segDst, sizeof(segDst), "%s_%04d-%02d-%02d_%02d%02d%02d_seg1.log",
+					segBase, sst.wYear, sst.wMonth, sst.wDay, sst.wHour, sst.wMinute, sst.wSecond);
+				segDst[sizeof(segDst) - 1] = 0;
+				if(!MoveFileA(segPath, segDst)){
+					// Collision (two runs ended in the same second) or the file
+					// is held: drop the stale backup so it can never be
+					// mistaken for a segment of this run. A failed delete is
+					// harmless - the first rotation of this run replaces it.
+					DeleteFileA(segPath);
+				}
+			}
+		}
 		WIN32_FILE_ATTRIBUTE_DATA fad;
 		if(GetFileAttributesExA(s_logPath, GetFileExInfoStandard, &fad) &&
 		   (fad.nFileSizeHigh || fad.nFileSizeLow)){
@@ -1649,6 +1814,10 @@ diag_init(const char *logPath)
 			now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
 			(unsigned)GetCurrentProcessId(), s_logPath);
 	}
+
+	// C2: module inventory right after the header, so the very first thing a
+	// post-mortem sees is which code was loaded where.
+	diag_logModules();
 }
 
 void
