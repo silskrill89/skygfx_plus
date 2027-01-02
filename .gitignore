@@ -33,3 +33,28 @@ external/d3d9/
 external/microsoft.dxsdk.d3dx.9.29.952.8/
 external/normalmap/
 external/nm_matbuild/
+
+# --- Public-repo hygiene (2027-01-02, GitHub cleanup) -----------------------
+# Local-only backups of anything removed from git. NEVER sync these to GitHub.
+_sitebacks/
+
+# Editor / IDE / tool state (were tracked before 2027-01-02, now untracked)
+.vs/
+.cache/
+.obsidian/
+*.vsidx
+*.VC.db
+
+# Build output: only the shipped INI configs under presets/ belong in the tree
+bin/Debug/
+bin/Release/*.asi
+
+# Logs, dumps and crash artefacts
+*.log
+*.dmp
+*.crash
+skygfx_dbg.log
+
+# Release binaries belong on the Releases page, not in the tree
+skygfx_plus_release.zip
+skygfx_plus*.zip
