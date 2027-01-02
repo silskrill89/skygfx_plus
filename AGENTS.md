@@ -1,5 +1,16 @@
 # AGENTS.md — skygfx_plus_expIV
 
+> **What this file is.** Developer notes for SkyGFX Plus: architecture, build rules, shader
+> register layout and conventions. **Everything needed to build, run and understand the project is
+> in this repository** — C++ source, HLSL shaders, `build/skygfx.vcxproj` and the plain-Markdown
+> pages under `docs/`.
+>
+> Sections marked **maintainer-local** (the *Knowledge System* below, and the LSAI / session-reuse
+> notes in *Token Efficiency Rules*) describe optional tooling on the maintainer's own machine.
+> **That tooling is gitignored, is NOT part of this repository, and is NOT required** to build,
+> run, read or contribute to SkyGFX Plus — no SQL database, no SQLite index, no Obsidian vault,
+> no MCP server and no agent harness. See the note at the top of *Knowledge System*.
+
 ## Project
 
 GTA San Andreas graphics mod (ASI plugin). Replaces building/vehicle rendering pipelines with PBR shaders. DLL loaded via ASI loader. Hooks into RW 3.6 D3D9 pipeline baked into the game exe.
@@ -141,6 +152,11 @@ Verified against `shaders/vs/buildingPBRVS.hlsl`, `shaders/vehiclePipeVS.hlsl` (
 - **Debug logging**: Use `dbglog_throttle("tag")` (global 2s interval) for per-frame logs. Use `dbglog()` for init/error logs. Log file: `skygfx_dbg.log`.
 
 ### Token Efficiency Rules
+
+> *Maintainer-local agent workflow notes. LSAI, the specialist agents and session reuse below refer to
+> tooling on the maintainer's machine and are not part of this repository — they are guidance for
+> AI-assisted development, not build or contribution requirements.*
+
 - **AGGRESSIVE COMPRESSION**: This project hits context limits extremely fast. Compress early, compress often. Every 5-8 tool calls, evaluate whether older ranges are stale and compress them. Do NOT wait for the max context warning. When the user asks to compress, do it IMMEDIATELY — compress the widest stale range possible in one pass.
 - **LSAI First**: Use LSAI for all symbol lookup (saves 90%+ tokens). Never grep/glob for symbol search. Use lsai_source instead of Read for method bodies. Use lsai_outline instead of reading entire files.
 - **Specialist Routing**: Single-file mechanical fix → @fixer (1/2 cost). Symbol lookup → @explorer (2x faster, 1/2 cost). External research → @librarian (2x faster, 1/2 cost). Architecture decisions → @oracle (5x better decisions).
@@ -171,6 +187,19 @@ Key game function hooks (addresses are for GTA SA v1.0 US):
 - `g_iblTex` is a raw `IDirect3DTexture9*`, not an `RwTexture*` — set via `dev->SetTexture(3, g_iblTex)`.
 
 ## Knowledge System
+
+> **⚠️ Maintainer-local — not part of this repository, and not required.**
+> Everything in this section describes optional knowledge-management tooling that lives on the
+> maintainer's own machine. **None of it is shipped in this repository**: `.sadie/`,
+> `.opencode/`, `.serena/`, `.harness-memory/`, `memory-bank/`, `.lsai/` and `.mimocode/` are all
+> listed in `.gitignore` and contain **zero tracked files**; the Obsidian vaults live outside the
+> repo entirely. The paths below (`.sadie/sadie.py`, `E:/dev(dave)/...`,
+> `~/.config/mimocode/mimocode.jsonc`) will not exist in a fresh clone.
+>
+> **You do not need any of this to build, run, read or contribute to SkyGFX Plus.** There is no
+> required SQL/SQLite database, no Obsidian install and no MCP server. All project documentation is
+> plain Markdown committed under `docs/` — start at [`docs/INDEX.md`](docs/INDEX.md). This section
+> is retained only as a record of how the maintainer's local tooling is wired up.
 
 Unified CLI for managing project knowledge, research, and documentation.
 
