@@ -1,181 +1,187 @@
 # SkyGFX Plus
 
-A rewrite of [SkyGFX](https://github.com/aap/skygfx) by aap, bringing modern rendering features to GTA San Andreas while preserving the PS2 aesthetic.
+**A graphics overhaul for GTA San Andreas (v1.0 US).** An ASI plugin that replaces the game's
+RenderWare 3.6 / Direct3D 9 building and vehicle pipelines with PBR shaders, while keeping the
+classic PS2 / Xbox / Mobile / GTA IV look pipelines that SkyGFX is known for.
 
-## Screenshots
+It runs on the original 32-bit game executable — no engine replacement, no game files modified —
+and is loaded through any ASI loader.
 
-![Screenshot 1](screenshots/01.jpg)
-![Screenshot 2](screenshots/02.jpg)
-![Screenshot 3](screenshots/03.jpg)
-![Screenshot 4](screenshots/04.jpg)
-![Screenshot 5](screenshots/05.jpg)
-![Screenshot 6](screenshots/06.jpg)
-![Screenshot 7](screenshots/07.jpg)
-![Screenshot 8](screenshots/08.jpg)
-![Screenshot 9](screenshots/09.jpg)
+![Screenshot](screenshots/01.jpg)
 
-## Features
+---
 
-### Anti-Aliasing
-- **SMAA** (Subpixel Morphological Anti-Aliasing) - 3-pass implementation with edge detection, blend weight calculation, and neighborhood blending
-- Presets: LOW, MEDIUM, HIGH, ULTRA
-- Configurable threshold and search steps
+## Status: EXPERIMENTAL
 
-### Ambient Occlusion
-- **SSAO** (Screen-Space Ambient Occlusion) - depth-based with configurable radius, power, and sample count
-- Uses INTZ depth format when available
+**This branch is experimental and unfinished. Expect visual bugs and crashes.**
 
-### Color Correction
-- PS2 color filter with proper gamma correction for PC (gamma 2.2)
-- Cross-mixable color filters (PS2, PC, Mobile, III, VC, VCS, GTAIV)
-- GTA IV filmic tonemapping (Uncharted 2/Hable curve)
-- YCbCr color correction
+The authoritative, continuously updated defect list is
+[`docs/reports/EXPERIMENTAL-KNOWN-ISSUES.md`](docs/reports/EXPERIMENTAL-KNOWN-ISSUES.md) —
+read it before reporting a bug. Current known-open issues include a vehicle outlining-overlay
+artefact, vehicle door livery/texture streaking, washed-out dawn sky colour, and inconsistent
+distant vegetation. There is **no packaged release zip** yet; build from source.
 
-### Vehicle Rendering
-- **PBR Vehicle Shader** - GGX specular, Fresnel reflection, material classification
-- Support for 4 vehicle color channels (MAT1-MAT4)
-- Chrome, paint, rubber, and glass material separation
-- PS2 spherical environment mapping
-- Dirt and rust layers
+---
 
-### Post-Processing
-- **Motion Blur** - Burnout Paradise-style speed-based blur
-- **SSS** (Subsurface Scattering) - post-process skin translucency
-- **Skin Enhancement** - wrap lighting for SSS approximation
-- **Hair Enhancement** - anisotropic highlights (Kajiya-Kay)
-- **Vegetation Enhancement** - SSS-like translucency for grass
+## Branch map
 
-### Presets
-- `gtaiv_modern.ini` - GTA IV style with PBR, all modern features
-- `gtav_style.ini` - GTA V style, warm tones, soft reflections
-- `classic_sa.ini` - Faithful PS2 look, no modern features
-- `balanced.ini` - Best of all worlds, good performance
+| Branch | What it is | State |
+|---|---|---|
+| [`experimental`](https://github.com/silskrill89/skygfx_plus/tree/experimental) | **Active development.** Full PBR remaster, docs tree, tooling. | Experimental — this branch |
+| [`very-experimental`](https://github.com/silskrill89/skygfx_plus/tree/very-experimental) | The expIV research lineage this project grew out of. Development has **moved to `experimental`**. | Finished / archived |
+| [`master`](https://github.com/silskrill89/skygfx_plus/tree/master) | Legacy 3-commit import of the earlier SkyGFX Plus snapshot. **Not** the current code and **not** a stable release. | Legacy snapshot |
 
-## Installation
+> There is currently **no branch that is a stable release**. If you want the newest code, use
+> `experimental`. See "Project status" below.
 
-1. Copy `skygfx.asi` to your GTA SA directory
-2. Copy `skygfx.ini` to the same directory
-3. Copy the `presets/` folder to the same directory (optional, for preset switching)
-4. Edit `skygfx.ini` to configure features
+---
 
-## Configuration
+## Install
 
-Edit `skygfx.ini` to enable/disable features:
+1. Install an ASI loader for GTA San Andreas v1.0 US.
+2. Build (or obtain) `skygfx.asi` and copy it into your GTA SA directory.
+3. Copy your `skygfx.ini` into the same directory and edit it to taste.
+
+Configuration reference: [`docs/INI Configuration.md`](docs/INI%20Configuration.md) ·
+Full key map: [`docs/ini_map.md`](docs/ini_map.md)
+
+A minimal `skygfx.ini`:
 
 ```ini
-; Select a preset (set to "custom" to use settings below)
-presetFile=custom
-
-; Enable SMAA
+; Enable SMAA anti-aliasing
 smaaEnable=1
 smaaPreset=3
 
-; Enable SSAO
+; Enable screen-space ambient occlusion
 ssaoEnable=1
 
-; Enable vehicle PBR
+; Select the vehicle rendering pipeline (Neo = modern PBR)
 vehiclePipe=Neo
 ```
 
-## Building
+---
 
-Requires:
-- Visual Studio 2015+ (v140 toolset)
-- DirectX SDK (June 2010)
-- Python 3 (for shader compilation)
+## Features
 
-Build with:
-```
-msbuild build\skygfx.vcxproj /p:Configuration=Release /p:Platform=Win32
+- **Building PBR pipeline** — GGX/Smith specular, Schlick Fresnel, metallic energy conservation,
+  clearcoat, noise detail maps, env/sky reflection, dual-pass road decals.
+- **Vehicle PBR pipeline** — 10 pipe styles, carcols env mask, chrome family, screen-space
+  environment capture, per-vehicle BRDF / light-tint parameters.
+- **Classic look pipelines** — PS2, Xbox, Mobile and GTA IV looks, selectable per pipe from the
+  in-game menu or `skygfx.ini` (`pipeline`, `buildingPipe`, `vehiclePipe`, `colorFilter`).
+- **Post-processing** — SMAA / FXAA, SSAO, colour correction and grading, filmic tonemapping,
+  motion blur, subsurface scattering, radiosity.
+- **Shadow system** — style resolver (auto / legacy / modern / MCLA / IV / V).
+- **Water, sky, weather and timecycle** rebuilt from scratch.
+- **Render-state integrity** — park-and-set doctrine across the RW / D3D9 / device cache layers.
+
+---
+
+## Building from source
+
+**Requirements:** Windows · Visual Studio 2019/2022 (v140+ toolset) · DirectX SDK (June 2010) ·
+Python 3 · a legal copy of GTA San Andreas v1.0 US.
+
+```bash
+python tools/fast_build.py              # incremental build + deploy (default)
+python tools/fast_build.py --rebuild    # clean full rebuild
+python tools/fast_build.py --shaders    # compile HLSL -> CSO only
 ```
 
-Compile shaders with:
+The project file of record is **`build/skygfx.vcxproj`** (hand-maintained — do **not** run
+premake, `premake5.lua` is a historical artefact). You can also build directly:
+
+```bash
+msbuild build/skygfx.vcxproj /p:Configuration=Release /p:Platform=Win32
 ```
-python tools\compile_shaders.py
-```
+
+Shaders are HLSL compiled with FXC to Shader Model 3.0 (`ps_3_0` / `vs_3_0`) and embedded into
+the DLL through `resources/resource.rc`. Sources live in `shaders/`; compiled CSOs in
+`resources/cso/`.
+
+Detailed build documentation: [`docs/Build System.md`](docs/Build%20System.md) ·
+Developer notes, pipeline map and shader register layout: [`AGENTS.md`](AGENTS.md) ·
+Third-party dependency notes: [`DEPENDENCIES.md`](DEPENDENCIES.md)
+
+> The build tooling currently targets Windows. Some helper scripts under `tools/` contain
+> maintainer-local absolute paths — `tools/fast_build.py` and the `.vcxproj` are the supported
+> path; the rest are being made portable.
+
+---
+
+## Documentation
+
+Everything is plain Markdown in this repository. **No database, no SQL suite, no Rust toolchain
+and no Obsidian install is required to read it** — every page is committed as a file.
+
+- **[`docs/INDEX.md`](docs/INDEX.md)** — the documentation router. Start here: it indexes every
+  report in `docs/` by topic (coverage audits, shader/register maps, crash forensics, fix logs).
+- **`docs/`** — hand-written reference pages (building/vehicle pipelines, post FX, colour
+  grading, RenderWare notes, PS2/Xbox reference material) plus `docs/reports/` (dated
+  investigation and fix reports).
+- **Reference library (generated).** The project documentation is also organised as a generated
+  library — *page → chapter → book → wing* — rendered to static Markdown under `docs/library/`
+  with an index in `docs/library/01-THE-LIBRARY.md` and a generation policy in
+  `docs/GENERATED.md`. Those generated pages are plain committed files, so they read fine on
+  GitHub with nothing installed. *The library wing is being landed on this branch by the
+  documentation work in progress; until it appears here, `docs/INDEX.md` is the complete and
+  sufficient entry point.*
+- **[`AGENTS.md`](AGENTS.md)** — architecture, build rules, shader register layout and
+  conventions for anyone (human or agent) changing the code.
+
+Repository layout:
+
+| Path | Contents |
+|---|---|
+| `src/` | C++ source (core, render, rw, entities, race, world, extras) |
+| `shaders/` | HLSL vertex/pixel shaders + shared includes |
+| `resources/` | Compiled shader objects (`cso/`) and resource definitions |
+| `build/` | Visual Studio solution / project — source of truth |
+| `tools/` | Python 3 build, shader and analysis tooling |
+| `docs/` | All documentation (plain Markdown) |
+| `external/` | Vendored third-party headers (DirectX SDK, injector, ini parser) |
+| `asset_packs/`, `race_packs/` | Optional world / race data packs |
+| `test-build/` | Build and compile smoke tests |
+| `screenshots/` | Screenshots used by this README |
+| `installer/`, `installer.py` | Optional Python/Qt installer for a bundled mod package |
+
+---
+
+## Project status
+
+SkyGFX Plus is under active development and **has not reached a stable release**. The
+`experimental` branch is where all current work happens; older branches are kept for reference
+only (see the branch map above). Development moved here from `very-experimental`, which is now
+finished.
+
+Bug reports and logs are welcome — please check
+[`docs/reports/EXPERIMENTAL-KNOWN-ISSUES.md`](docs/reports/EXPERIMENTAL-KNOWN-ISSUES.md) first and
+include `skygfx_dbg.log`.
+
+---
 
 ## Credits
 
-### Original SkyGFX
-- **aap** - Original SkyGFX author, the foundation of this project
-- **Junior (JuniorDjjr)** - JuniorDjjr fork with extensive additional features and improvements
-- **DK22Pac** - Normal mapping plugin for GTA SA
-- **Silent** - SilentPatch and various GTA SA fixes
-- **_AG** - RenderWare documentation and reverse engineering
-- **The GTA Modding Community** - Reverse engineering, documentation, and countless hours of research
+SkyGFX Plus builds on **[SkyGFX](https://github.com/aap/skygfx) by aap**, and on the GTA modding
+community's reverse-engineering work. Rendering techniques and reference material from SMAA, FXAA,
+CryEngine/Crysis, O3DE/Atom, Unreal Engine, RenderWare (Criterion), Dear ImGui, stb, and DirectX.
 
-### Anti-Aliasing (SMAA)
-- **Jorge Jimenez** - SMAA algorithm lead author, "Enhanced Subpixel Morphological Antialiasing" (2011)
-- **Jose I. Echevarria** - SMAA co-author
-- **Tiago Sousa** (Crytek) - SMAA co-author, later integrated into CryEngine
-- **Diego Gutierrez** - SMAA co-author
-- **Fernando Navarro** - SMAA co-author
-- **Belen Masia** - SMAA co-author
-- University of Zaragoza, Spain - SMAA research institution
+See [`CREDITS.md`](CREDITS.md) for third-party attributions (note: that file documents the
+optional bundled *GTA San Andreas Stories 1987* installer component kept in `installer/`, a
+separate tool from the graphics mod itself).
 
-### Anti-Aliasing (FXAA)
-- **Timothy Lottes** (NVIDIA) - FXAA 3.11 author, revolutionized post-process AA
-- **NVIDIA** - FXAA development and release
-
-### Crytek / CryEngine Impact
-- **Crytek GmbH** - CryEngine rendering techniques that influenced modern game graphics
-- **Tiago Sousa** (Crytek) - Brought SMAA into CryEngine, contributed to SSDO/SSGI
-- **Crysis** (2007) - Set the benchmark for real-time graphics, influenced:
-  - Screen-Space Directional Obscurance (SSDO)
-  - Deferred shading pipelines
-  - Material-based rendering systems
-  - Real-time reflection techniques
-- **CryEngine Reference Code** - SSS implementation, GGX BRDF, edge detection patterns
-- The "Crytek BRDF" approach to physically-based shading influenced the entire industry
-
-### Rockstar Games
-- **Rockstar North** - GTA San Andreas, the game this mod enhances
-- **Rockstar Games** - GTA IV, GTA V, RDR2 - rendering techniques inspired by their titles
-- The RAGE engine's approach to vehicle rendering, filmic tonemapping, and post-processing influenced our implementation
-
-### PBR / Modern Rendering
-- **O3DE Foundation** - Atom renderer reference for PBR pipeline architecture
-- **Epic Games** - Unreal Engine's material system influenced our approach
-- **The PBR Revolution** - The shift to physically-based rendering in games (2013+) influenced our material classification system
-
-### RenderWare
-- **Criterion Games** - RenderWare Graphics engine that powers GTA SA
-- **Criterion Software** - Original RW development
-
-### AMD / Intel
-- **AMD** - Mantle API (precursor to Vulkan/DX12), GPUOpen resources
-- **Intel** - ISPC and compiler optimizations
-
-### Academic Research
-- **"A Practical Model for Subsurface Light Transport"** (Jensen et al., 2001) - SSS theory
-- **"Microfacet Models for Refraction through Rough Surfaces"** (Walter et al., 2007) - GGX distribution
-- **"Filmic Tonemapping"** (Hable, Uncharted 2) - Tonemapping curves used in GTA IV/V
-- **"Physically-Based Shading at Disney" (Burley, 2012)** - Disney BRDF that influenced PBR
-
-### Open Source Community
-- **Dear ImGui** - Debug menu interface
-- **stb libraries** - Image loading utilities
-- **The Khronos Group** - OpenGL/GLSL specifications
-- **Microsoft** - DirectX 9 SDK and documentation
-
-### Special Thanks
-- **The GTA SA Modding Community** - For reverse engineering and documentation
-- **GTAForums** - Community knowledge base
-- **Everyone who contributed** to the original SkyGFX and its forks
-- **Rockstar Games** - For creating the GTA series
-- **Crytek** - For pushing the boundaries of real-time rendering
-- **NVIDIA / AMD** - For GPU hardware and driver support
+---
 
 ## License
 
-This project is based on SkyGFX by aap. See the original SkyGFX license for details.
+**This repository does not currently contain a license file.** In the absence of an explicit
+licence, default copyright applies — all rights reserved by the respective authors.
 
-SMAA is licensed under the BSD license. See `SMAA_reference/LICENSE.txt` for details.
+SkyGFX Plus is a derivative of SkyGFX by aap; third-party components keep their own licences, as
+recorded in [`CREDITS.md`](CREDITS.md), in [`DEPENDENCIES.md`](DEPENDENCIES.md), and in the
+licence files shipped inside `external/`. Rights holders who believe any part of this repository
+infringes their copyright are asked to open an issue and it will be addressed promptly.
 
-FXAA is property of NVIDIA Corporation.
-
-CryEngine reference code is property of Crytek GmbH.
-
-Rendering techniques inspired by Rockstar Games titles (GTA IV, GTA V, RDR2).
-
-O3DE reference code is licensed under the Apache 2.0 license.
+GTA San Andreas is a trademark of Rockstar Games / Take-Two Interactive. This project is a
+fan-made modification and is not affiliated with, endorsed by, or sponsored by Rockstar Games or
+Take-Two Interactive. You must own a legal copy of the game to use it.

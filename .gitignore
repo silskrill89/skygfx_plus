@@ -140,3 +140,23 @@ _mcla_extract/
 skygfx_plus.zip
 build_fixer_out.txt
 *clz_bld_out.txt
+
+# --- Public-repo hygiene (2027-01-02, GitHub cleanup) -----------------------
+# Local-only backups of anything removed from git. NEVER sync these to GitHub.
+_sitebacks/
+
+# Editor / IDE / tool state (were tracked before 2027-01-02, now untracked)
+.obsidian/
+.vs/
+.cache/
+*.vsidx
+*.VC.db
+
+# Release binaries belong on the Releases page, not in the tree
+skygfx_plus_release.zip
+skygfx_plus*.zip
+
+# Drifted in-repo Obsidian vault clones — canonical vaults live outside the repo
+# (see _sitebacks/MANIFEST.md 2027-01-02 lane 55 + docs/reports/sadie-db-audit.md §4)
+docs/obsidian/
+docs/obsidian-vault/
