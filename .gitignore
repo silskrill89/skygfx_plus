@@ -142,3 +142,29 @@ qc
 skygfx_plus_expIV.7z
 _backup/
 _memes/
+
+# --- Public-repo hygiene (2027-01-02, GitHub cleanup) -----------------------
+# Local-only backups of anything removed from git. NEVER sync these to GitHub.
+_sitebacks/
+
+# Editor / IDE / tool state (were tracked before 2027-01-02, now untracked)
+.vs/
+.cache/
+.obsidian/
+*.vsidx
+*.VC.db
+
+# Build output and stale build backups (were tracked before 2027-01-02)
+bin/
+backups/
+backup_original/
+
+# Logs, dumps and crash artefacts
+*.log
+*.dmp
+*.crash
+skygfx_dbg.log
+
+# Release binaries belong on the Releases page, not in the tree
+skygfx_plus_release.zip
+skygfx_plus*.zip
